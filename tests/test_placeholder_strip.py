@@ -172,3 +172,29 @@ def test_corpus_13_no_placeholders_in_final_pdf(tmp_path: Path):
         pdf_path = latex_to_pdf(tex, dirty_dir, "Optimized_Resume.pdf")
         assert pdf_path, f"pdflatex failed on patched {slug}"
         _assert_no_placeholders(_extract_pdf_text(pdf_path), f"final PDF {slug}")
+
+
+def test_legitimate_prose_with_unknown_na_and_ellipsis_not_damaged():
+    """Item 5: legitimate tech and non-tech bullets using 'unknown', 'N/A', or
+    editorial '[...]' must survive strip_placeholder_text intact."""
+    from agent.helpers import strip_placeholder_text
+
+    # Non-tech accounting / clinical / legal prose alongside engineering prose
+    resume = (
+        "# Elena Brooks, CPA\n"
+        "Boston, MA | elena.brooks@example.com\n\n"
+        "## Experience\n"
+        "**Senior Audit Manager** | Harbor Advisory LLP | Jan 2021 -- Present\n"
+        "- Audited multi-state tax filings with unknown prior-year carryforwards and N/A exemption schedules.\n"
+        "- Documented ASC 606 guidance excerpts (\"revenue recognition [...] upon transfer\") across 18 client memos.\n"
+        "**Site Reliability Engineer** | Northstar Health | Mar 2019 -- Dec 2020\n"
+        "- Isolated unknown race conditions in clinical triage queues processing N/A intake flags.\n"
+    )
+    cleaned, removed = strip_placeholder_text(resume)
+    assert removed == []
+    assert cleaned == resume
+    assert "unknown prior-year carryforwards" in cleaned
+    assert "N/A exemption schedules" in cleaned
+    assert "revenue recognition [...] upon transfer" in cleaned
+    assert "unknown race conditions" in cleaned
+    assert "N/A intake flags" in cleaned

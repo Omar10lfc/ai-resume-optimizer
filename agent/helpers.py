@@ -1066,11 +1066,12 @@ def _contact_placeholder_tokens() -> list[str]:
 
 _URL_PROTECT_RE = re.compile(r"(\[[^\]]*\]\([^)]*\)|https?://\S+)", re.IGNORECASE)
 
-_PLACEHOLDER_CORE_PATTERN = (
+_PLACEHOLDER_UNAMBIGUOUS_CORE = (
     r"(?:(?:location|city|address|state|country|date|dates|year|company|"
     r"employer|organization|institution|university|degree|role|title|url|link)"
-    r"\s+(?:not\s+specified|unknown)"
+    r"\s*(?::\s*)?(?:not\s+specified|unknown|n\s*/\s*a|n\.a\.)"
     r"|location\s+not\s+specified"
+    r"|unknown\s+location"
     r"|not\s+specified"
     r"|unspecified"
     r"|not\s+available"
@@ -1079,18 +1080,25 @@ _PLACEHOLDER_CORE_PATTERN = (
     r"|none\s+provided"
     r"|to\s+be\s+determined"
     r"|to\s+be\s+decided"
+    r"|tbd|tba)"
+)
+
+_PLACEHOLDER_CORE_PATTERN = (
+    rf"(?:{_PLACEHOLDER_UNAMBIGUOUS_CORE}"
     r"|(?<![a-z0-9/])n\s*/\s*a(?![a-z0-9/])"
     r"|n\.a\."
-    r"|tbd|tba"
-    r"|unknown(?:\s+location)?)"
+    r"|unknown)"
 )
 
 _PIPE_SEGMENT_PLACEHOLDER_RE = re.compile(
     rf"^(?:{_PLACEHOLDER_CORE_PATTERN}|na|none|null|\[\s*(?:\.\.\.|…)\s*\]|\.\.\.|…)$",
     re.IGNORECASE,
 )
+# Brackets inside sentence prose ("... [...] ...") are editorial ellipses, not missing fields;
+# only strip bracketed named placeholders ([unknown], [TBD], [N/A]) or standalone [...].
 _BRACKET_PLACEHOLDER_RE = re.compile(
-    rf"\[\s*(?:{_PLACEHOLDER_CORE_PATTERN}|na|none|null|\.\.\.|…)\s*\](?!\()",
+    rf"(?:\[\s*(?:{_PLACEHOLDER_CORE_PATTERN}|na|none|null)\s*\](?!\()"
+    rf"|(?<![A-Za-z0-9,;\"'“‘]\s)\[\s*(?:\.\.\.|…)\s*\](?!\()(?!\s+[A-Za-z0-9]))",
     re.IGNORECASE,
 )
 _PAREN_PLACEHOLDER_RE = re.compile(
@@ -1098,6 +1106,10 @@ _PAREN_PLACEHOLDER_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_PLACEHOLDER_RE = re.compile(
+    rf"(?<!\w)(?:{_PLACEHOLDER_UNAMBIGUOUS_CORE})(?!\w)",
+    re.IGNORECASE,
+)
+_PIPE_INLINE_PLACEHOLDER_RE = re.compile(
     rf"(?<!\w)(?:{_PLACEHOLDER_CORE_PATTERN})(?!\w)",
     re.IGNORECASE,
 )
@@ -1142,7 +1154,8 @@ def strip_placeholder_text(text: str) -> tuple[str, list[str]]:
 
         work = _BRACKET_PLACEHOLDER_RE.sub(_record, work)
         work = _PAREN_PLACEHOLDER_RE.sub(_record, work)
-        work = _INLINE_PLACEHOLDER_RE.sub(_record, work)
+        inline_re = _PIPE_INLINE_PLACEHOLDER_RE if pipe_mode else _INLINE_PLACEHOLDER_RE
+        work = inline_re.sub(_record, work)
 
         # Clean empty bold/italic wrappers left around a stripped placeholder.
         work = re.sub(r"\*{2}\s*\*{2}|(?<!\w)_\s*_(?!\w)", "", work)
