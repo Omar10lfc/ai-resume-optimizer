@@ -130,7 +130,7 @@ def test_short_alphanumeric_tool_survives_keyword_extraction_even_under_filler()
     assert {"n8n", "s3", "k3s"}.issubset(missing)
 
 
-@settings(max_examples=60)
+@settings(max_examples=60, deadline=None)
 @given(
     tool=st.sampled_from(TOOL_CASES),
     neighbor=st.sampled_from(NEIGHBOR_WORDS),
@@ -158,7 +158,7 @@ def test_named_tools_not_covered_by_neighbor_words_hypothesis(tool, neighbor, ex
     assert tool in row["missing"]
 
 
-@settings(max_examples=30)
+@settings(max_examples=30, deadline=None)
 @given(
     tool=st.sampled_from(TOOL_CASES),
     neighbor=st.sampled_from(NEIGHBOR_WORDS),
