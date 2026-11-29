@@ -191,9 +191,12 @@ def reviewer_node(state: AgentState):
     ]
 
     try:
+        reviewer_llm = (_llms.reviewer_model()
+                        if hasattr(_llms, "reviewer_model") else _llms.llm_strict)
         result, method = invoke_structured_with_repair(
-            _llms.llm_strict, ReviewOutput, messages,
-            salvage=_salvage_review_output, label="reviewer")
+            reviewer_llm, ReviewOutput, messages,
+            salvage=_salvage_review_output, label="reviewer",
+            fallback_llm=_llms.llm_fast)
         feedback, removals = sanitize_feedback(result.feedback, denied,
                                                stage="reviewer feedback")
         prevention_failures = []

@@ -61,6 +61,8 @@ LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip()
 # Hard cap per LLM call in seconds (the SDK's own default is 10 minutes - a hung
 # call used to stall the serialized pipeline for everyone).
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", 120))
+# Tighter per-attempt cap for structured reviewer calls before fast fallback.
+REVIEWER_TIMEOUT_SECONDS = float(os.environ.get("REVIEWER_TIMEOUT_SECONDS", 30))
 # Output-token cap for providers that require one explicitly: langchain-
 # anthropic leaves max_tokens None, which the API then defaults to a small
 # value that truncates full resumes. Generous default; env-overridable.

@@ -143,3 +143,60 @@ def test_polisher_logs_per_section_timing_to_trace_metadata(monkeypatch):
     assert any("polisher_section_timings_s" in m for m in captured_meta)
     logged = next(m["polisher_section_timings_s"] for m in captured_meta if "polisher_section_timings_s" in m)
     assert set(logged.keys()) == {"Professional Summary", "Experience"}
+
+
+def test_reviewer_timeout_and_fast_fallback(monkeypatch):
+    """Issue 4C: reviewer_model configures shorter timeout; on timeout reviewer_node falls back to llm_fast."""
+    from agent.nodes.reviewer import reviewer_node
+    from agent.state import ReviewOutput
+
+    monkeypatch.setenv("REVIEWER_TIMEOUT_SECONDS", "18")
+    reloaded = importlib.reload(cfg)
+    try:
+        assert reloaded.REVIEWER_TIMEOUT_SECONDS == 18.0
+    finally:
+        monkeypatch.delenv("REVIEWER_TIMEOUT_SECONDS", raising=False)
+        importlib.reload(cfg)
+    assert cfg.REVIEWER_TIMEOUT_SECONDS < cfg.LLM_TIMEOUT_SECONDS
+    assert hasattr(llms_mod, "reviewer_model")
+
+    strict_calls = []
+    fast_calls = []
+
+    class TimedOutStrict:
+        def with_structured_output(self, schema):
+            class _S:
+                def invoke(self, messages):
+                    strict_calls.append(len(messages))
+                    raise TimeoutError("reviewer primary request timed out after 30s")
+            return _S()
+
+    class FastFallback:
+        def with_structured_output(self, schema):
+            class _S:
+                def invoke(self, messages):
+                    fast_calls.append(len(messages))
+                    return ReviewOutput(
+                        score=84,
+                        feedback="Tighten quantified outcomes in experience bullets.",
+                        sections=["Experience"],
+                    )
+            return _S()
+
+    monkeypatch.setattr(llms_mod, "llm_strict", TimedOutStrict())
+    monkeypatch.setattr(llms_mod, "llm_fast", FastFallback())
+
+    out = reviewer_node({
+        "resume_text": "# Alex Chen\n## Experience\n- Built Python APIs.\n",
+        "optimized_resume": "# Alex Chen\n## Experience\n- Built Python APIs.\n",
+        "job_text": "## Requirements\n- Python APIs\n",
+        "human_notes": "",
+        "declined_requests": [],
+        "guardrail_warnings": [],
+        "scrub_removals": [],
+    })
+    assert len(strict_calls) == 1
+    assert len(fast_calls) == 1
+    assert out["review_failed"] is False
+    assert out["llm_quality_score"] == 84
+    assert out["feedback_sections"] == ["Experience"]

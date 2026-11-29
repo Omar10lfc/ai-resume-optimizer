@@ -193,6 +193,14 @@ def _is_schema_refused(exc: BaseException) -> bool:
     return any(marker in text for marker in _SCHEMA_REFUSED_MARKERS)
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    msg = str(exc or "").lower()
+    return "timeout" in name or "timed out" in msg or "timeout" in msg
+
+
 def _json_schema_messages(messages: list, schema) -> list:
     """The prompt-schema rung's messages: the original conversation plus ONE
     code-owned instruction carrying the JSON schema itself (the Dossier
@@ -244,14 +252,15 @@ def _repair_messages(messages: list, schema_name: str, answer: str) -> list:
 
 
 def invoke_structured_with_repair(llm, schema, messages, *,
-                                  salvage=None, label: str = ""):
+                                  salvage=None, label: str = "",
+                                  fallback_llm=None):
     """Runs one structured-output call through the repair ladder.
 
     Returns ``(result, method)`` with ``method`` in ``{"direct", "extract",
-    "repair", "retry", "json_schema", "salvage"}``; raises when every rung
-    fails (caller decides the degradation - reviewer flags review_failed,
-    the ATS semantic check keeps keywords as missing). ``salvage(exc)``
-    maps the LAST failure to a result, or returns None.
+    "repair", "retry", "json_schema", "fast_fallback", "salvage"}``; raises
+    when every rung fails (caller decides the degradation - reviewer flags
+    review_failed, the ATS semantic check keeps keywords as missing).
+    ``salvage(exc)`` maps the LAST failure to a result, or returns None.
     """
     schema_name = getattr(schema, "__name__", None) or str(schema)
     try:
@@ -270,19 +279,20 @@ def invoke_structured_with_repair(llm, schema, messages, *,
                             " structured result from the failed generation"
                             " (extract; no repair call needed)")
                 return extracted, "extract"
-        # Attempt 2 - one LLM call, in exactly one of three shapes:
-        #   * SCHEMA_REFUSED -> the prompt-schema rung (the endpoint refused
-        #     the tool-calling CONTRACT itself; repairing through the tool
-        #     layer cannot fix that, so the schema travels in the prompt);
+        # Attempt 2 - one LLM call, in exactly one of four shapes:
+        #   * SCHEMA_REFUSED -> the prompt-schema rung (using fallback_llm when
+        #     supplied to avoid stalling again on the slow/refusing primary);
+        #   * timeout with fallback_llm -> fast structured fallback call;
         #   * the model's own prose is available -> the schema-repair retry
         #     (show it the answer + schema so it re-packages);
         #   * no prose (transient class) -> the pre-MR5 plain same-payload
         #     retry.
         exc2: Exception
         if _is_schema_refused(exc):
+            target_llm = fallback_llm if fallback_llm is not None else llm
             try:
                 fresh = _message_text(
-                    llm.invoke(_json_schema_messages(messages, schema)))
+                    target_llm.invoke(_json_schema_messages(messages, schema)))
                 result = extract_structured_candidate(schema, fresh)
                 if result is not None:
                     _safe_print(f"-> [{label or 'provider'}] recovered on"
@@ -293,6 +303,13 @@ def invoke_structured_with_repair(llm, schema, messages, *,
                 # it is still the model's best answer: carry it to salvage
                 # in the standard failed_generation envelope.
                 exc2 = _JsonSchemaAnswerFailed(fresh)
+            except Exception as e2:
+                exc2 = e2
+        elif fallback_llm is not None and _is_timeout_error(exc):
+            try:
+                result = fallback_llm.with_structured_output(schema).invoke(messages)
+                _safe_print(f"-> [{label or 'provider'}] recovered on attempt 2/2 (fast fallback)")
+                return result, "fast_fallback"
             except Exception as e2:
                 exc2 = e2
         else:

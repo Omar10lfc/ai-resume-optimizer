@@ -18,7 +18,8 @@ from langchain.chat_models import init_chat_model
 
 from .config import (_EMERGENCY_MODEL, _FALLBACK_MODEL, _PRIMARY_MODEL,
                      LLM_BASE_URL, LLM_MAX_TOKENS, LLM_PROVIDER,
-                     LLM_TIMEOUT_SECONDS, POLISHER_REASONING_EFFORT)
+                     LLM_TIMEOUT_SECONDS, POLISHER_REASONING_EFFORT,
+                     REVIEWER_TIMEOUT_SECONDS)
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,9 @@ _PROVIDER_PACKAGES = {"groq": "langchain-groq", "openai": "langchain-openai",
 
 def _provider_kwargs(provider: str, model: str, temperature: float, *,
                      reasoning_effort: str | None = None,
-                     api_key: str | None = None) -> dict:
+                     api_key: str | None = None,
+                     timeout_seconds: float | None = None,
+                     max_retries: int | None = None) -> dict:
     """Round 15: the single construction-point kwargs builder, per provider.
 
     - The provider's request-timeout field caps one call (the SDK default is
@@ -68,8 +71,11 @@ def _provider_kwargs(provider: str, model: str, temperature: float, *,
     - Anthropic requires an explicit ``max_tokens`` (langchain-anthropic
       leaves it None and the API then truncates at a small default).
     """
-    kwargs = dict(model=model, temperature=temperature, max_retries=2)
-    kwargs[_PROVIDER_TIMEOUT_FIELDS[provider]] = LLM_TIMEOUT_SECONDS
+    kwargs = dict(model=model, temperature=temperature,
+                  max_retries=2 if max_retries is None else max_retries)
+    kwargs[_PROVIDER_TIMEOUT_FIELDS[provider]] = (
+        LLM_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
+    )
     if reasoning_effort and provider == "groq" and not LLM_BASE_URL:
         kwargs["reasoning_effort"] = reasoning_effort
     if provider == "anthropic":
@@ -83,14 +89,18 @@ def _provider_kwargs(provider: str, model: str, temperature: float, *,
 
 def _build_chat_model(provider: str, model: str, temperature: float, *,
                       reasoning_effort: str | None = None,
-                      api_key: str | None = None):
+                      api_key: str | None = None,
+                      timeout_seconds: float | None = None,
+                      max_retries: int | None = None):
     """One chat model of ``provider`` via ``init_chat_model`` - a missing
     provider package surfaces as an actionable runtime error (naming the
     pip install) instead of a bare ImportError mid-pipeline."""
     try:
         kwargs = _provider_kwargs(provider, model, temperature,
                                   reasoning_effort=reasoning_effort,
-                                  api_key=api_key)
+                                  api_key=api_key,
+                                  timeout_seconds=timeout_seconds,
+                                  max_retries=max_retries)
         # init_chat_model takes the model positionally; the kwargs builder
         # keeps it for a complete description of one model (asserted in the
         # construction tests), so it is popped here, not dropped there.
@@ -310,7 +320,9 @@ def _retryable_exceptions(provider: str) -> tuple:
 
 
 def _create_llm(temperature: float, reasoning_effort: str | None = None,
-                api_key: str | None = None):
+                api_key: str | None = None,
+                timeout_seconds: float | None = None,
+                max_retries: int | None = None):
     """Creates an LLM with automatic fallback for transient provider failures.
 
     All three tiers stay WITHIN the configured provider (round 15): a
@@ -322,12 +334,18 @@ def _create_llm(temperature: float, reasoning_effort: str | None = None,
     provider = LLM_PROVIDER
     retryable = _retryable_exceptions(provider)
     emergency = _build_chat_model(provider, _EMERGENCY_MODEL, temperature,
-                                  api_key=api_key)
+                                  api_key=api_key,
+                                  timeout_seconds=timeout_seconds,
+                                  max_retries=max_retries)
     return _build_chat_model(provider, _PRIMARY_MODEL, temperature,
                              reasoning_effort=reasoning_effort,
-                             api_key=api_key).with_fallbacks(
+                             api_key=api_key,
+                             timeout_seconds=timeout_seconds,
+                             max_retries=max_retries).with_fallbacks(
         [_build_chat_model(provider, _FALLBACK_MODEL, temperature,
-                           api_key=api_key),
+                           api_key=api_key,
+                           timeout_seconds=timeout_seconds,
+                           max_retries=max_retries),
          emergency],
         exceptions_to_handle=retryable,
     )
@@ -466,6 +484,43 @@ def polisher_model():
     if chain is None:
         chain = _create_llm(temperature=0.3, reasoning_effort=effort)
         _POLISHER_DEFAULT_BY_EFFORT[effort] = chain
+    return chain
+
+
+_REVIEWER_DEFAULT_CACHE: dict[float, object] = {}
+_REVIEWER_KEY_CACHE: dict[tuple[str, float], object] = {}
+
+
+def reviewer_model():
+    """Returns a REVIEWER_TIMEOUT_SECONDS-capped strict chain in production,
+    or monkeypatched llm_strict in unit tests."""
+    if not isinstance(llm_strict, _KeyScopedLLM):
+        return llm_strict
+    timeout = float(REVIEWER_TIMEOUT_SECONDS)
+    key = _ACTIVE_GROQ_KEY
+    if key:
+        ck = (key, timeout)
+        chain = _REVIEWER_KEY_CACHE.get(ck)
+        if chain is None:
+            _REVIEWER_KEY_CACHE.clear()
+            chain = _create_llm(
+                temperature=0,
+                reasoning_effort="low",
+                api_key=key,
+                timeout_seconds=timeout,
+                max_retries=1,
+            )
+            _REVIEWER_KEY_CACHE[ck] = chain
+        return chain
+    chain = _REVIEWER_DEFAULT_CACHE.get(timeout)
+    if chain is None:
+        chain = _create_llm(
+            temperature=0,
+            reasoning_effort="low",
+            timeout_seconds=timeout,
+            max_retries=1,
+        )
+        _REVIEWER_DEFAULT_CACHE[timeout] = chain
     return chain
 
 logger.info(f"[Models] Primary: {_PRIMARY_MODEL} | Fast: {_FALLBACK_MODEL} | Emergency: {_EMERGENCY_MODEL}")
