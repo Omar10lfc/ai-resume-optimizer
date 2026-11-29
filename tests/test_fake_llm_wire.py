@@ -298,8 +298,11 @@ def test_step2_over_the_wire_end_to_end(client, wire_llms, monkeypatch):
         assert download.status_code == 200
         assert len(download.content) > 0
 
-    # The seven prompt-version stamps survive the concurrent fan-out merge.
-    assert result["prompt_versions"] == EXPECTED_PROMPT_VERSIONS
+    # Every remaining gap is needs_user_input with quality >= 80, so Part D skips polish cleanly.
+    assert result["polish_decision"].startswith("skipped:")
+    assert result["prompt_versions"] == {
+        k: v for k, v in EXPECTED_PROMPT_VERSIONS.items() if k != "polisher"
+    }
 
     # BB2: the renderer stamp rides the payload (the hermetic conftest pin
     # keeps the wire run on the classic LaTeX engine).
@@ -317,27 +320,21 @@ def test_step2_over_the_wire_end_to_end(client, wire_llms, monkeypatch):
     assert result["resume_theme"] == "classic"
     assert "resume-html" not in artifact_kinds
 
-    # MR5: per-task token accounting rides the result payload. The fake
-    # server reports {prompt:1, completion:1, total:2} per completion and a
-    # fresh step-2 makes exactly 9 completions (tool sequence below).
-    assert result["token_usage"] == {"prompt_tokens": 9, "completion_tokens": 9,
-                                     "total_tokens": 18, "llm_calls": 9}
-    # The per-task split (keys = prompt_versions stamp vocabulary): the
-    # reviewer and the ATS semantic check run TWICE (the two improvement
-    # rounds), everything else once.
+    # MR5: per-task token accounting rides the result payload. With polish
+    # skipped under Part D (all gaps needs_user_input), fresh step-2 runs 6 calls.
+    assert result["token_usage"] == {"prompt_tokens": 6, "completion_tokens": 6,
+                                     "total_tokens": 12, "llm_calls": 6}
     assert result["task_usage"] == {
-        "ats-semantic": {"prompt_tokens": 2, "completion_tokens": 2,
-                         "total_tokens": 4, "llm_calls": 2},
+        "ats-semantic": {"prompt_tokens": 1, "completion_tokens": 1,
+                         "total_tokens": 2, "llm_calls": 1},
         "cover-letter": {"prompt_tokens": 1, "completion_tokens": 1,
                          "total_tokens": 2, "llm_calls": 1},
         "improver": {"prompt_tokens": 1, "completion_tokens": 1,
                      "total_tokens": 2, "llm_calls": 1},
         "interview-prep": {"prompt_tokens": 1, "completion_tokens": 1,
                            "total_tokens": 2, "llm_calls": 1},
-        "polisher": {"prompt_tokens": 1, "completion_tokens": 1,
+        "reviewer": {"prompt_tokens": 1, "completion_tokens": 1,
                      "total_tokens": 2, "llm_calls": 1},
-        "reviewer": {"prompt_tokens": 2, "completion_tokens": 2,
-                     "total_tokens": 4, "llm_calls": 2},
         "scanner": {"prompt_tokens": 1, "completion_tokens": 1,
                     "total_tokens": 2, "llm_calls": 1},
     }
@@ -368,11 +365,10 @@ def test_step2_over_the_wire_end_to_end(client, wire_llms, monkeypatch):
     # Wire call sequence: exact until the concurrent fan-out tail, whose order
     # is decided by the two sibling threads.
     keys = wire_llms.request_keys()
-    assert keys[:-2] == FRESH_STEP2_WIRES
+    assert keys[:-2] == FRESH_STEP2_WIRES[:4]
     assert sorted(keys[-2:]) == ["cover", "prep"]
     assert [entry["tool"] for entry in wire_llms.requests] == [
-        None, "ImproverOutput", "ReviewOutput", "SemanticReview",
-        "ImproverOutput", "ReviewOutput", "SemanticReview", None, None,
+        None, "ImproverOutput", "ReviewOutput", "SemanticReview", None, None,
     ]
 
     assert len(feedback_calls) == 1
