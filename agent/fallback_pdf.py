@@ -38,7 +38,8 @@ def _sanitize_html_for_pdf(html: str) -> str:
 def _html_to_pdf(markdown_text: str, filename: str, title: str, output_dir: Path) -> str:
     """Convert Markdown -> HTML -> PDF with CSS styling via xhtml2pdf."""
     import html as _html
-    from .helpers import _strip_emoji_for_pdf, _strip_emoji_from_html
+    from .helpers import (_strip_emoji_for_pdf, _strip_emoji_from_html,
+                          _tame_unicode_bullets)
 
     css_style = """
     @page { size: letter; margin: 0.75in; }
@@ -49,7 +50,7 @@ def _html_to_pdf(markdown_text: str, filename: str, title: str, output_dir: Path
     li { margin-bottom: 5px; }
     strong { color: #000; }
     """
-    clean_text = _strip_emoji_for_pdf(markdown_text)
+    clean_text = _tame_unicode_bullets(_strip_emoji_for_pdf(markdown_text))
     raw_html_body = _strip_emoji_from_html(markdown.markdown(clean_text))
     html_body = _sanitize_html_for_pdf(raw_html_body)
     safe_title = _html.escape(str(title or ""))

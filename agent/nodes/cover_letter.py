@@ -3,7 +3,7 @@ from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from .. import llms as _llms
 from ..ats import _job_brief
 from ..helpers import (_safe_print, _safe_truncate, _strip_code_fences,
-                       find_unevidenced_metric_claims)
+                       _tame_unicode_bullets, find_unevidenced_metric_claims)
 from ..tool_claims import build_denied_tools, remove_sentences_naming_tools
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -61,7 +61,7 @@ def _repair_cover_paragraphs(
                     SystemMessage(content=SYSTEM_GUARDRAIL),
                     HumanMessage(content=repair_prompt),
                 ])
-                cand = _strip_code_fences(str(ans.content)).strip()
+                cand = _tame_unicode_bullets(_strip_code_fences(str(ans.content))).strip()
                 cand_low = cand.lower()
                 if (
                     cand
@@ -149,7 +149,7 @@ def cover_letter_node(state: AgentState):
         SystemMessage(content=SYSTEM_GUARDRAIL),
         HumanMessage(content=prompt),
     ])
-    raw_letter = _strip_code_fences(response.content)
+    raw_letter = _tame_unicode_bullets(_strip_code_fences(response.content))
     letter, removals = remove_sentences_naming_tools(
         raw_letter, denied, stage="cover letter")
     removed_tools = sorted({t for r in removals for t in r.terms})

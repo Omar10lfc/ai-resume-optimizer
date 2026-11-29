@@ -310,3 +310,39 @@ def test_cover_letter_upfront_denied_prompt_and_paragraph_repair(monkeypatch):
     assert "Cursor" not in out["cover_letter"]
     assert "n8n" not in out["cover_letter"].lower()
     assert "Engineered Python internal tooling automation" in out["cover_letter"]
+
+
+def test_cover_letter_normalizes_u202f_and_u2011(monkeypatch, tmp_path):
+    """Issue 5b: U+202F and U+2011 in generated cover letter text are normalized in text & PDF."""
+    import pdfplumber
+    from agent.fallback_pdf import _html_to_pdf
+    from agent.nodes.cover_letter import cover_letter_node
+
+    letter_with_exotic = (
+        "Dear Hiring Manager,\n\n"
+        "Delivered hands\u2011on FastAPI pipelines across 12\u202fservices for real\u2011time scoring.\n\n"
+        "Sincerely,\nAlex"
+    )
+    _fake_letter(monkeypatch, letter_with_exotic)
+    out = cover_letter_node({
+        "optimized_resume": "# Alex\n## Experience\n- Built FastAPI pipelines\n",
+        "resume_text": RESUME,
+        "human_notes": "",
+        "job_text": JD,
+        "declined_requests": [],
+        "guardrail_warnings": [],
+    })
+    assert "\u202f" not in out["cover_letter"]
+    assert "\u2011" not in out["cover_letter"]
+    assert "hands-on" in out["cover_letter"]
+    assert "12 services" in out["cover_letter"]
+    assert "real-time" in out["cover_letter"]
+
+    # Also verify direct _html_to_pdf defense-in-depth strips U+202F and U+2011.
+    pdf_path = _html_to_pdf(letter_with_exotic, "Cover_Letter.pdf", "Cover Letter", tmp_path)
+    with pdfplumber.open(pdf_path) as pdf:
+        pdf_text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    assert "\u202f" not in pdf_text
+    assert "\u2011" not in pdf_text
+    assert "hands-on" in pdf_text
+    assert "real-time" in pdf_text
