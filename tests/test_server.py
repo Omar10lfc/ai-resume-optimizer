@@ -441,10 +441,12 @@ def test_step2_from_scratch_warns_and_returns_full_result(client, fake_llms, mon
     tagged = [e for kind, e in events if kind == "status" and e.get("node")]
     assert tagged and all(e["node_state"] == "running" for e in tagged)
     tagged_nodes = {e["node"] for e in tagged}
-    # "polisher": the reviewer's default fake (85 + feedback) now earns one
-    # polish pass even on a passing composite (Nov 6 2026 directive).
-    assert {"loader", "scanner", "improver", "reviewer", "ats_check", "polisher",
+    # "polisher" is skipped cleanly under Part D when notes="" leaves every
+    # gap as needs_user_input while reviewer quality >= 80.
+    assert {"loader", "scanner", "improver", "reviewer", "ats_check",
             "cover_letter", "interview_prep", "pdf_exporter"} <= tagged_nodes
+    assert "polisher" not in tagged_nodes
+    assert result["polish_decision"].startswith("skipped:")
 
 
 def test_step2_resumes_interrupted_session_from_step1(client, fake_llms, clean_name_register):
@@ -710,7 +712,7 @@ def test_step2_result_payload_carries_integrity_and_versions(client, fake_llms, 
     monkeypatch.setattr(agent.llms, "llm_creative", InventingDecliningLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
-                          "notes": "- I used k8s at work"})
+                          "notes": "I used k8s at work"})
     events = parse_sse(r.text)
     assert events[-1][0] == "result"
     payload = events[-1][1]
