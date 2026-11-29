@@ -255,3 +255,34 @@ def test_threshold_constant_below_is_new():
 
 def test_reexport():
     assert agent.compute_bullet_sources is compute_bullet_sources
+
+
+def test_adjectival_candidate_count_not_flagged_as_dropped_metric():
+    """Issue 5c: '7 candidate algorithms' / '5 model architectures' use a singular
+    attributive modifier rather than counting people; never warn on '7 candidate',
+    while genuine plural counts like '150 candidates' still count and flag drops."""
+    from agent.bullet_impact import grade_bullet
+
+    assert "7 candidate" not in grade_bullet(
+        "Led ML evaluation over 100K records benchmarking 7 candidate algorithms."
+    )["metrics"]
+    assert "4 model" not in grade_bullet(
+        "Evaluated 4 model architectures for optical character recognition."
+    )["metrics"]
+    # Real plural candidate count still counts:
+    assert "150 candidates" in grade_bullet(
+        "Screened 150 candidates across 4 hiring loops."
+    )["metrics"]
+
+    original = (
+        "## Experience\n**ML Engineer** | Lab | 2025\n"
+        "- Led fraud modeling over 100K records, benchmarking 7 candidate algorithms under imbalance."
+    )
+    optimized = (
+        "## Experience\n**ML Engineer** | Lab | 2025\n"
+        "- Led fraud modeling over 100K records, benchmarking multiple algorithms under imbalance."
+    )
+    rows = compute_bullet_sources(original, optimized)
+    assert len(rows) == 1
+    assert rows[0]["dropped"] == []
+    assert "no longer appear" not in rows[0]["reason"]

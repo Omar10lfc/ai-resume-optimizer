@@ -90,6 +90,25 @@ _QUANT_RES = (_METRIC_TOKEN_RE, _DOLLAR_RE, _SCALED_RE, _COUNT_UNITS_RE,
               _DELTA_SCORE_RE, _POINTS_RE)
 
 
+def _is_attributive_singular_count(token: str) -> bool:
+    """Filter space-separated '<N!=1> <singular-stem>' adjectival modifiers such
+    as '7 candidate algorithms' or '4 model architectures', while preserving
+    hyphenated compounds ('2,195-instance'), plural counts ('150 candidates'),
+    'people', and genuine singular counts ('1 team')."""
+    if "-" in token:
+        return False
+    parts = token.split()
+    if len(parts) != 2:
+        return False
+    num_raw, unit_raw = parts[0], parts[1].lower()
+    if unit_raw == "people" or unit_raw.endswith("s"):
+        return False
+    try:
+        return float(num_raw.replace(",", "")) != 1.0
+    except ValueError:
+        return False
+
+
 def _quant_tokens(text: str, cap: int = 4) -> list[str]:
     """The measured-outcome tokens in a bullet, integrity vocabulary first."""
     found: list[str] = []
@@ -97,6 +116,8 @@ def _quant_tokens(text: str, cap: int = 4) -> list[str]:
     for regex in _QUANT_RES:
         for match in regex.finditer(text):
             token = match.group(0).strip()
+            if regex is _COUNT_UNITS_RE and _is_attributive_singular_count(token):
+                continue
             key = re.sub(r"[\s$]+", "", token.lower())
             if key and key not in seen:
                 seen.add(key)
