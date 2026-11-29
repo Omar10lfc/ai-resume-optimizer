@@ -20,6 +20,7 @@ Two modes:
   still caps regressions.
 """
 import contextvars
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..ats import compute_ats_match
@@ -43,6 +44,17 @@ POLISHER_TARGET_VERSION = "polisher-target@2"
 # Hard cap keeps the worst-case pass bound: a reviewer that lists five
 # sections on one pass costs five small calls, capped here.
 _MAX_TARGETS_PER_PASS = 3
+
+def _record_polisher_trace_metadata(timings: dict[str, float]) -> None:
+    """Attach per-section polisher timings to the active LangSmith run metadata."""
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+        rt = get_current_run_tree()
+        if rt is not None:
+            rt.add_metadata({"polisher_section_timings_s": dict(timings)})
+    except Exception:
+        pass
+
 
 def _rewrite_kept_links(old_body: str, new_body: str) -> bool:
     """Deterministic gate: a section rewrite must not drop markdown link
@@ -175,8 +187,9 @@ def polisher_node(state: AgentState):
 
     job_text = state.get("job_text") or ""
 
-    def _rewrite_one(target: tuple[str, str, str]) -> tuple[str, str, str, str]:
+    def _rewrite_one(target: tuple[str, str, str]) -> tuple[str, str, str, str, float]:
         canon, header_line, section_body = target
+        t0 = time.perf_counter()
         matched_kws: list[str] = []
         if job_text.strip():
             sec_match = compute_ats_match(job_text, f"{header_line}\n{section_body}")
@@ -191,7 +204,8 @@ def polisher_node(state: AgentState):
                 state, header_line, section_body, rest, feedback,
                 matched_keywords=matched_kws)),
         ])
-        return canon, header_line, section_body, str(answer.content)
+        elapsed_s = round(time.perf_counter() - t0, 3)
+        return canon, header_line, section_body, str(answer.content), elapsed_s
 
     rewrites: dict[str, str] = {}
     if len(targets) == 1:
@@ -204,7 +218,9 @@ def polisher_node(state: AgentState):
             ]
             raw_results = [future.result() for future in futures]
 
-    for canon, header_line, section_body, raw_content in raw_results:
+    section_timings: dict[str, float] = {}
+    for canon, header_line, section_body, raw_content, elapsed_s in raw_results:
+        section_timings[canon] = elapsed_s
         body = _extract_section_body(raw_content, header_line)
         if body is None:
             _safe_print("   [Polish] No usable rewrite returned for this section.")  # Item 10: section name not logged
@@ -215,14 +231,21 @@ def polisher_node(state: AgentState):
         else:
             rewrites[canon] = body
 
+    _record_polisher_trace_metadata(section_timings)
+    _safe_print(
+        f"   [Polish] Per-section timings ({len(section_timings)}): "
+        + ", ".join(f"{sec}={dur:.3f}s" for sec, dur in section_timings.items())
+    )
+
     merged, replaced = merge_rewritten_sections(draft, rewrites)
     if not replaced:
         # Refused merge (unknown shape / duplicate headers / empty answers):
         # fall through to the full-rewrite pass so the iteration is never lost.
         _safe_print("   [Polish] Targeted merge refused - falling back to full rewrite.")
-        return _full_rewrite(state, node_label="polisher",
-                             version_key="polisher",
-                             version=POLISHER_FULL_VERSION)
+        full_out = _full_rewrite(state, node_label="polisher",
+                                 version_key="polisher",
+                                 version=POLISHER_FULL_VERSION)
+        return {**full_out, "polisher_timings": section_timings}
 
     _safe_print(f"   [Polish] Merged {len(replaced)} rewritten section(s): "
                 f"{', '.join(replaced)}.")
@@ -231,5 +254,6 @@ def polisher_node(state: AgentState):
     # context-weave attempt (QW1), and both stamps must survive.
     return {**post,
             "polish_sections_targeted": replaced,
+            "polisher_timings": section_timings,
             "prompt_versions": {**(post.get("prompt_versions") or {}),
                                 "polisher": POLISHER_TARGET_VERSION}}

@@ -177,6 +177,7 @@ class AgentState(TypedDict):
     # instead of nondeterministically dropping one.
     polish_decision: NotRequired[str]
     best_of_decision: NotRequired[str]
+    polisher_timings: NotRequired[dict]
     gap_triage: NotRequired[list]
     prompt_prevention_failures: NotRequired[Annotated[list, _accumulate_list]]
     prompt_versions: NotRequired[Annotated[dict, _merge_prompt_versions]]

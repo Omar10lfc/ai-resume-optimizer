@@ -101,3 +101,45 @@ def test_polisher_reasoning_effort_defaults_to_low(monkeypatch):
         assert reloaded.POLISHER_REASONING_EFFORT == "low"
     finally:
         importlib.reload(cfg)
+
+
+def test_polisher_logs_per_section_timing_to_trace_metadata(monkeypatch):
+    """Issue 4B: polisher records per-section elapsed timings in state and active trace metadata."""
+    fake = _RecordingChatModel()
+    monkeypatch.setattr(llms_mod, "llm_creative", fake)
+
+    captured_meta: list[dict] = []
+
+    class _FakeRunTree:
+        def add_metadata(self, meta: dict) -> None:
+            captured_meta.append(dict(meta))
+
+    import langsmith.run_helpers as ls_rh
+    monkeypatch.setattr(ls_rh, "get_current_run_tree", lambda: _FakeRunTree())
+
+    state = {
+        "resume_text": (
+            "# Alex Chen\nalex@example.com\n\n"
+            "## Professional Summary\nPython engineer.\n\n"
+            "## Experience\n**Engineer** | Acme | 2024 -- Present\n- Built ETL.\n"
+        ),
+        "optimized_resume": (
+            "# Alex Chen\nalex@example.com\n\n"
+            "## Professional Summary\nPython engineer.\n\n"
+            "## Experience\n**Engineer** | Acme | 2024 -- Present\n- Built ETL.\n"
+        ),
+        "job_text": "## Requirements\n- Python pipelines\n",
+        "human_notes": "",
+        "missing_skills": "",
+        "feedback": "Sharpen summary and quantify ETL throughput.",
+        "feedback_sections": ["Professional Summary", "Experience"],
+        "iteration": 1,
+    }
+    out = polisher_mod.polisher_node(state)
+    timings = out.get("polisher_timings")
+    assert isinstance(timings, dict)
+    assert set(timings.keys()) == {"Professional Summary", "Experience"}
+    assert all(isinstance(v, float) and v >= 0.0 for v in timings.values())
+    assert any("polisher_section_timings_s" in m for m in captured_meta)
+    logged = next(m["polisher_section_timings_s"] for m in captured_meta if "polisher_section_timings_s" in m)
+    assert set(logged.keys()) == {"Professional Summary", "Experience"}
