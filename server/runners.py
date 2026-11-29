@@ -386,9 +386,12 @@ def _extract_results(final_state: dict) -> dict:
         if req_matches and req_gaps > 0:
             caps.append(round(100 * (len(req_matches) - req_gaps) / len(req_matches)))
         if blocker_keys:
-            caps.append(max(round(ats_pct), 100 - 10 * len(blocker_keys)))
-        floor_pct = min(95, round(ats_pct))
-        ceiling = min(95, max(floor_pct, min(caps)))
+            denom = max(len(req_matches), len(gap_triage), 10)
+            blocker_cap = round(100 * max(0, denom - len(blocker_keys)) / denom)
+            caps.append(max(round(ats_pct), blocker_cap))
+        computed = min(caps) if caps else round(ats_pct)
+        floor_pct = min(99, max(0, round(ats_pct)))
+        ceiling = min(99, max(floor_pct, computed))
     else:
         ceiling = 100
     score_class = ("good" if score_val >= agent_config.SCORE_THRESHOLD

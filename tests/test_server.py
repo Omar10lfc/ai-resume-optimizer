@@ -2105,3 +2105,46 @@ def test_ats_ceiling_drops_below_100_for_needs_user_input_and_declined_tools():
         "requirement_matches": [{"status": "covered", "requirement": "Python", "missing": []}],
     })
     assert res_clean["ats_ceiling"] == 100
+
+
+def test_ats_ceiling_computed_dynamically_without_fixed_95_cap():
+    """Item 4: ats_ceiling reflects unfilled requirements and needs_user_input gaps
+    proportionally without an arbitrary <= 95 fixed clamp."""
+    # 1 unfilled requirement out of 25 -> 96% (must NOT be clamped to 95).
+    reqs_25 = [{"status": "covered", "requirement": f"Req {i}", "missing": []} for i in range(24)]
+    reqs_25.append({"status": "gap", "requirement": "Req 24", "missing": ["n8n"]})
+    res_96 = runners._extract_results({
+        "optimized_resume": "Jane Roe\nPython",
+        "score": 92,
+        "ats_percentage": 96.0,
+        "requirement_matches": reqs_25,
+        "gap_triage": [{"skill": "n8n", "status": "needs_user_input", "reason": "missing"}],
+    })
+    assert res_96["ats_ceiling"] == 96
+
+    # 3 unfilled requirements out of 12 -> 75%.
+    reqs_12 = [{"status": "covered", "requirement": f"Req {i}", "missing": []} for i in range(9)]
+    reqs_12.extend(
+        {"status": "gap", "requirement": f"Gap {i}", "missing": [f"tool{i}"]} for i in range(3)
+    )
+    res_75 = runners._extract_results({
+        "optimized_resume": "Jane Roe\nPython",
+        "score": 70,
+        "ats_percentage": 75.0,
+        "requirement_matches": reqs_12,
+        "gap_triage": [{"skill": f"tool{i}", "status": "needs_user_input", "reason": "missing"} for i in range(3)],
+    })
+    assert res_75["ats_ceiling"] == 75
+
+    # Only partial req + 1 needs_user_input gap across 20 reqs -> 95% (or >95 for 25 reqs).
+    reqs_only_partial_25 = [
+        {"status": "covered", "requirement": f"Req {i}", "missing": []} for i in range(24)
+    ] + [{"status": "partial", "requirement": "Req 24", "missing": ["PMP"]}]
+    res_partial_25 = runners._extract_results({
+        "optimized_resume": "Jane Roe\nPython",
+        "score": 90,
+        "ats_percentage": 96.0,
+        "requirement_matches": reqs_only_partial_25,
+        "gap_triage": [{"skill": "PMP", "status": "needs_user_input", "reason": "missing"}],
+    })
+    assert res_partial_25["ats_ceiling"] == 96
