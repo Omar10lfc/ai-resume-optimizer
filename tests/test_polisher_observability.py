@@ -92,14 +92,18 @@ def test_polisher_threadpool_propagates_contextvars_and_tokens(monkeypatch):
     assert tasks["polisher"]["total_tokens"] == 280
 
 
-def test_polisher_reasoning_effort_defaults_to_low(monkeypatch):
-    """Default POLISHER_REASONING_EFFORT must be 'low' when unset so polisher
-    does not stall for 60s+ on unbounded reasoning tokens."""
+def test_polisher_reasoning_effort_defaults_to_empty_and_is_env_overridable(monkeypatch):
+    """Default POLISHER_REASONING_EFFORT stays '' (A/B showed no gain from 'low')
+    and remains env-overridable."""
     monkeypatch.delenv("POLISHER_REASONING_EFFORT", raising=False)
     reloaded = importlib.reload(cfg)
     try:
-        assert reloaded.POLISHER_REASONING_EFFORT == "low"
+        assert reloaded.POLISHER_REASONING_EFFORT == ""
+        monkeypatch.setenv("POLISHER_REASONING_EFFORT", "low")
+        reloaded2 = importlib.reload(cfg)
+        assert reloaded2.POLISHER_REASONING_EFFORT == "low"
     finally:
+        monkeypatch.delenv("POLISHER_REASONING_EFFORT", raising=False)
         importlib.reload(cfg)
 
 

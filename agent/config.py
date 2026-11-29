@@ -170,7 +170,10 @@ ATS_SCORE_WEIGHT = float(os.environ.get("ATS_SCORE_WEIGHT", 0.6))
 LLM_SCORE_WEIGHT = float(os.environ.get("LLM_SCORE_WEIGHT", 0.4))
 POLISH_SKIP_ATS_THRESHOLD = int(os.environ.get("POLISH_SKIP_ATS_THRESHOLD", 85))
 POLISH_SKIP_QUALITY_THRESHOLD = int(os.environ.get("POLISH_SKIP_QUALITY_THRESHOLD", 80))
-POLISHER_REASONING_EFFORT = os.environ.get("POLISHER_REASONING_EFFORT", "low").strip().lower()
+# Previous default ("") kept: 5-case A/B in scratch/ab_polisher_side_by_side.json
+# showed no gain from "low" (higher median/mean latency 12.4s/16.2s vs
+# 5.0s/11.5s and one ATS regression); still env-overridable.
+POLISHER_REASONING_EFFORT = os.environ.get("POLISHER_REASONING_EFFORT", "").strip().lower()
 BEST_OF_REVIEWER_MARGIN = int(os.environ.get("BEST_OF_REVIEWER_MARGIN", 5))
 
 # --- URL import (opt-in) ---
