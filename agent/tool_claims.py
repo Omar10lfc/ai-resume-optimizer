@@ -55,6 +55,7 @@ TOOL_TERMS: tuple[_ToolTerm, ...] = (
     _ToolTerm("LlamaIndex", _p(_WORD.format(r"llamaindex"))),
     _ToolTerm("Airflow", _p(_WORD.format(r"airflow"))),
     _ToolTerm("Kubernetes", _p(_WORD.format(r"kubernetes"))),
+    _ToolTerm("Kubernetes", _p(_WORD.format(r"k8s"))),
     _ToolTerm("Docker", _p(_WORD.format(r"docker"))),
     _ToolTerm("Terraform", _p(_WORD.format(r"terraform"))),
     _ToolTerm("Jenkins", _p(_WORD.format(r"jenkins"))),

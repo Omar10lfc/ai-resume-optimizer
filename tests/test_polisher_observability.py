@@ -200,3 +200,47 @@ def test_reviewer_timeout_and_fast_fallback(monkeypatch):
     assert out["review_failed"] is False
     assert out["llm_quality_score"] == 84
     assert out["feedback_sections"] == ["Experience"]
+
+
+def test_polish_skipped_when_every_remaining_gap_is_needs_user_input():
+    """Issue 4D: skip polish when presentation quality passes and every remaining gap requires user input."""
+    from agent.helpers import evaluate_polish_gate
+
+    state = {
+        "review_failed": False,
+        "iteration": 1,
+        "feedback": "Highlight workflow orchestration tooling.",
+        "ats_percentage": 68.0,
+        "llm_quality_score": 82,
+        "score": 74,
+        "resume_text": "# Alex Chen\n## Experience\n- Built Python FastAPI pipelines.\n",
+        "optimized_resume": "# Alex Chen\n## Experience\n- Built Python FastAPI pipelines.\n",
+        "human_notes": "",
+        "declined_requests": ["n8n", "MCP"],
+        "gap_triage": [
+            {"skill": "n8n workflow automation", "status": "needs_user_input", "reason": "missing"},
+            {"skill": "MCP servers", "status": "needs_user_input", "reason": "missing"},
+        ],
+        "requirement_matches": [
+            {"requirement": "Build internal n8n workflows", "status": "gap", "evidence": [], "missing": ["n8n"]},
+            {"requirement": "Develop MCP integrations", "status": "gap", "evidence": [], "missing": ["MCP"]},
+        ],
+    }
+    should_polish, reason = evaluate_polish_gate(state)
+    assert should_polish is False
+    assert reason.startswith("skipped:")
+    assert "needs_user_input" in reason or "require user input" in reason
+
+    # If user confirmed evidence for one gap in human_notes, that gap is now rephrasable -> polish runs.
+    state_with_note = {
+        **state,
+        "human_notes": "Built MCP servers in Python.",
+        "declined_requests": ["n8n"],
+    }
+    should_polish_note, _ = evaluate_polish_gate(state_with_note)
+    assert should_polish_note is True
+
+    # If resume presentation quality is below threshold (< 80), polish still runs to improve wording.
+    state_low_q = {**state, "llm_quality_score": 72}
+    should_polish_low_q, _ = evaluate_polish_gate(state_low_q)
+    assert should_polish_low_q is True

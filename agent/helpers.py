@@ -1961,6 +1961,57 @@ def accumulate_unique(existing: Optional[list], added: Optional[list]) -> list:
     return out
 
 
+def _effective_gap_triage(state: dict) -> list[dict]:
+    """Re-evaluates Step 1 gap_triage against current evidence/notes/declines."""
+    raw_triage = state.get("gap_triage") or []
+    skills = [
+        str(item.get("skill") or "").strip()
+        for item in raw_triage
+        if isinstance(item, dict) and str(item.get("skill") or "").strip()
+    ]
+    if not skills:
+        return []
+    from .tool_claims import classify_gap_triage
+
+    return classify_gap_triage(
+        "\n".join(skills),
+        str(state.get("resume_text") or ""),
+        str(state.get("human_notes") or ""),
+        declined_requests=state.get("declined_requests") or [],
+    )
+
+
+def _has_evidenced_req_gap(state: dict) -> bool:
+    """True if any requirement gap/partial row is missing a term that already
+    appears in the candidate's resume_text or human_notes (and isn't declined)."""
+    req_matches = state.get("requirement_matches") or []
+    if not isinstance(req_matches, list) or not req_matches:
+        return False
+    evidence = "\n".join(
+        str(state.get(k) or "") for k in ("resume_text", "human_notes")
+    ).strip().lower()
+    if not evidence:
+        return False
+    from .ats import _keyword_found_in_text
+    from .match import _extract_declined_tools
+    from .tool_claims import matching_tools
+
+    declined = _extract_declined_tools(state.get("declined_requests"))
+    for row in req_matches:
+        if not isinstance(row, dict) or row.get("status") not in {"gap", "partial"}:
+            continue
+        for kw in row.get("missing") or []:
+            kw_s = str(kw or "").strip().lower()
+            if not kw_s or kw_s in declined:
+                continue
+            kw_tools = {t.lower() for t in matching_tools(kw_s)}
+            if kw_tools & declined:
+                continue
+            if _keyword_found_in_text(kw_s, evidence)[0]:
+                return True
+    return False
+
+
 def evaluate_polish_gate(
     state: dict,
     *,
@@ -1972,9 +2023,10 @@ def evaluate_polish_gate(
     """Determines whether another polish pass should run and returns an auditable reason.
 
     Skips polishing ONLY when review failed, MAX_ITERATIONS is reached, sanitized
-    feedback is empty, OR all three quality/coverage conditions hold together:
-    ``ats_percentage >= threshold`` AND ``0`` high-severity gaps AND
-    ``llm_quality_score >= quality_threshold``.
+    feedback is empty, quality >= threshold AND all three quality/coverage
+    conditions hold together (`ats_percentage >= threshold`, `0` high-severity
+    gaps, `llm_quality_score >= quality_threshold`), OR quality >= threshold and
+    every remaining gap in `gap_triage` is `needs_user_input` (none rephrasable).
     """
     from . import config as _cfg
 
@@ -2006,6 +2058,19 @@ def evaluate_polish_gate(
             False,
             f"skipped: ATS {ats_pct:.0f}% >= {ats_thresh}%, "
             f"0 high-severity gaps, quality {llm_q} >= {q_thresh}",
+        )
+
+    effective_triage = _effective_gap_triage(state)
+    if (
+        llm_q >= q_thresh
+        and effective_triage
+        and all(item.get("status") == "needs_user_input" for item in effective_triage)
+        and not _has_evidenced_req_gap(state)
+    ):
+        return (
+            False,
+            f"skipped: all {len(effective_triage)} remaining gap(s) are "
+            f"needs_user_input (ATS {ats_pct:.0f}%, quality {llm_q} >= {q_thresh})",
         )
 
     score = int(state.get("score") or 0)
