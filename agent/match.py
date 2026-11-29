@@ -298,9 +298,22 @@ def compute_requirement_match_table(job_text: str, resume_text: str,
             already_covered = (
                 tool in existing_canon
                 or bool(tool_canon & existing_canon)
-                or any(tool in kw.lower() or kw.lower() in tool for kw in hits)
+                or any(_boundary_contains(tool, kw.lower()) for kw in hits)
             )
             if not already_covered:
+                # Replace generic single-word fragments subsumed by a multi-word
+                # named tool/credential (e.g. 'license' inside 'rn license') so
+                # a generic match ('driver's license') never masks the missing
+                # credential.
+                if " " in tool:
+                    hits = [
+                        kw for kw in hits
+                        if not (
+                            " " not in kw
+                            and _classify_keyword_tier(kw) == 1
+                            and _boundary_contains(kw.lower(), tool)
+                        )
+                    ]
                 hits.append(tool)
                 existing_canon.add(tool)
                 existing_canon |= tool_canon

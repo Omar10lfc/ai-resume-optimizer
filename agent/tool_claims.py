@@ -64,6 +64,14 @@ TOOL_TERMS: tuple[_ToolTerm, ...] = (
     _ToolTerm("Figma", _p(_WORD.format(r"figma"))),
     _ToolTerm("Tableau", _p(_WORD.format(r"tableau"))),
     _ToolTerm("Notion", _p(_WORD.format(r"notion"))),
+    # Regulated / non-tech professional credentials and licenses
+    _ToolTerm("CPA", _p(_WORD.format(r"CPA"))),
+    _ToolTerm("CPA", _p(_WORD.format(r"certified[\s\u00a0\-]+public[\s\u00a0\-]+accountant"))),
+    _ToolTerm("RN license", _p(_WORD.format(r"rn[\s\u00a0\-]+licen[cs](?:e|ed|ing|ure)"))),
+    _ToolTerm("RN license", _p(_WORD.format(r"registered[\s\u00a0\-]+nurse"))),
+    _ToolTerm("RN license", _p(_WORD.format(r"RN"), ignore_case=False)),
+    _ToolTerm("PMP", _p(_WORD.format(r"PMP"))),
+    _ToolTerm("PMP", _p(_WORD.format(r"project[\s\u00a0\-]+management[\s\u00a0\-]+professional"))),
 )
 
 ALL_CANONICAL = frozenset(t.canonical for t in TOOL_TERMS)

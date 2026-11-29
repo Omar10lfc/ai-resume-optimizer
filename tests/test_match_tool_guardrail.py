@@ -206,3 +206,107 @@ def test_ats_check_node_passes_human_notes_and_declined_requests(monkeypatch):
     )
     assert n8n_row["status"] != "covered"
     assert "n8n" in n8n_row["missing"]
+
+
+def test_nontech_credentials_cpa_rn_license_pmp_guardrails():
+    """Item 6: non-tech licenses and credentials (CPA, RN license, PMP) must
+    not be marked 'covered' by generic neighbor words, survive top_n filler,
+    and participate in tool-claim denial/sanitization/gap-triage guardrails."""
+    from agent.tool_claims import (
+        build_denied_tools,
+        classify_gap_triage,
+        remove_sentences_naming_tools,
+        sanitize_feedback,
+    )
+
+    filler = "\n".join(
+        f"- Collaborate across cross-functional stakeholder operations, "
+        f"reporting, compliance, documentation, auditing, governance, "
+        f"scheduling, quality assurance, risk management ({i})."
+        for i in range(6)
+    )
+    jd = (
+        "## Responsibilities\n"
+        f"{filler}\n"
+        "## Requirements\n"
+        "- Active CPA credential for external financial auditing and tax compliance.\n"
+        "- Current RN license for acute bedside patient triage and clinical care.\n"
+        "- PMP certification leading enterprise agile program delivery.\n"
+    )
+    resume = (
+        "## Experience\n"
+        "- Conducted financial auditing, tax compliance, and clinical care coordination.\n"
+        "- Managed agile program delivery with a valid driver's license.\n"
+    )
+
+    rows = compute_requirement_match_table(jd, resume, semantic_matches={"rn license", "cpa", "pmp"} if False else None)
+    by_req = {r["requirement"]: r for r in rows}
+
+    cpa_row = next(r for k, r in by_req.items() if "CPA" in k)
+    rn_row = next(r for k, r in by_req.items() if "RN license" in k)
+    pmp_row = next(r for k, r in by_req.items() if "PMP" in k)
+
+    assert cpa_row["status"] != "covered"
+    assert any("cpa" in m.lower() for m in cpa_row["missing"])
+    assert rn_row["status"] != "covered"
+    assert any("rn" in m.lower() for m in rn_row["missing"])
+    assert pmp_row["status"] != "covered"
+    assert any("pmp" in m.lower() for m in pmp_row["missing"])
+
+    # Declined non-tech credential stays blocked even with semantic match hints.
+    rows_decl = compute_requirement_match_table(
+        jd,
+        resume,
+        semantic_matches={"cpa", "rn license", "pmp"},
+        declined_requests=["Do NOT feature: CPA", "RN license", "PMP"],
+    )
+    for tag in ("CPA", "RN license", "PMP"):
+        matched = next(r for r in rows_decl if tag in r["requirement"])
+        assert matched["status"] != "covered"
+
+    # Full-name aliases in confirmed evidence DO satisfy them cleanly.
+    aliased_jd = (
+        "## Requirements\n"
+        "- Active CPA credential for audits.\n"
+        "- Current RN license for nursing.\n"
+        "- Active PMP certification for projects.\n"
+    )
+    aliased_resume = (
+        "## Experience & Credentials\n"
+        "- Active Certified Public Accountant credential leading financial audits.\n"
+        "- Current Registered Nurse delivering acute nursing care.\n"
+        "- Active Project Management Professional certification leading enterprise projects.\n"
+    )
+    rows_alias = compute_requirement_match_table(aliased_jd, aliased_resume)
+    for tag in ("CPA", "RN license", "PMP"):
+        matched = next(r for r in rows_alias if tag in r["requirement"])
+        assert matched["status"] == "covered", f"Expected alias to cover {tag}: {matched}"
+
+    # Tool-claim denial / reviewer feedback / cover letter / gap triage guardrails:
+    denied = build_denied_tools(resume, job_text=jd)
+    assert {"CPA", "RN license", "PMP"} <= denied
+    cleaned_fb, fb_removals = sanitize_feedback(
+        "Quantify audit impact with concrete savings. Mention CPA and PMP certification or an active RN license.",
+        denied,
+    )
+    assert fb_removals
+    assert "CPA" not in cleaned_fb
+    assert "PMP" not in cleaned_fb
+    assert "RN license" not in cleaned_fb
+    assert "Quantify audit impact" in cleaned_fb
+
+    cleaned_cl, cl_removals = remove_sentences_naming_tools(
+        "Brought financial auditing expertise to complex engagements. My Registered Nurse background elevates clinical safety.",
+        denied,
+        stage="cover letter",
+    )
+    assert cl_removals
+    assert "Registered Nurse" not in cleaned_cl
+    assert "financial auditing" in cleaned_cl
+
+    triage = classify_gap_triage("- CPA\n- RN license\n- PMP\n- financial auditing\n", resume)
+    by_skill = {g["skill"]: g["status"] for g in triage}
+    assert by_skill["CPA"] == "needs_user_input"
+    assert by_skill["RN license"] == "needs_user_input"
+    assert by_skill["PMP"] == "needs_user_input"
+    assert by_skill["financial auditing"] == "rephrasable"
