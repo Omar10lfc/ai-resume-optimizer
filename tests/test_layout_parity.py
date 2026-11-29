@@ -686,3 +686,29 @@ def test_hypothesis_arbitrary_resumes_pass_geometry_both_engines(md):
             geom_h = next(c for c in hv["checks"] if c["name"] == "geometry")
             assert geom_h["ok"], f"HTML geometry failure: {geom_h['detail']}"
             assert hv["pages"] <= 2
+
+
+def test_cover_letter_pdf_uses_letter_page_size(tmp_path: Path):
+    """Issue 5a: cover letter PDF must match resume Letter page size (612 x 792 pt), not A4."""
+    from agent.fallback_pdf import _html_to_pdf
+
+    cover_md = (
+        "Dear Hiring Manager,\n\n"
+        "Delivered reliable distributed Python services handling 1,200 req/s.\n\n"
+        "Sincerely,\nAlex Rivera"
+    )
+    out = export_documents(CORPUS_13[0][2], cover_md, tmp_path)
+    cover_pdf = out.get("cover_pdf_path") or _html_to_pdf(
+        cover_md, "Cover_Letter.pdf", "Cover Letter", tmp_path
+    )
+    assert cover_pdf
+    with pdfplumber.open(cover_pdf) as pdf:
+        page = pdf.pages[0]
+        assert abs(float(page.width) - 612.0) <= 2.0, f"Expected Letter width 612pt, got {page.width}"
+        assert abs(float(page.height) - 792.0) <= 2.0, f"Expected Letter height 792pt, got {page.height}"
+    resume_pdf = out.get("resume_pdf_path")
+    if resume_pdf:
+        with pdfplumber.open(resume_pdf) as rpdf:
+            rpage = rpdf.pages[0]
+            assert abs(float(rpage.width) - float(page.width)) <= 2.0
+            assert abs(float(rpage.height) - float(page.height)) <= 2.0
