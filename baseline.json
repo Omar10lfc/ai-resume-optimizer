@@ -1,0 +1,4339 @@
+{
+  "note": "Post-Issue 2 baseline across 39 pairs (13 resumes x 3 JDs). Issue 2 changed keyword weighting and named-tool/credential rules, so old pre-Issue 2 numbers are not comparable.",
+  "generated_at_utc": "2026-11-30T01:20:02Z",
+  "total_pairs": 39,
+  "total_scoring_elapsed_s": 1.995,
+  "summary_by_fit_tier": {
+    "high": {
+      "count": 13,
+      "avg_ats_percentage": 38.02,
+      "avg_req_covered": 0.46,
+      "avg_req_gap": 1.77,
+      "avg_scoring_ms": 38.19
+    },
+    "mid": {
+      "count": 13,
+      "avg_ats_percentage": 16.52,
+      "avg_req_covered": 0.0,
+      "avg_req_gap": 3.15,
+      "avg_scoring_ms": 45.36
+    },
+    "poor": {
+      "count": 13,
+      "avg_ats_percentage": 2.09,
+      "avg_req_covered": 0.0,
+      "avg_req_gap": 2.77,
+      "avg_scoring_ms": 65.56
+    }
+  },
+  "geometry_timings": [
+    {
+      "resume": "01_junior_swe",
+      "latex": {
+        "time_s": 2.014,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 4.533,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "latex": {
+        "time_s": 1.756,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.809,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "latex": {
+        "time_s": 1.846,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.053,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "latex": {
+        "time_s": 1.762,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.358,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "05_long_company_exp",
+      "latex": {
+        "time_s": 1.6,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.514,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "latex": {
+        "time_s": 1.746,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.241,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "07_dense_bullets",
+      "latex": {
+        "time_s": 1.583,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.539,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "latex": {
+        "time_s": 1.701,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 5.831,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "latex": {
+        "time_s": 1.693,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 2.683,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "latex": {
+        "time_s": 1.597,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 3.195,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "11_special_chars",
+      "latex": {
+        "time_s": 1.822,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 3.468,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "12_two_page_cv",
+      "latex": {
+        "time_s": 1.793,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 3.948,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "latex": {
+        "time_s": 6.142,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      },
+      "html": {
+        "time_s": 19.451,
+        "pages": 1,
+        "margin_ovf": 0,
+        "verify_ok": true
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "resume": "01_junior_swe",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 38.5,
+      "keywords_found": 7,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "kubernetes",
+        "aws",
+        "faiss",
+        "pytorch",
+        "kafka",
+        "terraform",
+        "langgraph",
+        "cloud",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 1,
+        "partial": 2,
+        "gap": 2,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "kubernetes",
+            "aws",
+            "cloud"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "partial",
+          "missing": [
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 46.96
+    },
+    {
+      "resume": "01_junior_swe",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 9.8,
+      "keywords_found": 2,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "kubernetes",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 51.24
+    },
+    {
+      "resume": "01_junior_swe",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 4.5,
+      "keywords_found": 1,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 2,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "partial",
+          "missing": [
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 55.65
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 73.1,
+      "keywords_found": 14,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "redis",
+        "langgraph",
+        "rag"
+      ],
+      "requirement_counts": {
+        "covered": 1,
+        "partial": 4,
+        "gap": 0,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "partial",
+          "missing": [
+            "vector search",
+            "rag"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "partial",
+          "missing": [
+            "redis",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 3,
+        "low": 1
+      },
+      "scoring_time_ms": 30.69
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 46.3,
+      "keywords_found": 10,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "n8n",
+        "zapier",
+        "rag",
+        "agentic",
+        "outputs",
+        "evaluate"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 5,
+        "gap": 0,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "partial",
+          "missing": [
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "partial",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "partial",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "partial",
+          "missing": [
+            "n8n",
+            "zapier",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 3,
+        "low": 1
+      },
+      "scoring_time_ms": 47.92
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 13.6,
+      "keywords_found": 3,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "ios",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 2,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "partial",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 3,
+        "low": 1
+      },
+      "scoring_time_ms": 95.92
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 40.4,
+      "keywords_found": 7,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "postgresql",
+        "kubernetes",
+        "aws",
+        "redis",
+        "terraform",
+        "langgraph",
+        "apis",
+        "cloud",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 4,
+        "gap": 1,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "postgresql",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "kubernetes",
+            "aws",
+            "cloud"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "partial",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "partial",
+          "missing": [
+            "redis",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 32.76
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 9.8,
+      "keywords_found": 2,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "kubernetes",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 41.96
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 58.59
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 32.7,
+      "keywords_found": 6,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "kubernetes",
+        "aws",
+        "faiss",
+        "pytorch",
+        "redis",
+        "kafka",
+        "terraform",
+        "langgraph",
+        "apis",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 2,
+        "gap": 3,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "kubernetes",
+            "aws"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "gap",
+          "missing": [
+            "redis",
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 3,
+        "medium": 0,
+        "low": 0
+      },
+      "scoring_time_ms": 35.72
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 7.3,
+      "keywords_found": 1,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "kubernetes",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "engineer",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 3,
+        "medium": 0,
+        "low": 0
+      },
+      "scoring_time_ms": 47.08
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 3,
+        "medium": 0,
+        "low": 0
+      },
+      "scoring_time_ms": 60.12
+    },
+    {
+      "resume": "05_long_company_exp",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 32.7,
+      "keywords_found": 6,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "postgresql",
+        "docker",
+        "faiss",
+        "pytorch",
+        "redis",
+        "kafka",
+        "langgraph",
+        "apis",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 3,
+        "gap": 2,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi",
+            "postgresql",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "docker"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "partial",
+          "missing": [
+            "redis",
+            "kafka",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 72.0
+    },
+    {
+      "resume": "05_long_company_exp",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 24.4,
+      "keywords_found": 4,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "docker",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "docker",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 41.62
+    },
+    {
+      "resume": "05_long_company_exp",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 42.33
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 23.1,
+      "keywords_found": 4,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "postgresql",
+        "kubernetes",
+        "aws",
+        "faiss",
+        "redis",
+        "kafka",
+        "terraform",
+        "langgraph",
+        "apis",
+        "cloud",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 3,
+        "gap": 2,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi",
+            "postgresql",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "kubernetes",
+            "aws",
+            "cloud"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "partial",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "gap",
+          "missing": [
+            "redis",
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 2,
+        "low": 1
+      },
+      "scoring_time_ms": 29.32
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 12.2,
+      "keywords_found": 3,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "kubernetes",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 2,
+        "gap": 3,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "partial",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 2,
+        "low": 1
+      },
+      "scoring_time_ms": 36.39
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 2,
+        "low": 1
+      },
+      "scoring_time_ms": 59.02
+    },
+    {
+      "resume": "07_dense_bullets",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 38.5,
+      "keywords_found": 7,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "kubernetes",
+        "aws",
+        "faiss",
+        "pytorch",
+        "redis",
+        "langgraph",
+        "apis",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 3,
+        "gap": 2,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "kubernetes",
+            "aws"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "partial",
+          "missing": [
+            "redis",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 4,
+        "medium": 2,
+        "low": 0
+      },
+      "scoring_time_ms": 36.71
+    },
+    {
+      "resume": "07_dense_bullets",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 17.1,
+      "keywords_found": 3,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "kubernetes",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "kubernetes",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 4,
+        "medium": 2,
+        "low": 0
+      },
+      "scoring_time_ms": 52.24
+    },
+    {
+      "resume": "07_dense_bullets",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 4,
+        "medium": 2,
+        "low": 0
+      },
+      "scoring_time_ms": 78.64
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 15.4,
+      "keywords_found": 3,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "docker",
+        "kubernetes",
+        "github",
+        "aws",
+        "faiss",
+        "pytorch",
+        "redis",
+        "kafka",
+        "terraform",
+        "langgraph",
+        "cloud",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "gap",
+          "missing": [
+            "ci/cd",
+            "docker",
+            "kubernetes",
+            "github",
+            "aws",
+            "cloud"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "gap",
+          "missing": [
+            "redis",
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 1,
+        "low": 1
+      },
+      "scoring_time_ms": 22.92
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "kubernetes",
+        "docker",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "engineer",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 5,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "gap",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "docker",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 1,
+        "low": 1
+      },
+      "scoring_time_ms": 24.8
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 1,
+        "low": 1
+      },
+      "scoring_time_ms": 29.74
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "jd": "jd_high_fpa",
+      "fit_tier": "high",
+      "ats_percentage": 69.2,
+      "keywords_found": 14,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "500m+",
+        "director",
+        "charter",
+        "mba",
+        "management",
+        "expertise"
+      ],
+      "requirement_counts": {
+        "covered": 1,
+        "partial": 2,
+        "gap": 0,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "CFA charter or MBA in Finance with 6+ years in corporate FP&A, M&A due diligence (DCF/LBO), and treasury management.",
+          "status": "partial",
+          "missing": [
+            "charter",
+            "mba",
+            "management"
+          ]
+        },
+        {
+          "requirement": "Expertise building 13-week cash-flow forecasts, operating budgets ($500M+), and GAAP/IFRS variance reporting.",
+          "status": "partial",
+          "missing": [
+            "500m+",
+            "expertise"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 4,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 33.03
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "jd": "jd_mid_revops",
+      "fit_tier": "mid",
+      "ats_percentage": 21.9,
+      "keywords_found": 5,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "salesforce",
+        "python",
+        "snowflake",
+        "dbt",
+        "tableau",
+        "revenue",
+        "saas",
+        "arr",
+        "cohort",
+        "retention",
+        "analytics",
+        "board",
+        "kpi",
+        "decks",
+        "gtm"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 2,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "Build SaaS ARR forecasting models, cohort retention analytics, and board KPI decks using SQL, Power BI, and Excel.",
+          "status": "partial",
+          "missing": [
+            "saas",
+            "arr",
+            "cohort",
+            "retention",
+            "analytics",
+            "board",
+            "kpi",
+            "decks"
+          ]
+        },
+        {
+          "requirement": "Collaborate with GTM leadership using Salesforce, HubSpot, Stripe billing metrics, and Python automation.",
+          "status": "gap",
+          "missing": [
+            "salesforce",
+            "python",
+            "gtm",
+            "hubspot"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Snowflake, dbt, Tableau.",
+          "status": "gap",
+          "missing": [
+            "snowflake",
+            "dbt",
+            "tableau"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 4,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 51.15
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 4,
+        "medium": 1,
+        "low": 0
+      },
+      "scoring_time_ms": 64.01
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 26.9,
+      "keywords_found": 5,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "python",
+        "fastapi",
+        "docker",
+        "aws",
+        "faiss",
+        "pytorch",
+        "redis",
+        "kafka",
+        "langgraph",
+        "apis",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 3,
+        "gap": 2,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "python",
+            "fastapi",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "docker",
+            "aws"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "partial",
+          "missing": [
+            "redis",
+            "kafka",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 2,
+        "low": 0
+      },
+      "scoring_time_ms": 26.89
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 17.1,
+      "keywords_found": 3,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "docker",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 4,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "docker",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 2,
+        "low": 0
+      },
+      "scoring_time_ms": 29.03
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 0,
+        "medium": 2,
+        "low": 0
+      },
+      "scoring_time_ms": 37.87
+    },
+    {
+      "resume": "11_special_chars",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 11.5,
+      "keywords_found": 2,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "postgresql",
+        "docker",
+        "kubernetes",
+        "aws",
+        "faiss",
+        "pytorch",
+        "redis",
+        "kafka",
+        "terraform",
+        "langgraph",
+        "apis",
+        "cloud",
+        "rag",
+        "ai"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 2,
+        "gap": 3,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "Senior AI / Backend Systems Engineer",
+          "status": "gap",
+          "missing": [
+            "ai"
+          ]
+        },
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi",
+            "postgresql",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "docker",
+            "kubernetes",
+            "aws",
+            "cloud"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "gap",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "faiss",
+            "pytorch",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "gap",
+          "missing": [
+            "redis",
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 0,
+        "low": 0
+      },
+      "scoring_time_ms": 26.57
+    },
+    {
+      "resume": "11_special_chars",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 2.4,
+      "keywords_found": 1,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "kubernetes",
+        "docker",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "ai",
+        "agentic",
+        "deploy",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 5,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "gap",
+          "missing": [
+            "ai",
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "gap",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "deploy",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "gap",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "docker",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "gap",
+          "missing": [
+            "n8n",
+            "zapier",
+            "ai",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 0,
+        "low": 0
+      },
+      "scoring_time_ms": 29.21
+    },
+    {
+      "resume": "11_special_chars",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 2,
+        "medium": 0,
+        "low": 0
+      },
+      "scoring_time_ms": 37.36
+    },
+    {
+      "resume": "12_two_page_cv",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 36.5,
+      "keywords_found": 7,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "hugging face",
+        "ci/cd",
+        "vector search",
+        "fastapi",
+        "postgresql",
+        "aws",
+        "redis",
+        "kafka",
+        "terraform",
+        "langgraph",
+        "apis",
+        "cloud",
+        "rag"
+      ],
+      "requirement_counts": {
+        "covered": 1,
+        "partial": 3,
+        "gap": 1,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "fastapi",
+            "postgresql",
+            "apis"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "aws",
+            "cloud"
+          ]
+        },
+        {
+          "requirement": "Experience developing LLM / RAG pipelines using FAISS, vector search, Hugging Face Transformers, or PyTorch.",
+          "status": "partial",
+          "missing": [
+            "hugging face",
+            "vector search",
+            "rag",
+            "llm"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "gap",
+          "missing": [
+            "redis",
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 4,
+        "low": 2
+      },
+      "scoring_time_ms": 46.77
+    },
+    {
+      "resume": "12_two_page_cv",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 22.0,
+      "keywords_found": 5,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "bm25",
+        "terraform",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "rag",
+        "monitoring",
+        "agentic",
+        "llm",
+        "outputs",
+        "evaluate",
+        "semantic"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 4,
+        "gap": 1,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "partial",
+          "missing": [
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "partial",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "llm",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "gap",
+          "missing": [
+            "bm25",
+            "rag",
+            "evaluate",
+            "semantic"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "partial",
+          "missing": [
+            "n8n",
+            "zapier",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 4,
+        "low": 2
+      },
+      "scoring_time_ms": 56.15
+    },
+    {
+      "resume": "12_two_page_cv",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 0.0,
+      "keywords_found": 0,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "native",
+        "mobile",
+        "staff",
+        "ios",
+        "architect",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 0,
+        "gap": 3,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "gap",
+          "missing": [
+            "react",
+            "native",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 4,
+        "low": 2
+      },
+      "scoring_time_ms": 94.13
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "ats_percentage": 55.8,
+      "keywords_found": 12,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "postgresql",
+        "docker",
+        "kubernetes",
+        "redis",
+        "kafka",
+        "terraform",
+        "langgraph"
+      ],
+      "requirement_counts": {
+        "covered": 2,
+        "partial": 2,
+        "gap": 1,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "3+ years of experience building production Python APIs (FastAPI), REST services, and PostgreSQL databases.",
+          "status": "partial",
+          "missing": [
+            "postgresql"
+          ]
+        },
+        {
+          "requirement": "Hands-on experience with Docker, Kubernetes, CI/CD (GitHub Actions), and AWS cloud deployment.",
+          "status": "partial",
+          "missing": [
+            "ci/cd",
+            "docker",
+            "kubernetes"
+          ]
+        },
+        {
+          "requirement": "Nice to have: Redis, Kafka, Terraform, LangGraph.",
+          "status": "gap",
+          "missing": [
+            "redis",
+            "kafka",
+            "terraform",
+            "langgraph"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 4,
+        "low": 1
+      },
+      "scoring_time_ms": 56.17
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "ats_percentage": 24.4,
+      "keywords_found": 7,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "ci/cd",
+        "langgraph",
+        "mcp",
+        "terraform",
+        "kubernetes",
+        "docker",
+        "prometheus",
+        "n8n",
+        "zapier",
+        "monitoring",
+        "agentic",
+        "outputs",
+        "evaluate"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 4,
+        "gap": 1,
+        "total": 5
+      },
+      "gap_list": [
+        {
+          "requirement": "AI Platform & Agentic Workflows Engineer",
+          "status": "partial",
+          "missing": [
+            "agentic"
+          ]
+        },
+        {
+          "requirement": "Design and deploy multi-agent workflows with LangGraph, MCP integrations, and structured LLM outputs.",
+          "status": "partial",
+          "missing": [
+            "langgraph",
+            "mcp",
+            "outputs"
+          ]
+        },
+        {
+          "requirement": "Build and evaluate RAG pipelines with hybrid BM25 + semantic reranking.",
+          "status": "partial",
+          "missing": [
+            "evaluate"
+          ]
+        },
+        {
+          "requirement": "Manage infrastructure via Terraform, Kubernetes, Docker, CI/CD, and Prometheus monitoring.",
+          "status": "gap",
+          "missing": [
+            "ci/cd",
+            "terraform",
+            "kubernetes",
+            "docker",
+            "prometheus",
+            "monitoring"
+          ]
+        },
+        {
+          "requirement": "Familiarity with AI coding assistants (Claude Code, Cursor, Codex) and workflow tools (n8n, Zapier).",
+          "status": "partial",
+          "missing": [
+            "n8n",
+            "zapier",
+            "claude code",
+            "codex",
+            "cursor"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 4,
+        "low": 1
+      },
+      "scoring_time_ms": 80.83
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "ats_percentage": 9.1,
+      "keywords_found": 2,
+      "keywords_total": 20,
+      "missing_keywords": [
+        "figma",
+        "react",
+        "mobile",
+        "staff",
+        "ios",
+        "consumer",
+        "swift",
+        "swiftui",
+        "kotlin",
+        "expertise",
+        "xcode",
+        "instruments",
+        "profiling",
+        "push",
+        "notifications",
+        "apns",
+        "app",
+        "store"
+      ],
+      "requirement_counts": {
+        "covered": 0,
+        "partial": 1,
+        "gap": 2,
+        "total": 3
+      },
+      "gap_list": [
+        {
+          "requirement": "6+ years building consumer mobile applications in Swift, SwiftUI, Objective-C, Kotlin, and React Native.",
+          "status": "partial",
+          "missing": [
+            "react",
+            "mobile",
+            "consumer",
+            "swift",
+            "swiftui",
+            "kotlin"
+          ]
+        },
+        {
+          "requirement": "Deep expertise in Xcode Instruments profiling, CoreData, Push Notifications (APNs), and App Store Connect release pipelines.",
+          "status": "gap",
+          "missing": [
+            "expertise",
+            "xcode",
+            "instruments",
+            "profiling",
+            "push",
+            "notifications",
+            "apns",
+            "app",
+            "store"
+          ]
+        },
+        {
+          "requirement": "Experience integrating Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems.",
+          "status": "gap",
+          "missing": [
+            "figma",
+            "app"
+          ]
+        }
+      ],
+      "denied_tools": [
+        "Airflow",
+        "CPA",
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "Docker",
+        "Figma",
+        "HubSpot",
+        "Jenkins",
+        "Kubernetes",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "MCP",
+        "Make",
+        "Notion",
+        "PMP",
+        "RN license",
+        "Salesforce",
+        "Tableau",
+        "Terraform",
+        "Zapier",
+        "n8n"
+      ],
+      "bullet_impact_summary": {
+        "high": 6,
+        "medium": 4,
+        "low": 1
+      },
+      "scoring_time_ms": 138.91
+    }
+  ]
+}
