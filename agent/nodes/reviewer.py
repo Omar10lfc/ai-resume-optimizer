@@ -97,6 +97,44 @@ def _salvage_review_output(exc: BaseException) -> ReviewOutput | None:
     return ReviewOutput(score=score, feedback=_parse_salvaged_feedback(text))
 
 
+def _resolve_model_name(chain, *, default: str = "") -> str:
+    """Resolve the underlying model identifier from a chat model / fallback chain."""
+    cur = chain
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if hasattr(cur, "_current") and callable(cur._current):
+            cur = cur._current()
+            continue
+        name = getattr(cur, "model_name", None) or getattr(cur, "model", None)
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        if hasattr(cur, "runnable"):
+            cur = cur.runnable
+        elif hasattr(cur, "first"):
+            cur = cur.first
+        elif hasattr(cur, "bound"):
+            cur = cur.bound
+        else:
+            break
+    return default
+
+
+def _record_reviewer_trace_metadata(model_name: str, method: str, fallback_used: bool) -> None:
+    """Attach reviewer model/method telemetry to the active LangSmith run."""
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+        rt = get_current_run_tree()
+        if rt is not None:
+            rt.add_metadata({
+                "reviewer_model": model_name,
+                "reviewer_method": method,
+                "reviewer_fallback_used": fallback_used,
+            })
+    except Exception:
+        pass
+
+
 def reviewer_node(state: AgentState):
     _safe_print(f"\n--- NODE 3: REVIEWING DRAFT ---")
 
@@ -190,13 +228,23 @@ def reviewer_node(state: AgentState):
         HumanMessage(content=prompt),
     ]
 
+    reviewer_llm = (_llms.reviewer_model()
+                    if hasattr(_llms, "reviewer_model") else _llms.llm_strict)
     try:
-        reviewer_llm = (_llms.reviewer_model()
-                        if hasattr(_llms, "reviewer_model") else _llms.llm_strict)
         result, method = invoke_structured_with_repair(
             reviewer_llm, ReviewOutput, messages,
             salvage=_salvage_review_output, label="reviewer",
             fallback_llm=_llms.llm_fast)
+        fallback_used = method in {"fast_fallback", "json_schema_fallback"}
+        default_name = (
+            getattr(_llms, "_FALLBACK_MODEL", "") if fallback_used
+            else getattr(_llms, "_PRIMARY_MODEL", "")
+        )
+        used_model = _resolve_model_name(
+            _llms.llm_fast if fallback_used else reviewer_llm,
+            default=default_name,
+        )
+        _record_reviewer_trace_metadata(used_model, method, fallback_used)
         feedback, removals = sanitize_feedback(result.feedback, denied,
                                                stage="reviewer feedback")
         prevention_failures = []
@@ -205,7 +253,7 @@ def reviewer_node(state: AgentState):
             prevention_failures.append({"stage": "reviewer", "terms": leaked_terms})
             _safe_print(f"   [Integrity] prompt_prevention_failure (reviewer): "
                         f"removed {len(removals)} feedback sentence(s)")
-        _safe_print(f"-> LLM quality score: {result.score}/100")
+        _safe_print(f"-> LLM quality score: {result.score}/100 ({used_model}, {method})")
         # Item 10: feedback/section text is resume-derived - omitted from logs.
         _safe_print("-> Feedback: (omitted from logs)")
         if method != "direct" and result.sections:
@@ -222,6 +270,9 @@ def reviewer_node(state: AgentState):
         out = {"llm_quality_score": result.score, "feedback": feedback,
                "feedback_sections": [str(s) for s in result.sections],
                "review_failed": False,
+               "reviewer_model": used_model,
+               "reviewer_method": method,
+               "reviewer_fallback_used": fallback_used,
                "guardrail_warnings": warnings,
                "scrub_removals": removals_acc,
                "prompt_versions": {"reviewer": REVIEWER_PROMPT_VERSION}}
@@ -229,6 +280,10 @@ def reviewer_node(state: AgentState):
             out["prompt_prevention_failures"] = prevention_failures
         return out
     except Exception:
+        _record_reviewer_trace_metadata("", "failed", False)
         _safe_print("   [Warning] Review failed after 2 attempts. Flagging review as failed.")
         return {"review_failed": True,
+                "reviewer_model": "",
+                "reviewer_method": "failed",
+                "reviewer_fallback_used": False,
                 "feedback": "Review could not be completed. Proceeding with current draft."}

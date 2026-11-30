@@ -206,6 +206,68 @@ def test_reviewer_timeout_and_fast_fallback(monkeypatch):
     assert out["feedback_sections"] == ["Experience"]
 
 
+def test_reviewer_records_model_in_trace_metadata_and_result_payload(monkeypatch):
+    """Item 2: record which model & method produced the reviewer score in trace metadata and payload."""
+    from agent.nodes.reviewer import reviewer_node
+    from agent.state import ReviewOutput
+    import server.runners as runners
+
+    captured_meta: list[dict] = []
+
+    class _FakeRunTree:
+        def add_metadata(self, meta: dict) -> None:
+            captured_meta.append(dict(meta))
+
+    import langsmith.run_helpers as ls_rh
+    monkeypatch.setattr(ls_rh, "get_current_run_tree", lambda: _FakeRunTree())
+
+    class _NamedStrict:
+        model_name = "strict-primary-model"
+
+        def with_structured_output(self, schema):
+            class _S:
+                def invoke(self, messages):
+                    raise TimeoutError("timed out after 30s")
+            return _S()
+
+    class _NamedFast:
+        model_name = "fast-fallback-model"
+
+        def with_structured_output(self, schema):
+            class _S:
+                def invoke(self, messages):
+                    return ReviewOutput(score=81, feedback="Tighten bullets.", sections=["Experience"])
+            return _S()
+
+    monkeypatch.setattr(llms_mod, "llm_strict", _NamedStrict())
+    monkeypatch.setattr(llms_mod, "llm_fast", _NamedFast())
+
+    out = reviewer_node({
+        "resume_text": "# Alex\n## Experience\n- Built APIs.\n",
+        "optimized_resume": "# Alex\n## Experience\n- Built APIs.\n",
+        "job_text": "## Requirements\n- APIs\n",
+        "human_notes": "",
+        "declined_requests": [],
+        "guardrail_warnings": [],
+        "scrub_removals": [],
+    })
+    assert out["reviewer_model"] == "fast-fallback-model"
+    assert out["reviewer_method"] == "fast_fallback"
+    assert out["reviewer_fallback_used"] is True
+    assert any(m.get("reviewer_model") == "fast-fallback-model" for m in captured_meta)
+    assert any(m.get("reviewer_fallback_used") is True for m in captured_meta)
+
+    payload = runners._extract_results({
+        "optimized_resume": "# Alex\nPython",
+        "score": 81,
+        "ats_percentage": 80.0,
+        **out,
+    })
+    assert payload["reviewer_model"] == "fast-fallback-model"
+    assert payload["reviewer_method"] == "fast_fallback"
+    assert payload["reviewer_fallback_used"] is True
+
+
 def test_polish_skipped_when_every_remaining_gap_is_needs_user_input():
     """Issue 4D: skip polish when presentation quality passes and every remaining gap requires user input."""
     from agent.helpers import evaluate_polish_gate

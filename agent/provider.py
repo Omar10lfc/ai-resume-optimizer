@@ -289,7 +289,8 @@ def invoke_structured_with_repair(llm, schema, messages, *,
         #     retry.
         exc2: Exception
         if _is_schema_refused(exc):
-            target_llm = fallback_llm if fallback_llm is not None else llm
+            use_fallback = fallback_llm is not None and fallback_llm is not llm
+            target_llm = fallback_llm if use_fallback else llm
             try:
                 fresh = _message_text(
                     target_llm.invoke(_json_schema_messages(messages, schema)))
@@ -298,7 +299,7 @@ def invoke_structured_with_repair(llm, schema, messages, *,
                     _safe_print(f"-> [{label or 'provider'}] recovered on"
                                 " attempt 2/2 (prompt schema; no tool"
                                 " binding)")
-                    return result, "json_schema"
+                    return result, ("json_schema_fallback" if use_fallback else "json_schema")
                 # The fresh answer is unusable AS the structured result, but
                 # it is still the model's best answer: carry it to salvage
                 # in the standard failed_generation envelope.
