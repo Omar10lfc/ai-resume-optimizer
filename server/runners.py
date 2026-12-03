@@ -348,6 +348,26 @@ def _stream_step1(job_description: str, resume_source: str,
                "status": "Analysis complete - review & edit the gaps below, then run Step 2."}
 
 
+def _norm_blocker_key(text: str) -> str:
+    """Normalize gap/declined strings so markdown emphasis and spacing dedupe."""
+    cleaned = str(text or "").strip()
+    cleaned = re.sub(r"^\s*[-*+\u2022]\s+", "", cleaned)
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _blocker_keys(unfilled_gaps: list[str], declined: list[str]) -> set[str]:
+    """Return the deduplicated set of normalized blocker keys."""
+    keys: set[str] = set()
+    for item in list(unfilled_gaps or []) + list(declined or []):
+        norm = _norm_blocker_key(item)
+        if norm:
+            keys.add(norm)
+    return keys
+
+
 def _extract_results(final_state: dict) -> dict:
     """Maps final graph state into the frontend result payload, mirroring the
     Gradio extraction (safe fallbacks, existence-checked artifact files)."""
@@ -380,7 +400,7 @@ def _extract_results(final_state: dict) -> dict:
     declined = [str(d).strip() for d in (final_state.get("declined_requests") or []) if str(d).strip()]
     req_matches = final_state.get("requirement_matches") or []
     req_gaps = sum(1 for r in req_matches if isinstance(r, dict) and r.get("status") == "gap")
-    blocker_keys = {u.strip().lower() for u in unfilled_gaps if u.strip()} | {d.lower() for d in declined}
+    blocker_keys = _blocker_keys(unfilled_gaps, declined)
     if blocker_keys or req_gaps > 0:
         caps: list[int] = []
         if req_matches and req_gaps > 0:

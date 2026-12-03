@@ -2150,3 +2150,30 @@ def test_ats_ceiling_computed_dynamically_without_fixed_95_cap():
         "gap_triage": [{"skill": "PMP", "status": "needs_user_input", "reason": "missing"}],
     })
     assert res_partial_25["ats_ceiling"] == 96
+
+
+def test_blocker_keys_dedupes_bold_markdown_markers():
+    """Item 1: **bold** markers in unfilled_gaps vs unbolded declined_requests
+    must normalize so identical blockers dedupe instead of double-counting."""
+    res = runners._extract_results({
+        "optimized_resume": "Jane Roe\nPython",
+        "score": 60,
+        "ats_percentage": 50.0,
+        "gap_triage": [
+            {"skill": "Experience with **n8n**", "status": "needs_user_input", "reason": "missing"},
+            {"skill": "**MCP** servers", "status": "needs_user_input", "reason": "missing"},
+            {"skill": "Hands-on work with **Claude Code**", "status": "needs_user_input", "reason": "missing"},
+        ],
+        "declined_requests": [
+            "Experience with n8n",
+            "MCP servers",
+            "Hands-on work with Claude Code",
+        ],
+    })
+    # 3 unique blockers (not 6) against default denom=10 -> ceiling 70, not 40.
+    assert res["ats_ceiling"] == 70
+    assert runners._blocker_keys(
+        ["Experience with **n8n**", "**MCP** servers"],
+        ["Experience with n8n", "mcp servers"],
+    ) == {"experience with n8n", "mcp servers"}
+
