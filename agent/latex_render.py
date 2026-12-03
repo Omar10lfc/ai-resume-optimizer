@@ -1065,8 +1065,15 @@ _PDFLATEX_LOCK_PATH = Path(tempfile.gettempdir()) / "resume_optimizer_pdflatex.l
 
 @contextmanager
 def _pdflatex_lock(timeout: float = 300.0):
-    """Serialize only the pdflatex subprocess across threads and xdist processes."""
+    """Serialize pdflatex across threads; serialize across xdist processes on Windows (MiKTeX).
+
+    Linux TeX Live writes only to isolated temp cwd dirs and runs safely in parallel
+    across processes without a cross-process file lock (unless PDFLATEX_SERIALIZE_LOCK=1).
+    """
     with _PDFLATEX_THREAD_LOCK:
+        if os.name != "nt" and os.environ.get("PDFLATEX_SERIALIZE_LOCK", "").strip() != "1":
+            yield
+            return
         _PDFLATEX_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
         with open(_PDFLATEX_LOCK_PATH, "a+b") as fh:
             if os.name == "nt":

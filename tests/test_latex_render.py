@@ -2364,6 +2364,19 @@ def test_pdflatex_subprocess_is_serialized_across_concurrent_calls(monkeypatch, 
     assert max_active == 1, f"Expected serialized pdflatex calls, observed max_active={max_active}"
 
 
+def test_pdflatex_cross_process_lock_skipped_on_posix_unless_forced(monkeypatch):
+    """Linux TeX Live needs no cross-process file lock unless PDFLATEX_SERIALIZE_LOCK=1."""
+    import agent.latex_render as lr
+
+    monkeypatch.setattr(lr.os, "name", "posix")
+    monkeypatch.delenv("PDFLATEX_SERIALIZE_LOCK", raising=False)
+    opened = []
+    monkeypatch.setattr("builtins.open", lambda *a, **kw: opened.append(a))
+    with lr._pdflatex_lock():
+        pass
+    assert opened == []
+
+
 
 
 
