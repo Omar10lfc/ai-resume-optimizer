@@ -154,6 +154,10 @@ def test_reviewer_timeout_and_fast_fallback(monkeypatch):
     from agent.nodes.reviewer import reviewer_node
     from agent.state import ReviewOutput
 
+    monkeypatch.delenv("REVIEWER_TIMEOUT_SECONDS", raising=False)
+    default_reloaded = importlib.reload(cfg)
+    assert default_reloaded.REVIEWER_TIMEOUT_SECONDS == 60.0
+
     monkeypatch.setenv("REVIEWER_TIMEOUT_SECONDS", "18")
     reloaded = importlib.reload(cfg)
     try:
