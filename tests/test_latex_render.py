@@ -6,9 +6,12 @@ they pass on CI machines without a TeX distribution.
 """
 
 import concurrent.futures
+import hashlib
 import os
 import re
+import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -1059,9 +1062,42 @@ def test_experience_rendering_company_beside_position():
     assert r"\resumeProjectHeading{\textbf{Computer Vision \& Deep Learning Trainee} $|$ \emph{NTI}}{Aug 2025 - Sep 2025}" in tex
 
 
+@pytest.fixture
+def cached_pdf_compile(request, monkeypatch):
+    """Cache compiled PDFs by exact .tex SHA-256 for slow multi-tier tests."""
+    import agent.latex_render as lr
+
+    cache_dir = request.config.cache.mkdir("latex_pdfs")
+    real_latex_to_pdf = lr.latex_to_pdf
+
+    def _cached(tex_content: str, output_dir: Path, filename: str = "Resume.pdf",
+                timeout: int = 300):
+        key = hashlib.sha256(tex_content.encode("utf-8")).hexdigest()
+        cached_path = cache_dir / f"{key}.pdf"
+        dest_dir = Path(output_dir)
+        dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dest = dest_dir / filename
+        if cached_path.exists() and cached_path.stat().st_size > 0:
+            shutil.copyfile(cached_path, dest)
+            return str(dest)
+        out = real_latex_to_pdf(tex_content, dest_dir, filename, timeout=timeout)
+        if out and Path(out).exists():
+            tmp_cache = cache_dir / f".{key}.{os.getpid()}.{threading.get_ident()}.pdf"
+            shutil.copyfile(out, tmp_cache)
+            try:
+                os.replace(tmp_cache, cached_path)
+            except OSError:
+                tmp_cache.unlink(missing_ok=True)
+        return out
+
+    monkeypatch.setattr(lr, "latex_to_pdf", _cached)
+    monkeypatch.setitem(globals(), "latex_to_pdf", _cached)
+    return _cached
+
+
 @pytest.mark.skipif(not HAVE_PDFLATEX, reason="pdflatex not installed")
 @pytest.mark.pdf_render
-def test_realistic_dense_resume_ships_one_page(tmp_path):
+def test_realistic_dense_resume_ships_one_page(tmp_path, cached_pdf_compile):
     """A realistic dense technical resume (4 projects, 2 jobs, full education, 9 skills,
     summary, and all 4 certifications) must SHIP to exactly 1 page with no cutoff,
     mirroring pdf_exporter_node: plain render first, auto-compact pass when it
@@ -1420,7 +1456,7 @@ def _baseline_gaps(pdf):
 
 @pytest.mark.skipif(not HAVE_PDFLATEX, reason="pdflatex not installed")
 @pytest.mark.pdf_render
-def test_compact_render_pulls_overflow_back_to_one_page(tmp_path):
+def test_compact_render_pulls_overflow_back_to_one_page(tmp_path, cached_pdf_compile):
     """Enforced 1-page containment (audit): the exporter must not ship an
     overflowing resume silently - the spacing-only compact pass reclaims
     moderate overflow. Content of both renders is identical."""
@@ -1577,7 +1613,7 @@ def test_bare_link_labels_never_glue_onto_project_titles():
 
 @pytest.mark.skipif(not HAVE_PDFLATEX, reason="pdflatex not installed")
 @pytest.mark.pdf_render
-def test_compact_pass_renders_one_page_without_baseline_collision(tmp_path):
+def test_compact_pass_renders_one_page_without_baseline_collision(tmp_path, cached_pdf_compile):
     """Run 868e406d shipped a compact PDF whose header rows printed ONTO the
     bullet lines (measured baseline gap 2.5-2.9pt). After rescaling the
     compact spacers the render must stay 1 page while keeping every pair of
@@ -2101,7 +2137,7 @@ def test_compact_probe_names_are_unique(monkeypatch, tmp_path):
 @pytest.mark.skipif(not (HAVE_PDFLATEX and HAVE_PDFPLUMBER),
                     reason="pdflatex/pdfplumber not installed")
 @pytest.mark.pdf_render
-def test_compact_tier_falls_back_to_balanced_when_airy_crosses_the_stop(tmp_path):
+def test_compact_tier_falls_back_to_balanced_when_airy_crosses_the_stop(tmp_path, cached_pdf_compile):
     """The airy tier costs ~+18pt/page; on a page-full resume it would push
     the last baseline past the 763.2pt bottom-margin stop (or onto a second
     page), so the decision must fall back to the balanced tier-2 (run
