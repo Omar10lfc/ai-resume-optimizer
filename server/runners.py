@@ -380,16 +380,20 @@ def _compute_ats_ceiling(
     or declined gaps) / total keyword points.
     """
     from agent.ats import _keyword_found_in_text, compute_ats_match
+    from agent.match import extract_optional_only_terms, is_optional_requirement
 
     blocker_keys = _blocker_keys(unfilled_gaps, declined)
     req_gaps = sum(
         1 for r in (req_matches or [])
-        if isinstance(r, dict) and r.get("status") == "gap" and not r.get("optional")
+        if isinstance(r, dict)
+        and r.get("status") == "gap"
+        and not r.get("optional")
+        and not is_optional_requirement(r.get("requirement", ""))
     )
 
+    job_text = final_state.get("job_text") or ""
     ats_keywords = final_state.get("ats_keywords") or []
     if not ats_keywords:
-        job_text = final_state.get("job_text") or ""
         resume_text = final_state.get("optimized_resume") or ""
         if job_text.strip() and resume_text.strip():
             ats_keywords = compute_ats_match(job_text, resume_text).get("keywords") or []
@@ -405,12 +409,15 @@ def _compute_ats_ceiling(
         for r in (req_matches or []):
             if not isinstance(r, dict):
                 continue
-            target = optional_missing_terms if r.get("optional") else required_missing_terms
+            row_opt = bool(r.get("optional")) or is_optional_requirement(r.get("requirement", ""))
+            target = optional_missing_terms if row_opt else required_missing_terms
             for term in (r.get("missing") or []):
                 t = str(term or "").strip().lower()
                 if t:
                     target.add(t)
-        optional_only = optional_missing_terms - required_missing_terms
+        optional_only = (optional_missing_terms - required_missing_terms) | (
+            extract_optional_only_terms(job_text) if job_text.strip() else set()
+        )
         declined_blob = "\n".join(_norm_blocker_key(d) for d in declined if d)
         blocker_blob = "\n".join(sorted(blocker_keys))
 

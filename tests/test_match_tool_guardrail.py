@@ -310,3 +310,108 @@ def test_nontech_credentials_cpa_rn_license_pmp_guardrails():
     assert by_skill["RN license"] == "needs_user_input"
     assert by_skill["PMP"] == "needs_user_input"
     assert by_skill["financial auditing"] == "rephrasable"
+
+
+def test_disjunctive_or_requirements_covered_by_exact_or_alias_but_not_neighbors():
+    """Item 3: 'A, B, or C' counts as covered when >=1 named alternative has
+    exact/alias evidence, while neighbor words never satisfy absent credentials/tools."""
+    jd = (
+        "## Requirements\n"
+        "- Experience building LLM and RAG systems using FAISS, vector search, Hugging Face Transformers, or PyTorch.\n"
+        "- Active CPA, PMP, or RN license required for compliance.\n"
+        "- Experience with n8n or a similar automation platform.\n"
+    )
+    # Candidate has PyTorch (one of 4 OR items) and Certified Public Accountant (alias for CPA),
+    # plus generic 'automation', but NO n8n.
+    resume_hit = (
+        "## Experience\n"
+        "- Built LLM and RAG workflows using PyTorch in production.\n"
+        "- Active Certified Public Accountant leading financial compliance audits.\n"
+        "- Built internal automation scripts in Python.\n"
+    )
+    rows = compute_requirement_match_table(jd, resume_hit)
+    llm_row = next(r for r in rows if "PyTorch" in r["requirement"])
+    cred_row = next(r for r in rows if "CPA" in r["requirement"])
+    n8n_row = next(r for r in rows if "n8n" in r["requirement"])
+    assert llm_row["status"] == "covered", f"Expected PyTorch to satisfy OR-list: {llm_row}"
+    assert cred_row["status"] == "covered", f"Expected CPA alias to satisfy OR-list: {cred_row}"
+    # Guardrail: generic 'automation' NEVER satisfies 'n8n or a similar automation platform'
+    assert n8n_row["status"] != "covered"
+    assert "n8n" in n8n_row["missing"]
+
+    # Reverse direction: neighbor words alone ('compliance', 'nursing', 'clinical') NEVER cover CPA/PMP/RN license.
+    resume_neighbor_only = (
+        "## Experience\n"
+        "- Financial compliance auditing and clinical patient care coordination.\n"
+    )
+    rows_miss = compute_requirement_match_table(jd, resume_neighbor_only)
+    cred_miss = next(r for r in rows_miss if "CPA" in r["requirement"])
+    assert cred_miss["status"] != "covered"
+
+
+def test_ci_tool_aliases_one_way_toward_cicd_and_guardrail_reverse():
+    """Item 3: GitHub Actions / GitLab CI / CircleCI / Jenkins satisfy generic CI/CD,
+    but generic CI/CD alone does NOT falsely cover a named CI tool like Jenkins or GitHub Actions."""
+    jd_cicd = "## Requirements\n- Experience with Docker and CI/CD pipelines.\n"
+    for tool in ("GitHub Actions", "GitLab CI", "CircleCI", "Jenkins"):
+        rows = compute_requirement_match_table(
+            jd_cicd, f"## Experience\n- Built Docker containers and {tool} pipelines."
+        )
+        assert len(rows) == 1
+        assert rows[0]["status"] == "covered", f"{tool} failed to cover CI/CD: {rows[0]}"
+        ats = compute_ats_match(jd_cicd, f"Docker and {tool}")
+        found = {k["keyword"] for k in ats["keywords"] if k["found"]}
+        assert "ci/cd" in found
+
+    # Reverse guardrail: generic 'CI/CD' must NOT cover named tools Jenkins / GitHub Actions.
+    jd_specific = (
+        "## Requirements\n"
+        "- Experience managing Jenkins build pipelines.\n"
+        "- Hands-on workflow automation with GitHub Actions.\n"
+    )
+    rows_rev = compute_requirement_match_table(
+        jd_specific, "## Experience\n- Built automated CI/CD build pipelines and workflow automation."
+    )
+    assert all(r["status"] != "covered" for r in rows_rev)
+
+
+def test_job_title_lines_skipped_and_nice_to_have_weighs_less_and_never_blocks_ceiling():
+    """Item 3: job title headers never become requirements; Nice to have lines weigh
+    less in ATS and do not act as blockers in ats_ceiling."""
+    from server.runners import _extract_results
+
+    jd = (
+        "Senior AI / Backend Systems Engineer\n"
+        "Requirements:\n"
+        "- Build production Python APIs and PostgreSQL services.\n"
+        "- Nice to have: Redis, Kafka, Terraform, LangGraph.\n"
+    )
+    resume = "## Experience\n- Built Python APIs backed by PostgreSQL.\n"
+    rows = compute_requirement_match_table(jd, resume)
+    reqs = [r["requirement"] for r in rows]
+    assert not any("Senior AI / Backend Systems Engineer" in r for r in reqs)
+    assert len(rows) == 2
+    assert rows[0]["status"] == "covered"
+
+    # Nice-to-have tools weigh less than required tools (PostgreSQL=3, nice-to-have Redis/Kafka/Terraform/LangGraph < 3)
+    ats = compute_ats_match(jd, resume)
+    by_kw = {k["keyword"]: k["weight"] for k in ats["keywords"]}
+    assert by_kw["postgresql"] == 3
+    for opt_kw in ("redis", "kafka", "terraform", "langgraph"):
+        if opt_kw in by_kw:
+            assert by_kw[opt_kw] < 3, f"Expected optional keyword {opt_kw} to weigh < 3, got {by_kw[opt_kw]}"
+
+    # Nice-to-have-only unconfirmed gap chip does not pull ats_ceiling below 100
+    res = _extract_results({
+        "job_text": jd,
+        "optimized_resume": resume,
+        "score": 85,
+        "ats_percentage": ats["percentage"],
+        "ats_keywords": ats["keywords"],
+        "requirement_matches": rows,
+        "gap_triage": [
+            {"skill": "Nice to have: Redis, Kafka, Terraform, LangGraph", "status": "needs_user_input", "reason": "optional"},
+        ],
+    })
+    assert res["ats_ceiling"] == 100
+

@@ -2060,9 +2060,16 @@ def evaluate_polish_gate(
 
     ats_pct = float(state.get("ats_percentage") or 0.0)
     llm_q = int(state.get("llm_quality_score") or 0)
+    from .match import is_optional_requirement
+
     req_matches = state.get("requirement_matches")
     if isinstance(req_matches, list):
-        high_gaps = sum(1 for r in req_matches if isinstance(r, dict) and r.get("status") == "gap")
+        high_gaps = sum(
+            1 for r in req_matches
+            if isinstance(r, dict)
+            and r.get("status") == "gap"
+            and not is_optional_requirement(r.get("requirement", ""))
+        )
     else:
         high_gaps = 1 if (state.get("missing_skills") or "").strip() else 0
 

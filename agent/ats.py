@@ -311,8 +311,23 @@ _SYNONYMS = {
     "pt": ["pytorch"], "pytorch": ["pt"],
     "sklearn": ["scikit-learn", "scikit learn"], "scikit-learn": ["sklearn"],
     "hf": ["hugging face", "huggingface"], "hugging face": ["hf", "huggingface"],
-    "ci/cd": ["continuous integration", "continuous deployment", "ci cd"],
-    "continuous integration": ["ci/cd"], "ci cd": ["ci/cd"],
+    "ci/cd": [
+        "continuous integration", "continuous deployment", "ci cd",
+        "github actions", "gitlab ci", "circleci", "jenkins",
+        "travis ci", "azure pipelines", "buildkite", "argo cd", "argocd",
+    ],
+    "continuous integration": [
+        "ci/cd", "github actions", "gitlab ci", "circleci",
+        "jenkins", "travis ci", "azure pipelines", "buildkite",
+    ],
+    "continuous deployment": [
+        "ci/cd", "github actions", "gitlab ci", "circleci",
+        "jenkins", "travis ci", "azure pipelines", "buildkite",
+    ],
+    "ci cd": [
+        "ci/cd", "github actions", "gitlab ci", "circleci",
+        "jenkins", "travis ci", "azure pipelines", "buildkite",
+    ],
     "iac": ["infrastructure as code"], "infrastructure as code": ["iac", "terraform"],
     "docker": ["containerization", "containers"], "containerization": ["docker"],
     "js": ["javascript"], "javascript": ["js"],
@@ -701,6 +716,8 @@ def compute_ats_match(job_text: str, resume_text: str,
     # Deal-breakers (see _DEAL_BREAKER_PATTERNS): terms the posting names and
     # the resume does not address - advisory rows in the report.
     deal_breakers = _deal_breaker_hits(job_text, resume_lower)
+    from .match import extract_optional_only_terms
+    optional_only_terms = extract_optional_only_terms(job_text)
 
     results = []
     seen_stems = set()
@@ -717,6 +734,7 @@ def compute_ats_match(job_text: str, resume_text: str,
             found, method = True, "semantic"
         tier = _classify_keyword_tier(kw)
         tier_label = {3: "Tool", 2: "Concept", 1: "General"}[tier]
+        weight = 1 if kw.lower() in optional_only_terms else tier
 
         results.append({
             "keyword": kw,
@@ -724,7 +742,7 @@ def compute_ats_match(job_text: str, resume_text: str,
             "method": method,
             "tier": tier,
             "tier_label": tier_label,
-            "weight": tier,
+            "weight": weight,
             "status": "+" if found else "-"
         })
 
