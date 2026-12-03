@@ -368,6 +368,78 @@ def _blocker_keys(unfilled_gaps: list[str], declined: list[str]) -> set[str]:
     return keys
 
 
+def _compute_ats_ceiling(
+    final_state: dict,
+    ats_pct: float,
+    unfilled_gaps: list[str],
+    declined: list[str],
+    req_matches: list,
+) -> int:
+    """Compute realistic ATS ceiling from the weighted ATS keyword point model:
+    (total keyword points - points of missing keywords tied to needs_user_input
+    or declined gaps) / total keyword points.
+    """
+    from agent.ats import _keyword_found_in_text, compute_ats_match
+
+    blocker_keys = _blocker_keys(unfilled_gaps, declined)
+    req_gaps = sum(
+        1 for r in (req_matches or [])
+        if isinstance(r, dict) and r.get("status") == "gap" and not r.get("optional")
+    )
+
+    ats_keywords = final_state.get("ats_keywords") or []
+    if not ats_keywords:
+        job_text = final_state.get("job_text") or ""
+        resume_text = final_state.get("optimized_resume") or ""
+        if job_text.strip() and resume_text.strip():
+            ats_keywords = compute_ats_match(job_text, resume_text).get("keywords") or []
+
+    total_pts = sum(int(k.get("weight", 1) or 0) for k in ats_keywords if isinstance(k, dict))
+    if ats_keywords and total_pts > 0:
+        if not blocker_keys:
+            return 100
+        # Exclude missing terms that only appear in optional ("Nice to have")
+        # requirement rows unless explicitly declined by the user.
+        required_missing_terms: set[str] = set()
+        optional_missing_terms: set[str] = set()
+        for r in (req_matches or []):
+            if not isinstance(r, dict):
+                continue
+            target = optional_missing_terms if r.get("optional") else required_missing_terms
+            for term in (r.get("missing") or []):
+                t = str(term or "").strip().lower()
+                if t:
+                    target.add(t)
+        optional_only = optional_missing_terms - required_missing_terms
+        declined_blob = "\n".join(_norm_blocker_key(d) for d in declined if d)
+        blocker_blob = "\n".join(sorted(blocker_keys))
+
+        blocked_pts = 0
+        for k in ats_keywords:
+            if not isinstance(k, dict) or k.get("found"):
+                continue
+            kw = str(k.get("keyword") or "").strip().lower()
+            if not kw:
+                continue
+            weight = int(k.get("weight", 1) or 0)
+            if kw in optional_only and not _keyword_found_in_text(kw, declined_blob)[0]:
+                continue
+            if _keyword_found_in_text(kw, blocker_blob)[0]:
+                blocked_pts += weight
+
+        if blocked_pts <= 0:
+            return 100
+        raw_ceiling = round(100 * max(0, total_pts - blocked_pts) / total_pts)
+        floor_pct = min(99, max(0, round(ats_pct)))
+        return min(99, max(floor_pct, raw_ceiling))
+
+    # Minimal unit-test states without ats_keywords or job_text fall back to
+    # current ATS% (strictly < 100 while blockers or non-optional req gaps exist).
+    if blocker_keys or req_gaps > 0:
+        return min(99, max(0, round(ats_pct)))
+    return 100
+
+
 def _extract_results(final_state: dict) -> dict:
     """Maps final graph state into the frontend result payload, mirroring the
     Gradio extraction (safe fallbacks, existence-checked artifact files)."""
@@ -399,21 +471,7 @@ def _extract_results(final_state: dict) -> dict:
     ]
     declined = [str(d).strip() for d in (final_state.get("declined_requests") or []) if str(d).strip()]
     req_matches = final_state.get("requirement_matches") or []
-    req_gaps = sum(1 for r in req_matches if isinstance(r, dict) and r.get("status") == "gap")
-    blocker_keys = _blocker_keys(unfilled_gaps, declined)
-    if blocker_keys or req_gaps > 0:
-        caps: list[int] = []
-        if req_matches and req_gaps > 0:
-            caps.append(round(100 * (len(req_matches) - req_gaps) / len(req_matches)))
-        if blocker_keys:
-            denom = max(len(req_matches), len(gap_triage), 10)
-            blocker_cap = round(100 * max(0, denom - len(blocker_keys)) / denom)
-            caps.append(max(round(ats_pct), blocker_cap))
-        computed = min(caps) if caps else round(ats_pct)
-        floor_pct = min(99, max(0, round(ats_pct)))
-        ceiling = min(99, max(floor_pct, computed))
-    else:
-        ceiling = 100
+    ceiling = _compute_ats_ceiling(final_state, ats_pct, unfilled_gaps, declined, req_matches)
     score_class = ("good" if score_val >= agent_config.SCORE_THRESHOLD
                    else "warn" if score_val >= 60 else "bad")
     return {
@@ -842,6 +900,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             "prompt_prevention_failures",
             "gap_triage",
             "missing_skills",
+            "declined_requests",
+            "ats_keywords",
             "resume_text",
             "job_text",
             "input_pages",

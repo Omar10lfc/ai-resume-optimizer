@@ -189,6 +189,7 @@ def ats_check_node(state: AgentState):
             "reviewer_method": state.get("reviewer_method") or "",
             "reviewer_fallback_used": bool(state.get("reviewer_fallback_used")),
             "matched_keywords": curr_matched,
+            "ats_keywords": list(result.get("keywords") or []),
             "requirement_matches": requirement_table,
             "bullet_impact": bullet_table,
             "bullet_sources": source_table,
@@ -197,6 +198,7 @@ def ats_check_node(state: AgentState):
         out = {
             "ats_result": result["formatted"],
             "ats_percentage": result["percentage"],
+            "ats_keywords": list(result.get("keywords") or []),
             "score": composite,
             "best_result": best,
             "best_of_decision": decision_reason,
@@ -212,6 +214,7 @@ def ats_check_node(state: AgentState):
     out = {
         "ats_result": best["ats_result"],
         "ats_percentage": best["ats_percentage"],
+        "ats_keywords": list(best.get("ats_keywords") or result.get("keywords") or []),
         "score": best["score"],
         "optimized_resume": best["optimized_resume"],
         "llm_quality_score": best["llm_quality_score"],

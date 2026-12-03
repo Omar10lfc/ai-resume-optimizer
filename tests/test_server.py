@@ -2155,10 +2155,20 @@ def test_ats_ceiling_computed_dynamically_without_fixed_95_cap():
 def test_blocker_keys_dedupes_bold_markdown_markers():
     """Item 1: **bold** markers in unfilled_gaps vs unbolded declined_requests
     must normalize so identical blockers dedupe instead of double-counting."""
+    assert runners._blocker_keys(
+        ["Experience with **n8n**", "**MCP** servers", "Hands-on work with **Claude Code**"],
+        ["Experience with n8n", "mcp servers", "Hands-on work with Claude Code"],
+    ) == {"experience with n8n", "mcp servers", "hands-on work with claude code"}
     res = runners._extract_results({
         "optimized_resume": "Jane Roe\nPython",
         "score": 60,
-        "ats_percentage": 50.0,
+        "ats_percentage": 30.0,
+        "ats_keywords": [
+            {"keyword": "python", "found": True, "weight": 3},
+            {"keyword": "n8n", "found": False, "weight": 3},
+            {"keyword": "mcp", "found": False, "weight": 3},
+            {"keyword": "claude", "found": False, "weight": 1},
+        ],
         "gap_triage": [
             {"skill": "Experience with **n8n**", "status": "needs_user_input", "reason": "missing"},
             {"skill": "**MCP** servers", "status": "needs_user_input", "reason": "missing"},
@@ -2170,10 +2180,60 @@ def test_blocker_keys_dedupes_bold_markdown_markers():
             "Hands-on work with Claude Code",
         ],
     })
-    # 3 unique blockers (not 6) against default denom=10 -> ceiling 70, not 40.
+    # Blocked = 3+3+1 = 7/10 -> ceiling 30 (exact point-model deduction, no duplicate subtraction).
+    assert res["ats_ceiling"] == 30
+
+
+def test_ats_ceiling_uses_ats_point_model():
+    """Item 2: ats_ceiling = (total keyword points - blocked keyword points) / total points,
+    NOT the old requirement-ratio / fixed-10 blocker blend."""
+    # Total points = 20:
+    #   found: python(3) + docker(3) + testing(2) = 8 pts (40.0% ATS)
+    #   missing & blocked: n8n(3) + mcp(3) + claude(1) = 7 pts
+    #   missing & NOT blocked: graphql(3) + webhooks(2) = 5 pts
+    # Point-model ceiling = (20 - 7) / 20 = 65%.
+    # (Old formula would compute req/blocker blend with denom=10 -> 70 or 50.)
+    ats_keywords = [
+        {"keyword": "python", "found": True, "weight": 3},
+        {"keyword": "docker", "found": True, "weight": 3},
+        {"keyword": "testing", "found": True, "weight": 2},
+        {"keyword": "n8n", "found": False, "weight": 3},
+        {"keyword": "mcp", "found": False, "weight": 3},
+        {"keyword": "claude", "found": False, "weight": 1},
+        {"keyword": "graphql", "found": False, "weight": 3},
+        {"keyword": "webhooks", "found": False, "weight": 2},
+    ]
+    res = runners._extract_results({
+        "optimized_resume": "Jane Roe\nPython Docker testing",
+        "score": 55,
+        "ats_percentage": 40.0,
+        "ats_keywords": ats_keywords,
+        "gap_triage": [
+            {"skill": "Experience with **n8n**", "status": "needs_user_input", "reason": "missing"},
+            {"skill": "Hands-on with Claude Code", "status": "needs_user_input", "reason": "missing"},
+        ],
+        "declined_requests": ["Direct experience with MCP servers"],
+        # Intentionally include only 1 requirement gap out of 2 (old ratio would say 50%)
+        "requirement_matches": [
+            {"status": "covered", "requirement": "Python and Docker", "missing": []},
+            {"status": "gap", "requirement": "n8n and MCP", "missing": ["n8n", "mcp"]},
+        ],
+    })
+    assert res["ats_ceiling"] == 65
+
+
+def test_ats_ceiling_point_model_falls_back_to_job_text_when_ats_keywords_absent():
+    """When legacy/partial state omits ats_keywords, recompute from job_text + optimized_resume."""
+    res = runners._extract_results({
+        "job_text": "Requirements:\n- Python, Docker, GraphQL, n8n",
+        "optimized_resume": "Jane Roe\nBuilt services with Python and Docker.",
+        "score": 60,
+        "ats_percentage": 50.0,
+        "gap_triage": [
+            {"skill": "Experience with **n8n**", "status": "needs_user_input", "reason": "missing"},
+        ],
+    })
+    # n8n (weight 3) is blocked; Python (3) + Docker (3) + GraphQL (1) = 7/10 -> 70%
     assert res["ats_ceiling"] == 70
-    assert runners._blocker_keys(
-        ["Experience with **n8n**", "**MCP** servers"],
-        ["Experience with n8n", "mcp servers"],
-    ) == {"experience with n8n", "mcp servers"}
+
 

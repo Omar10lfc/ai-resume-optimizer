@@ -177,6 +177,7 @@ class AgentState(TypedDict):
     # instead of nondeterministically dropping one.
     polish_decision: NotRequired[str]
     best_of_decision: NotRequired[str]
+    ats_keywords: NotRequired[list]
     polisher_timings: NotRequired[dict]
     reviewer_model: NotRequired[str]
     reviewer_method: NotRequired[str]
