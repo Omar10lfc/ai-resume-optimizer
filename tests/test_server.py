@@ -722,7 +722,7 @@ def test_step2_emits_integrity_warning_before_result(client, fake_llms, monkeypa
     monkeypatch.setattr(agent.llms, "llm_creative", InventingCreativeLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
-                          "notes": "- I used k8s at work"})
+                          "notes": "- Built ML pipelines with Docker"})
     events = parse_sse(r.text)
     kinds = [kind for kind, _ in events]
     assert kinds[-1] == "result"
@@ -803,7 +803,7 @@ def test_cover_letter_fabricated_metrics_are_flagged(client, fake_llms,
     monkeypatch.setattr(agent.llms, "llm_fast", FabricatingLetterLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
-                          "notes": "- I used k8s at work"})
+                          "notes": "- Built ML pipelines with Docker"})
     events = parse_sse(r.text)
     kinds = [kind for kind, _ in events]
     assert kinds[-1] == "result"
