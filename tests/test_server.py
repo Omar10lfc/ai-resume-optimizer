@@ -619,6 +619,48 @@ def test_split_composed_notes_bullet_marker_equivalence():
     assert evidence == "Typed context line."
 
 
+def test_split_composed_notes_preserves_bulleted_numbered_and_plain_evidence():
+    """Item 6: user-typed confirmed experience as a bullet list, numbered list,
+    or plain sentence must land in evidence, while stale/opener gap chips stay in gaps."""
+    pristine = "- Experience with n8n\n- Docker\n"
+
+    # Bulleted user evidence ('- ' and '* ') alongside stale/bare gap chips
+    composed_bullets = (
+        "- I used k8s at work\n"
+        "* We deployed FastAPI services in production\n"
+        "- Built RAG pipelines in Python\n"
+        "- Experience with n8n\n"
+        "- Stale chip topic\n"
+    )
+    gaps_b, ev_b = runners._split_composed_notes(composed_bullets, pristine)
+    assert "- I used k8s at work" in ev_b
+    assert "* We deployed FastAPI services in production" in ev_b
+    assert "- Built RAG pipelines in Python" in ev_b
+    assert "- Experience with n8n" in gaps_b
+    assert "- Stale chip topic" in gaps_b
+    assert "k8s" not in gaps_b
+
+    # Numbered evidence
+    composed_num = (
+        "1. I used k8s at work\n"
+        "2. Migrated 12 FastAPI endpoints.\n"
+        "- Docker\n"
+    )
+    gaps_n, ev_n = runners._split_composed_notes(composed_num, pristine)
+    assert "1. I used k8s at work" in ev_n
+    assert "2. Migrated 12 FastAPI endpoints." in ev_n
+    assert gaps_n == "- Docker"
+
+    # Plain-sentence evidence
+    composed_plain = (
+        "I used k8s at work for container orchestration.\n"
+        "Direct experience with n8n\n"
+    )
+    gaps_p, ev_p = runners._split_composed_notes(composed_plain, pristine)
+    assert ev_p == "I used k8s at work for container orchestration."
+    assert gaps_p == "Direct experience with n8n"
+
+
 def test_step2_reuses_completed_session_by_starting_fresh(client, fake_llms, monkeypatch):
     _spy_feedback(monkeypatch)
     r1 = client.post("/api/v1/step2",

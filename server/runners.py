@@ -584,6 +584,28 @@ _CHIP_OPENERS = (
 )
 
 
+_EVIDENCE_BULLET_FIRST_PERSON_RE = re.compile(
+    r"\b(?:i|i'm|i've|ive|we|we've|we're|my|our)\b"
+)
+_EVIDENCE_BULLET_ACTION_RE = re.compile(
+    r"^(?:built|used|implemented|deployed|engineered|led|managed|created|"
+    r"designed|developed|maintained|wrote|migrated|operated|automated|"
+    r"integrated|shipped|configured|administered|ran|refactored|architected|"
+    r"launched|reduced|improved|optimized|trained|tested|analyzed|handled|worked)\b"
+)
+
+
+def _looks_like_confirmed_evidence_bullet(normalized_line: str) -> bool:
+    """True when an ASCII-bullet line reads as user-typed experience rather
+    than a scanner/extension gap chip (first-person claim or completed action)."""
+    if not normalized_line or len(normalized_line.split()) < 3:
+        return False
+    return bool(
+        _EVIDENCE_BULLET_FIRST_PERSON_RE.search(normalized_line)
+        or _EVIDENCE_BULLET_ACTION_RE.match(normalized_line)
+    )
+
+
 def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
     """Splits the composed step-2 notes into (missing_skills, human_notes).
 
@@ -653,16 +675,19 @@ def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
         if n in chip_keys or n.split(":", 1)[0].strip() in chip_keys:
             gap_lines.append(s)
             continue
-        if s.startswith("- ") or s.startswith("* "):
-            # ASCII bullets are the extension's chip serialization; they are
-            # gap topics whatever the snapshot says (stale-session chips).
+        if any(n.startswith(op) for op in _CHIP_OPENERS):
+            # Bare or bulleted chip-shaped lines: the scanner's gap phrasing
+            # without a snapshot match. Gap topic, never evidence.
             gap_lines.append(s)
             continue
-        if any(n.startswith(op) for op in _CHIP_OPENERS):
-            # Bare chip-shaped lines (round 7 runs): the scanner's gap
-            # phrasing without a bullet marker and without a snapshot
-            # match. Gap topic, never evidence - see the docstring.
-            gap_lines.append(s)
+        if s.startswith("- ") or s.startswith("* "):
+            # Preserve confirmed user-written bullets ("- I used k8s at work",
+            # "- Built RAG pipelines...") while keeping stale bare/topic chips
+            # ("- Docker", "- Kubernetes basics") on the gap channel.
+            if _looks_like_confirmed_evidence_bullet(n):
+                evidence_lines.append(s)
+            else:
+                gap_lines.append(s)
             continue
         evidence_lines.append(s)
 
