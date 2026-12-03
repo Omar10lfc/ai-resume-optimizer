@@ -17,11 +17,15 @@ it can recognize and falls back to plain text groups so the output is never
 empty, even for oddly-formatted LLM output.
 """
 
+from contextlib import contextmanager
 import logging
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -1055,13 +1059,55 @@ def _run(cmd: list[str], cwd: Path, timeout: int = 120,
         return -2, "Compilation timed out"
 
 
+_PDFLATEX_THREAD_LOCK = threading.Lock()
+_PDFLATEX_LOCK_PATH = Path(tempfile.gettempdir()) / "resume_optimizer_pdflatex.lock"
+
+
+@contextmanager
+def _pdflatex_lock(timeout: float = 300.0):
+    """Serialize only the pdflatex subprocess across threads and xdist processes."""
+    with _PDFLATEX_THREAD_LOCK:
+        _PDFLATEX_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(_PDFLATEX_LOCK_PATH, "a+b") as fh:
+            if os.name == "nt":
+                import msvcrt
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    fh.write(b"\0")
+                    fh.flush()
+                deadline = time.monotonic() + max(1.0, float(timeout))
+                while True:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Timed out waiting for pdflatex lock")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def latex_to_pdf(tex_content: str, output_dir: Path, filename: str = "Resume.pdf",
                  timeout: int = 300) -> Optional[str]:
     """Compile LaTeX content into a PDF using pdflatex (run in a temp dir).
 
     Returns the path to the produced PDF, or None on failure.
     """
-    import tempfile
     if not HAVE_PDFLATEX:
         logger.warning("LaTeX PDF export skipped: pdflatex not available.")
         return None
@@ -1079,9 +1125,10 @@ def latex_to_pdf(tex_content: str, output_dir: Path, filename: str = "Resume.pdf
         except ValueError as exc:
             logger.error("LaTeX compile refused unsafe \\input: %s", exc)
             return None
-        rc, out = _run([PDFLATEX_PATH, "-interaction=nonstopmode", "-halt-on-error",
-                        "-no-shell-escape", teX_file.name],
-                       cwd=tmp_dir, timeout=timeout, env=_tex_env())
+        with _pdflatex_lock(timeout=timeout):
+            rc, out = _run([PDFLATEX_PATH, "-interaction=nonstopmode", "-halt-on-error",
+                            "-no-shell-escape", teX_file.name],
+                           cwd=tmp_dir, timeout=timeout, env=_tex_env())
         if rc != 0:
             # pdflatex writes the log even on error — log the tail for help
             # Item 10: pdflatex's error output can echo source lines from the

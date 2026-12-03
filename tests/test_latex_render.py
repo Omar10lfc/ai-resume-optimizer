@@ -2325,5 +2325,46 @@ def test_long_project_heading_stays_within_page_margin(tmp_path):
             assert w["x1"] <= margin + 1.5, f"word overflowed right margin ({margin:.1f}): {w}"
 
 
+def test_pdflatex_subprocess_is_serialized_across_concurrent_calls(monkeypatch, tmp_path):
+    """Item 7: serialize only the pdflatex subprocess call so xdist/concurrent callers
+    never corrupt MiKTeX state while running other steps in parallel."""
+    import concurrent.futures
+    import threading
+    import time
+    import agent.latex_render as lr
+
+    active = 0
+    max_active = 0
+    counter_lock = threading.Lock()
+
+    def fake_run(cmd, cwd, timeout=120, env=None):
+        nonlocal active, max_active
+        with counter_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.05)
+            (cwd / "resume.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            return 0, "ok"
+        finally:
+            with counter_lock:
+                active -= 1
+
+    monkeypatch.setattr(lr, "HAVE_PDFLATEX", True)
+    monkeypatch.setattr(lr, "PDFLATEX_PATH", "pdflatex")
+    monkeypatch.setattr(lr, "_run", fake_run)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [
+            pool.submit(latex_to_pdf, "\\documentclass{article}\\begin{document}x\\end{document}", tmp_path / str(i), f"out_{i}.pdf")
+            for i in range(4)
+        ]
+        results = [f.result() for f in futs]
+
+    assert all(r is not None for r in results)
+    assert max_active == 1, f"Expected serialized pdflatex calls, observed max_active={max_active}"
+
+
+
 
 
