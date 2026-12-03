@@ -18,7 +18,6 @@ os.environ.setdefault("GROQ_API_KEY", "gsk_test_dummy_key_for_tests")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import agent  # noqa: E402
 from agent.latex_render import (  # noqa: E402
     parse_markdown_resume,
     render_resume_tex,
