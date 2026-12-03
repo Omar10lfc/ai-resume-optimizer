@@ -1,4 +1,5 @@
 """Generate deterministic 39-pair corpus scores, gap lists, and timings -> baseline.json."""
+import argparse
 import json
 import os
 import sys
@@ -31,6 +32,9 @@ from agent.tool_claims import build_denied_tools  # noqa: E402
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate 39-pair corpus baseline JSON.")
+    parser.add_argument("--output", default="baseline.json", help="Output JSON filename or path.")
+    args = parser.parse_args()
     resumes = load_corpus_resumes()
     geometry_timings = []
     with tempfile.TemporaryDirectory(prefix="baseline39_") as tmp:
@@ -148,7 +152,8 @@ def main() -> None:
         "geometry_timings": geometry_timings,
         "pairs": pairs,
     }
-    dest = REPO / "baseline.json"
+    out_path = Path(args.output)
+    dest = out_path if out_path.is_absolute() else (REPO / out_path)
     dest.write_text(json.dumps(baseline, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Wrote {dest} ({len(pairs)} pairs)")
 
