@@ -116,6 +116,96 @@ export function parseGapSkills(raw: string): GapItem[] {
   return items;
 }
 
+export type NoteLineClass = "experience" | "gap";
+
+export interface ClassifiedNoteLine {
+  index: number;
+  raw: string;
+  defaultClass: NoteLineClass;
+  effectiveClass: NoteLineClass;
+  overridden: boolean;
+}
+
+const CHIP_OPENERS = [
+  "experience working with", "direct experience", "hands-on",
+  "hands on", "experience with", "experience in", "experience of",
+  "familiarity with", "familiar with", "working knowledge",
+  "knowledge of", "comfortable with", "proficient in", "proficient with",
+  "proficiency in", "proficiency with", "exposure to", "understanding of",
+  "awareness of",
+];
+
+const EVIDENCE_FIRST_PERSON_RE = /\b(?:i|i'm|i've|ive|we|we've|we're|my|our)\b/;
+const EVIDENCE_ACTION_RE = /^(?:built|used|implemented|deployed|engineered|led|managed|created|designed|developed|maintained|wrote|migrated|operated|automated|integrated|shipped|configured|administered|ran|refactored|architected|launched|reduced|improved|optimized|trained|tested|analyzed|handled|worked)\b/;
+const EVIDENCE_DURATION_RE = /^\d+\+?\s*(?:years?|yrs?|months?|mos?|weeks?|wks?|años|ans|jahre|années)\b/i;
+const EVIDENCE_METRIC_RE = /\b\d+(?:\.\d+)?\s*%|\$\d+/;
+
+export function normalizeNoteLine(s: string): string {
+  return (s || "")
+    .replace(/[\u00a0\u2007\u202f]/g, " ")
+    .replace(/[\u2010-\u2012\u2212]/g, "-")
+    .trim()
+    .toLowerCase()
+    .replace(/^[-*+•]\s*/, "")
+    .replace(/\s+/g, " ");
+}
+
+function looksLikeEvidenceBullet(norm: string): boolean {
+  if (!norm) return false;
+  if ([...norm].some((ch) => ch.charCodeAt(0) > 127 && /\p{L}/u.test(ch))) {
+    return true;
+  }
+  if (EVIDENCE_DURATION_RE.test(norm) || EVIDENCE_METRIC_RE.test(norm)) {
+    return true;
+  }
+  if (norm.split(/\s+/).filter(Boolean).length < 3) return false;
+  return EVIDENCE_FIRST_PERSON_RE.test(norm) || EVIDENCE_ACTION_RE.test(norm);
+}
+
+/** Mirrors server/runners.py `_split_composed_notes` line classification live in UI. */
+export function classifyFreeNoteLines(
+  freeText: string,
+  chipLabels: string[],
+  overrides: Record<number, NoteLineClass> = {}
+): ClassifiedNoteLine[] {
+  const chipKeys = new Set<string>();
+  for (const lbl of chipLabels) {
+    const n = normalizeNoteLine(lbl);
+    if (!n) continue;
+    chipKeys.add(n);
+    const beforeColon = n.split(":", 1)[0].trim();
+    if (beforeColon.length >= 3) chipKeys.add(beforeColon);
+  }
+
+  const out: ClassifiedNoteLine[] = [];
+  const rawLines = (freeText || "").split(/\r?\n/);
+  rawLines.forEach((rawLine, index) => {
+    const s = rawLine.trim();
+    if (!s) return;
+    let defaultClass: NoteLineClass = "experience";
+    const n = normalizeNoteLine(s);
+    if (/^do\s*n[o']?t\s+feature\b|^dont\s+feature\b/.test(n)) {
+      defaultClass = "gap";
+    } else if (chipKeys.has(n) || chipKeys.has(n.split(":", 1)[0].trim())) {
+      defaultClass = "gap";
+    } else if (CHIP_OPENERS.some((op) => n.startsWith(op))) {
+      defaultClass = "gap";
+    } else if (s.startsWith("- ") || s.startsWith("* ")) {
+      defaultClass = looksLikeEvidenceBullet(n) ? "experience" : "gap";
+    }
+    const override = overrides[index];
+    const effectiveClass = override ?? defaultClass;
+    out.push({
+      index,
+      raw: s,
+      defaultClass,
+      effectiveClass,
+      overridden: override !== undefined && override !== defaultClass,
+    });
+  });
+  return out;
+}
+
 export interface ComposedNotes {
   notes: string;
   /** true when nothing was typed and no gaps survived → user skipped curation */
@@ -126,10 +216,28 @@ export interface ComposedNotes {
 export function composeStep2Notes(
   freeText: string,
   items: GapItem[],
-  removedLabels: string[]
+  removedLabels: string[],
+  lineOverrides: Record<number, NoteLineClass> = {}
 ): ComposedNotes {
   const lines: string[] = [];
-  const text = freeText.trim();
+  const rawLines = (freeText || "").split(/\r?\n/);
+  const chipLabels = items.map((i) => i.label);
+  const classified = classifyFreeNoteLines(freeText, chipLabels, lineOverrides);
+  const byIdx = new Map<number, ClassifiedNoteLine>(classified.map((c) => [c.index, c]));
+
+  const textLines: string[] = [];
+  rawLines.forEach((rawLine, idx) => {
+    const s = rawLine.trim();
+    if (!s) return;
+    const entry = byIdx.get(idx);
+    if (entry && entry.overridden) {
+      const prefix = entry.effectiveClass === "experience" ? "[confirmed]" : "[gap]";
+      textLines.push(`${prefix} ${s}`);
+    } else {
+      textLines.push(s);
+    }
+  });
+  const text = textLines.join("\n").trim();
   if (text) lines.push(text);
 
   const kept = items.filter((i) => (i.note || "").trim());

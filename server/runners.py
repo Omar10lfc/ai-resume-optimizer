@@ -620,8 +620,9 @@ def _extract_results(final_state: dict) -> dict:
 
 def _norm_gap_line(s: str) -> str:
     """Normalization for matching a composed notes line against the step-1
-    scanner chips: strip bullet markers, case, and repeated whitespace."""
-    t = (s or "").strip().lower()
+    scanner chips: strip bullet markers, exotic whitespace/hyphens, case, and repeated whitespace."""
+    t = (s or "").replace("\u00a0", " ").replace("\u2007", " ").replace("\u202f", " ")
+    t = re.sub(r"[\u2010-\u2012\u2212]", "-", t).strip().lower()
     t = re.sub(r"^[-*+•]\s*", "", t)
     t = re.sub(r"\s+", " ", t)
     return t
@@ -652,12 +653,23 @@ _EVIDENCE_BULLET_ACTION_RE = re.compile(
     r"integrated|shipped|configured|administered|ran|refactored|architected|"
     r"launched|reduced|improved|optimized|trained|tested|analyzed|handled|worked)\b"
 )
+_EVIDENCE_BULLET_DURATION_RE = re.compile(
+    r"^\d+\+?\s*(?:years?|yrs?|months?|mos?|weeks?|wks?|años|ans|jahre|années)\b"
+)
+_EVIDENCE_BULLET_METRIC_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%|\$\d+")
 
 
 def _looks_like_confirmed_evidence_bullet(normalized_line: str) -> bool:
     """True when an ASCII-bullet line reads as user-typed experience rather
-    than a scanner/extension gap chip (first-person claim or completed action)."""
-    if not normalized_line or len(normalized_line.split()) < 3:
+    than a scanner/extension gap chip (first-person claim, completed action,
+    duration/quantified noun phrase, or non-English statement)."""
+    if not normalized_line:
+        return False
+    if any(ord(ch) > 127 and ch.isalpha() for ch in normalized_line):
+        return True
+    if _EVIDENCE_BULLET_DURATION_RE.match(normalized_line) or _EVIDENCE_BULLET_METRIC_RE.search(normalized_line):
+        return True
+    if len(normalized_line.split()) < 3:
         return False
     return bool(
         _EVIDENCE_BULLET_FIRST_PERSON_RE.search(normalized_line)
@@ -725,6 +737,17 @@ def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
     for line in (notes or "").splitlines():
         s = line.strip()
         if not s:
+            continue
+        low_s = s.lower()
+        if low_s.startswith("[confirmed]"):
+            inner = s[len("[confirmed]"):].strip()
+            if inner:
+                evidence_lines.append(inner)
+            continue
+        if low_s.startswith("[gap]"):
+            inner = s[len("[gap]"):].strip()
+            if inner:
+                gap_lines.append(inner)
             continue
         n = _norm_gap_line(s)
         if (n.startswith("do not feature") or n.startswith("don't feature")

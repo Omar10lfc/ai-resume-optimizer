@@ -8,7 +8,15 @@ import {
   Notepad,
   Trash,
 } from "@phosphor-icons/react";
-import { parseGapSkills, composeStep2Notes, GROUP_ORDER, GROUP_LABELS, type GapGroup } from "../lib/gaps";
+import {
+  parseGapSkills,
+  composeStep2Notes,
+  classifyFreeNoteLines,
+  GROUP_ORDER,
+  GROUP_LABELS,
+  type GapGroup,
+  type NoteLineClass,
+} from "../lib/gaps";
 import type { GapTriageItem } from "../types";
 
 /**
@@ -67,12 +75,14 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   // Re-parse only when THE LIST ACTUALLY CHANGES (fresh Step 1 run), using the
   // render-phase derived-state idiom React documents for prop-derived lists.
   const [freeNotes, setFreeNotes] = useState(userNotes);
+  const [lineOverrides, setLineOverrides] = useState<Record<number, NoteLineClass>>({});
   const [lastRemoved, setLastRemoved] = useState<EditorChip | null>(null);
   const [lastRaw, setLastRaw] = useState(missingSkills);
   if (missingSkills !== lastRaw) {
     setLastRaw(missingSkills);
     setChips(parseGapSkills(missingSkills).map((g) => ({ ...g, removed: false })));
     setFreeNotes(userNotes); // fresh run: adopt whatever App holds (reset ⇒ "")
+    setLineOverrides({});
     setLastRemoved(null);
   }
 
@@ -143,10 +153,25 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     setNoteValue("");
   }, [noteId, noteValue]);
 
+  const classifiedFreeLines = useMemo(
+    () =>
+      classifyFreeNoteLines(
+        freeNotes,
+        chips.map((c) => c.label),
+        lineOverrides
+      ),
+    [freeNotes, chips, lineOverrides]
+  );
+
+  const toggleLineClass = useCallback((index: number, current: NoteLineClass) => {
+    const next: NoteLineClass = current === "experience" ? "gap" : "experience";
+    setLineOverrides((prev) => ({ ...prev, [index]: next }));
+  }, []);
+
   const handleSubmit = () => {
     const kept = chips.filter((c) => !c.removed);
     const removedLabels = chips.filter((c) => c.removed).map((c) => c.label);
-    const { notes: composed } = composeStep2Notes(freeNotes, kept, removedLabels);
+    const { notes: composed } = composeStep2Notes(freeNotes, kept, removedLabels, lineOverrides);
     // Sync state (for retries/reload persistence) AND pass the string through
     // directly — the submit must never depend on the not-yet-committed state.
     setUserNotes(composed);
@@ -383,11 +408,50 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
           id="human-notes-textarea"
           rows={4}
           value={freeNotes}
-          onChange={(e) => setFreeNotes(e.target.value)}
+          onChange={(e) => {
+            setFreeNotes(e.target.value);
+            setLineOverrides({});
+          }}
           placeholder="Projects, courses, or hands-on context for the gaps above..."
           disabled={isProcessing}
           className="input font-mono resize-none"
         />
+
+        {classifiedFreeLines.length > 0 && (
+          <div className="mt-2.5 p-2.5 rounded-md2 bg-inset border border-line space-y-1.5" aria-label="Note line classification">
+            <div className="text-2xs text-ink-3 font-medium">
+              Line classification (click to switch between Experience and Gap):
+            </div>
+            <ul className="space-y-1">
+              {classifiedFreeLines.map((line) => {
+                const isExp = line.effectiveClass === "experience";
+                return (
+                  <li
+                    key={line.index}
+                    className="flex items-center justify-between gap-2 text-2xs py-0.5"
+                  >
+                    <span className="font-mono text-ink truncate" title={line.raw}>
+                      {line.raw}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => toggleLineClass(line.index, line.effectiveClass)}
+                      aria-label={`Switch "${line.raw}" to ${isExp ? "Gap" : "Experience"}`}
+                      className={`shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                        isExp
+                          ? "bg-ok-tint text-ok border-ok/30 hover:border-ok"
+                          : "bg-warn-tint text-warn border-warn/30 hover:border-warn"
+                      }`}
+                    >
+                      {isExp ? "Experience" : "Gap"} ⇄
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
       </div>
 
       <p className="text-2xs text-ink-3 mt-3 font-mono leading-relaxed">

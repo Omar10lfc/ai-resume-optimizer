@@ -661,6 +661,53 @@ def test_split_composed_notes_preserves_bulleted_numbered_and_plain_evidence():
     assert gaps_p == "Direct experience with n8n"
 
 
+def test_split_composed_notes_noun_phrase_non_english_and_ui_overrides():
+    """Item 5: duration/quantified noun-phrase bullets ('- 2 years of AWS'),
+    non-English lines (plain and bulleted), and UI one-click overrides work cleanly."""
+    pristine = "- Experience with n8n\n- Docker\n"
+    composed = (
+        "- 2 years of AWS\n"
+        "- 3+ yrs Python and Kubernetes\n"
+        "- Déployé des API Python sur AWS\n"
+        "خبرة سنتين في بناء واجهات البرمجة\n"
+        "- 2 años de experiencia con Kubernetes\n"
+        "[confirmed] - Docker in CI pipelines\n"
+        "[gap] Built internal Python tools\n"
+        "- Experience with n8n\n"
+    )
+    gaps, ev = runners._split_composed_notes(composed, pristine)
+    assert "- 2 years of AWS" in ev
+    assert "- 3+ yrs Python and Kubernetes" in ev
+    assert "- Déployé des API Python sur AWS" in ev
+    assert "خبرة سنتين في بناء واجهات البرمجة" in ev
+    assert "- 2 años de experiencia con Kubernetes" in ev
+    assert "- Docker in CI pipelines" in ev
+    assert "[confirmed]" not in ev
+    assert "Built internal Python tools" in gaps
+    assert "[gap]" not in gaps
+    assert "- Experience with n8n" in gaps
+
+
+def test_confirmed_bullet_evidence_dropped_emits_warning(client, fake_llms, monkeypatch):
+    """Item 5: when confirmed bullet experience ('- I used k8s at work') is
+    omitted from the final draft, the dropped-user-context integrity warning fires."""
+    r = client.post(
+        "/api/v1/step2",
+        data={
+            "job_description": JD,
+            "resume_text": RESUME_TEXT,
+            "notes": "- I used k8s at work",
+        },
+    )
+    events = parse_sse(r.text)
+    assert events[-1][0] == "result"
+    warnings = [e for kind, e in events if kind == "warning"]
+    assert any(
+        "user-context term not in the final resume" in w["message"] and "k8s" in w["message"]
+        for w in warnings
+    ), f"Expected dropped-bullet-evidence warning for k8s, got {warnings}"
+
+
 def test_step2_reuses_completed_session_by_starting_fresh(client, fake_llms, monkeypatch):
     _spy_feedback(monkeypatch)
     r1 = client.post("/api/v1/step2",
