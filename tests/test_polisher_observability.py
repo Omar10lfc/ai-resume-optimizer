@@ -314,3 +314,100 @@ def test_polish_skipped_when_every_remaining_gap_is_needs_user_input():
     state_low_q = {**state, "llm_quality_score": 72}
     should_polish_low_q, _ = evaluate_polish_gate(state_low_q)
     assert should_polish_low_q is True
+
+
+def test_reviewer_tool_refusal_retries_primary_120b_before_fast_fallback(monkeypatch):
+    """Item 6: on Groq tool_use_failed refusal, retry once on the same 120b
+    primary model (prompt-schema) before falling back to llm_fast."""
+    from langchain_core.messages import AIMessage
+    from agent.nodes.reviewer import reviewer_node
+
+    primary_plain_calls = []
+    fast_calls = []
+
+    class RefusingPrimary120B:
+        model_name = "openai/gpt-oss-120b"
+
+        def with_structured_output(self, schema):
+            class _S:
+                def invoke(self, messages):
+                    raise RuntimeError("Error code: 400 - Tool choice is required, but model did not call a tool")
+            return _S()
+
+        def invoke(self, messages):
+            primary_plain_calls.append(messages)
+            return AIMessage(content='{"score": 86, "feedback": "Tighten verbs.", "sections": ["Experience"]}')
+
+    class NeverCalledFast:
+        model_name = "openai/gpt-oss-20b"
+
+        def invoke(self, messages):
+            fast_calls.append(messages)
+            return AIMessage(content='{"score": 70, "feedback": "Fallback.", "sections": []}')
+
+    monkeypatch.setattr(llms_mod, "llm_strict", RefusingPrimary120B())
+    monkeypatch.setattr(llms_mod, "llm_fast", NeverCalledFast())
+
+    out = reviewer_node({
+        "resume_text": "# Alex\n## Experience\n- Built Python APIs.\n",
+        "optimized_resume": "# Alex\n## Experience\n- Built Python APIs.\n",
+        "job_text": "## Requirements\n- Python APIs\n",
+        "human_notes": "",
+        "declined_requests": [],
+        "guardrail_warnings": [],
+        "scrub_removals": [],
+    })
+    assert len(primary_plain_calls) == 1
+    assert len(fast_calls) == 0
+    assert out["reviewer_model"] == "openai/gpt-oss-120b"
+    assert out["reviewer_method"] == "json_schema"
+    assert out["reviewer_fallback_used"] is False
+    assert out["llm_quality_score"] == 86
+
+
+def test_reviewer_tool_refusal_falls_back_to_llm_fast_after_primary_retry_fails(monkeypatch):
+    """If the same-model prompt-schema retry on 120b fails, THEN fall back to llm_fast."""
+    from langchain_core.messages import AIMessage
+    from agent.nodes.reviewer import reviewer_node
+
+    order = []
+
+    class DoubleFailingPrimary120B:
+        model_name = "openai/gpt-oss-120b"
+
+        def with_structured_output(self, schema):
+            class _S:
+                def invoke(self, messages):
+                    order.append("120b_tool")
+                    raise RuntimeError("Tool choice is required, but model did not call a tool")
+            return _S()
+
+        def invoke(self, messages):
+            order.append("120b_plain")
+            return AIMessage(content="not valid json and no fraction score")
+
+    class WorkingFast20B:
+        model_name = "openai/gpt-oss-20b"
+
+        def invoke(self, messages):
+            order.append("20b_plain")
+            return AIMessage(content='{"score": 78, "feedback": "Add metrics.", "sections": ["Experience"]}')
+
+    monkeypatch.setattr(llms_mod, "llm_strict", DoubleFailingPrimary120B())
+    monkeypatch.setattr(llms_mod, "llm_fast", WorkingFast20B())
+
+    out = reviewer_node({
+        "resume_text": "# Alex\n## Experience\n- Built Python APIs.\n",
+        "optimized_resume": "# Alex\n## Experience\n- Built Python APIs.\n",
+        "job_text": "## Requirements\n- Python APIs\n",
+        "human_notes": "",
+        "declined_requests": [],
+        "guardrail_warnings": [],
+        "scrub_removals": [],
+    })
+    assert order == ["120b_tool", "120b_plain", "20b_plain"]
+    assert out["reviewer_model"] == "openai/gpt-oss-20b"
+    assert out["reviewer_method"] == "json_schema_fallback"
+    assert out["reviewer_fallback_used"] is True
+    assert out["llm_quality_score"] == 78
+
