@@ -29,14 +29,11 @@ from agent.latex_render import (  # noqa: E402
 from agent.match import compute_requirement_match_table  # noqa: E402
 from agent.pdf_verify import verify_pdf  # noqa: E402
 from agent.tool_claims import build_denied_tools  # noqa: E402
+from server.runners import _extract_results  # noqa: E402
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate 39-pair corpus baseline JSON.")
-    parser.add_argument("--output", default="baseline.json", help="Output JSON filename or path.")
-    args = parser.parse_args()
-    resumes = load_corpus_resumes()
-    geometry_timings = []
+def _collect_geometry_timings(resumes: dict[str, str]) -> list[dict]:
+    geometry_timings: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="baseline39_") as tmp:
         tmp_dir = Path(tmp)
         for name, md in resumes.items():
@@ -81,6 +78,30 @@ def main() -> None:
                     "verify_ok": h_v["ok"],
                 }
             geometry_timings.append(g_row)
+    return geometry_timings
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate 39-pair corpus baseline JSON.")
+    parser.add_argument("--output", default="baseline.json", help="Output JSON filename or path.")
+    parser.add_argument("--skip-geometry", action="store_true", help="Skip HTML/LaTeX geometry timings (copy from baseline_v2.json if present).")
+    args = parser.parse_args()
+    resumes = load_corpus_resumes()
+    if args.skip_geometry:
+        prev_v2 = REPO / "baseline_v2.json"
+        geometry_timings = (
+            json.loads(prev_v2.read_text(encoding="utf-8")).get("geometry_timings") or []
+            if prev_v2.exists() else []
+        )
+    else:
+        geometry_timings = _collect_geometry_timings(resumes)
+
+    llm_path = REPO / "llm_baseline.json"
+    llm_triage_map: dict[tuple[str, str], list] = {}
+    if llm_path.exists():
+        llm_data = json.loads(llm_path.read_text(encoding="utf-8"))
+        for lp in llm_data.get("pairs") or []:
+            llm_triage_map[(lp["resume"], lp["jd"])] = (lp.get("scanner") or {}).get("gap_triage") or []
 
     pairs = []
     t_all = time.perf_counter()
@@ -92,6 +113,18 @@ def main() -> None:
             ats = compute_ats_match(jd_text, md)
             req = compute_requirement_match_table(jd_text, md)
             denied = sorted(build_denied_tools(md, job_text=jd_text))
+            gap_triage = llm_triage_map.get((r_name, jd_name), [])
+            ceiling = _extract_results({
+                "job_text": jd_text,
+                "resume_text": md,
+                "optimized_resume": md,
+                "human_notes": "",
+                "score": 50,
+                "ats_percentage": ats["percentage"],
+                "ats_keywords": ats["keywords"],
+                "requirement_matches": req,
+                "gap_triage": gap_triage,
+            })["ats_ceiling"]
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
             missing_keywords = [
                 kw["keyword"] for kw in ats.get("keywords", []) if not kw.get("found")
@@ -110,6 +143,7 @@ def main() -> None:
                 "jd": jd_name,
                 "fit_tier": "high" if "high" in jd_name else ("mid" if "mid" in jd_name else "poor"),
                 "ats_percentage": ats["percentage"],
+                "ats_ceiling": ceiling,
                 "keywords_found": sum(1 for kw in ats.get("keywords", []) if kw.get("found")),
                 "keywords_total": len(ats.get("keywords", [])),
                 "missing_keywords": missing_keywords,
@@ -135,6 +169,7 @@ def main() -> None:
         summary_by_tier[tier] = {
             "count": len(sub),
             "avg_ats_percentage": round(sum(p["ats_percentage"] for p in sub) / len(sub), 2),
+            "avg_ats_ceiling": round(sum(p["ats_ceiling"] for p in sub) / len(sub), 2),
             "avg_req_covered": round(sum(p["requirement_counts"]["covered"] for p in sub) / len(sub), 2),
             "avg_req_gap": round(sum(p["requirement_counts"]["gap"] for p in sub) / len(sub), 2),
             "avg_scoring_ms": round(sum(p["scoring_time_ms"] for p in sub) / len(sub), 2),
