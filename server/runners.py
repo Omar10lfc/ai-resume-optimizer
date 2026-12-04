@@ -376,11 +376,25 @@ def _compute_ats_ceiling(
     req_matches: list,
 ) -> int:
     """Compute realistic ATS ceiling from the weighted ATS keyword point model:
-    (total keyword points - points of missing keywords tied to needs_user_input
-    or declined gaps) / total keyword points.
+    reachable points = earned points + points of missing keywords with
+    evidence in resume_text or human_notes (and not declined) + optional-only
+    ("Nice to have") keywords; every other missing keyword counts as blocked.
     """
-    from agent.ats import _keyword_found_in_text, compute_ats_match
-    from agent.match import extract_optional_only_terms, is_optional_requirement
+    from agent.ats import (
+        _SYNONYMS,
+        _boundary_contains,
+        _classify_keyword_tier,
+        _flatten_link_targets,
+        _is_alnum_tool_token,
+        _keyword_found_in_text,
+        compute_ats_match,
+    )
+    from agent.match import (
+        _extract_declined_tools,
+        extract_optional_only_terms,
+        is_optional_requirement,
+    )
+    from agent.tool_claims import matching_tools
 
     blocker_keys = _blocker_keys(unfilled_gaps, declined)
     req_gaps = sum(
@@ -400,8 +414,6 @@ def _compute_ats_ceiling(
 
     total_pts = sum(int(k.get("weight", 1) or 0) for k in ats_keywords if isinstance(k, dict))
     if ats_keywords and total_pts > 0:
-        if not blocker_keys:
-            return 100
         # Exclude missing terms that only appear in optional ("Nice to have")
         # requirement rows unless explicitly declined by the user.
         required_missing_terms: set[str] = set()
@@ -418,20 +430,67 @@ def _compute_ats_ceiling(
         optional_only = (optional_missing_terms - required_missing_terms) | (
             extract_optional_only_terms(job_text) if job_text.strip() else set()
         )
+
+        raw_resume = (final_state.get("resume_text") or "").strip()
+        if not raw_resume:
+            orig = (final_state.get("original_resume") or "").strip()
+            # Guard against original_resume holding only a local path / URL
+            if orig and not re.match(r"^(?:https?://|[a-zA-Z]:\\|/)", orig):
+                raw_resume = orig
+        human_notes = (final_state.get("human_notes") or "").strip()
+        evidence_raw = "\n".join(p for p in (raw_resume, human_notes) if p)
+        evidence_lower = _flatten_link_targets(
+            evidence_raw.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+        ).lower()
+        canonical_evidence = {t.lower() for t in matching_tools(evidence_lower)}
+
         declined_blob = "\n".join(_norm_blocker_key(d) for d in declined if d)
-        blocker_blob = "\n".join(sorted(blocker_keys))
+        declined_tools = _extract_declined_tools(declined)
 
         blocked_pts = 0
         for k in ats_keywords:
-            if not isinstance(k, dict) or k.get("found"):
+            if not isinstance(k, dict):
                 continue
             kw = str(k.get("keyword") or "").strip().lower()
             if not kw:
                 continue
             weight = int(k.get("weight", 1) or 0)
-            if kw in optional_only and not _keyword_found_in_text(kw, declined_blob)[0]:
+            kw_canon = {t.lower() for t in matching_tools(kw)}
+            is_declined = (
+                kw in declined_tools
+                or bool(kw_canon & declined_tools)
+                or (bool(declined_blob) and _keyword_found_in_text(kw, declined_blob)[0])
+            )
+            if k.get("found"):
+                if is_declined:
+                    blocked_pts += weight
                 continue
-            if _keyword_found_in_text(kw, blocker_blob)[0]:
+
+            if is_declined:
+                blocked_pts += weight
+                continue
+            if kw in optional_only:
+                continue
+
+            if not evidence_lower:
+                blocked_pts += weight
+                continue
+
+            is_tool = (
+                _classify_keyword_tier(kw) == 3
+                or _is_alnum_tool_token(kw)
+                or bool(kw_canon)
+            )
+            if is_tool:
+                has_evidence = (
+                    _boundary_contains(kw, evidence_lower)
+                    or any(_boundary_contains(a.lower(), evidence_lower) for a in _SYNONYMS.get(kw, []))
+                    or bool(kw_canon & canonical_evidence)
+                )
+            else:
+                has_evidence = _keyword_found_in_text(kw, evidence_lower)[0]
+
+            if not has_evidence:
                 blocked_pts += weight
 
         if blocked_pts <= 0:
@@ -935,6 +994,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             "declined_requests",
             "ats_keywords",
             "resume_text",
+            "human_notes",
             "job_text",
             "input_pages",
             "target_pages",

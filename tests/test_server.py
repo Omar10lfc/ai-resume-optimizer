@@ -2246,6 +2246,8 @@ def test_ats_ceiling_uses_ats_point_model():
         {"keyword": "webhooks", "found": False, "weight": 2},
     ]
     res = runners._extract_results({
+        "resume_text": "Jane Roe\nPython Docker testing",
+        "human_notes": "Implemented GraphQL endpoints and webhooks.",
         "optimized_resume": "Jane Roe\nPython Docker testing",
         "score": 55,
         "ats_percentage": 40.0,
@@ -2268,6 +2270,8 @@ def test_ats_ceiling_point_model_falls_back_to_job_text_when_ats_keywords_absent
     """When legacy/partial state omits ats_keywords, recompute from job_text + optimized_resume."""
     res = runners._extract_results({
         "job_text": "Requirements:\n- Python, Docker, GraphQL, n8n",
+        "resume_text": "Jane Roe\nBuilt services with Python and Docker.",
+        "human_notes": "Built GraphQL schemas.",
         "optimized_resume": "Jane Roe\nBuilt services with Python and Docker.",
         "score": 60,
         "ats_percentage": 50.0,
@@ -2277,5 +2281,59 @@ def test_ats_ceiling_point_model_falls_back_to_job_text_when_ats_keywords_absent
     })
     # n8n (weight 3) is blocked; Python (3) + Docker (3) + GraphQL (1) = 7/10 -> 70%
     assert res["ats_ceiling"] == 70
+
+
+def test_ats_ceiling_counts_unevidenced_missing_keywords_as_blocked():
+    """Follow-up Item 2: only earned keywords + missing keywords evidenced in
+    resume_text or human_notes (and not declined) are reachable; every other
+    missing required keyword is blocked even if absent from scanner chips."""
+    # Total = 20 pts:
+    #   found: python(3) -> 3 pts (15.0% ATS)
+    #   missing WITH evidence in human_notes: docker(3) -> +3 reachable (6/20 = 30%)
+    #   missing WITHOUT evidence (even though only 'swift' is in gap_triage):
+    #     swift(3) + kotlin(3) + xcode(3) + coredata(3) + graphql(1) + figma(1) = 14 blocked
+    # Notice swift(3) + n8n(0): neighbor words ('automations') never reach n8n either.
+    res = runners._extract_results({
+        "resume_text": "Jane Roe\nPython backend developer building automation scripts.",
+        "optimized_resume": "Jane Roe\nPython backend developer.",
+        "human_notes": "Built local Docker development stacks.",
+        "score": 40,
+        "ats_percentage": 15.0,
+        "ats_keywords": [
+            {"keyword": "python", "found": True, "weight": 3},
+            {"keyword": "docker", "found": False, "weight": 3},
+            {"keyword": "swift", "found": False, "weight": 3},
+            {"keyword": "kotlin", "found": False, "weight": 3},
+            {"keyword": "xcode", "found": False, "weight": 3},
+            {"keyword": "coredata", "found": False, "weight": 3},
+            {"keyword": "graphql", "found": False, "weight": 1},
+            {"keyword": "figma", "found": False, "weight": 1},
+        ],
+        "gap_triage": [
+            {"skill": "Swift iOS development", "status": "needs_user_input", "reason": "missing"},
+        ],
+    })
+    assert res["ats_ceiling"] == 30
+
+    # When NO missing keyword has evidence in resume or notes, ceiling stays at earned ATS%.
+    res_none = runners._extract_results({
+        "resume_text": "Jane Roe\nPython developer.",
+        "optimized_resume": "Jane Roe\nPython developer.",
+        "human_notes": "",
+        "score": 25,
+        "ats_percentage": 15.0,
+        "ats_keywords": [
+            {"keyword": "python", "found": True, "weight": 3},
+            {"keyword": "docker", "found": False, "weight": 3},
+            {"keyword": "swift", "found": False, "weight": 3},
+            {"keyword": "kotlin", "found": False, "weight": 3},
+            {"keyword": "xcode", "found": False, "weight": 3},
+            {"keyword": "coredata", "found": False, "weight": 3},
+            {"keyword": "graphql", "found": False, "weight": 1},
+            {"keyword": "figma", "found": False, "weight": 1},
+        ],
+    })
+    assert res_none["ats_ceiling"] == 15
+
 
 

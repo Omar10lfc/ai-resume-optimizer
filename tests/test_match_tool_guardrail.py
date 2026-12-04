@@ -386,7 +386,7 @@ def test_job_title_lines_skipped_and_nice_to_have_weighs_less_and_never_blocks_c
         "- Build production Python APIs and PostgreSQL services.\n"
         "- Nice to have: Redis, Kafka, Terraform, LangGraph.\n"
     )
-    resume = "## Experience\n- Built Python APIs backed by PostgreSQL.\n"
+    resume = "# Senior AI / Backend Systems Engineer\n## Experience\n- Built production Python APIs backed by PostgreSQL services.\n"
     rows = compute_requirement_match_table(jd, resume)
     reqs = [r["requirement"] for r in rows]
     assert not any("Senior AI / Backend Systems Engineer" in r for r in reqs)
