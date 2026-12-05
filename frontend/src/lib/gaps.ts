@@ -150,15 +150,74 @@ export function normalizeNoteLine(s: string): string {
     .replace(/\s+/g, " ");
 }
 
+const GAP_TOOL_VOCAB = [
+  "n8n", "zapier", "make.com", "claude code", "cursor", "codex", "mcp",
+  "model context protocol", "llamaindex", "or-tools",
+  "docker", "kubernetes", "k8s", "terraform", "ansible", "jenkins", "gitlab",
+  "github actions", "github", "git", "jira", "confluence", "excel", "powerpoint",
+  "linux", "unix", "bash", "shell", "sql", "postgresql", "postgres",
+  "mysql", "mongo", "mongodb", "snowflake", "bigquery", "redshift",
+  "spark", "hadoop", "kafka", "airflow", "dbt", "fivetran", "tableau",
+  "power bi", "powerbi", "looker", "metabase", "superset",
+  "python", "java", "javascript", "typescript", "node", "react", "vue",
+  "angular", "next.js", "django", "flask", "fastapi", "spring", "golang",
+  "rust", "c++", "c#", ".net", "php", "ruby", "scala", "swift", "kotlin",
+  "aws", "azure", "gcp", "lambda", "s3", "ec2", "glue", "athena",
+  "langchain", "langgraph", "openai", "groq", "pytorch", "tensorflow",
+  "keras", "scikit", "sklearn", "pandas", "numpy", "hugging face",
+  "transformers", "ollama", "vllm", "rag", "faiss", "redis",
+  "figma", "sketch", "photoshop", "illustrator",
+  "salesforce", "hubspot", "google analytics", "ga4", "webflow",
+  "cpa", "pmp", "rn license",
+];
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function wordBoundedIn(term: string, text: string): boolean {
+  const re = new RegExp(`(?<![a-z0-9])${escapeRegExp(term)}(?![a-z0-9])`);
+  return re.test(text);
+}
+
+function extractGapListTools(chipLabels: string[]): Set<string> {
+  const tools = new Set<string>();
+  for (const lbl of chipLabels) {
+    const t = normalizeNoteLine(lbl);
+    if (!t) continue;
+    if (/^do\s*n[o']?t\s+feature\b|^dont\s+feature\b/.test(t)) continue;
+    for (const vocab of GAP_TOOL_VOCAB) {
+      if (wordBoundedIn(vocab, t)) {
+        tools.add(vocab);
+      }
+    }
+    const head = t.split(":", 1)[0].replace(/\s*\([^)]*\)\s*$/, "").trim();
+    const headWords = head.split(/\s+/).filter(Boolean);
+    if (
+      headWords.length >= 1 &&
+      headWords.length <= 2 &&
+      head.length >= 2 &&
+      !CHIP_OPENERS.some((op) => head.startsWith(op))
+    ) {
+      tools.add(head);
+    }
+  }
+  return tools;
+}
+
+function noteWordCount(norm: string): number {
+  const cleaned = (norm || "").replace(/^(?:\d+[.)]\s*)+/, "").trim();
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
 function looksLikeEvidenceBullet(norm: string): boolean {
-  if (!norm) return false;
+  if (!norm || noteWordCount(norm) <= 2) return false;
   if ([...norm].some((ch) => ch.charCodeAt(0) > 127 && /\p{L}/u.test(ch))) {
     return true;
   }
   if (EVIDENCE_DURATION_RE.test(norm) || EVIDENCE_METRIC_RE.test(norm)) {
     return true;
   }
-  if (norm.split(/\s+/).filter(Boolean).length < 3) return false;
   return EVIDENCE_FIRST_PERSON_RE.test(norm) || EVIDENCE_ACTION_RE.test(norm);
 }
 
@@ -176,6 +235,7 @@ export function classifyFreeNoteLines(
     const beforeColon = n.split(":", 1)[0].trim();
     if (beforeColon.length >= 3) chipKeys.add(beforeColon);
   }
+  const gapTools = extractGapListTools(chipLabels);
 
   const out: ClassifiedNoteLine[] = [];
   const rawLines = (freeText || "").split(/\r?\n/);
@@ -189,6 +249,10 @@ export function classifyFreeNoteLines(
     } else if (chipKeys.has(n) || chipKeys.has(n.split(":", 1)[0].trim())) {
       defaultClass = "gap";
     } else if (CHIP_OPENERS.some((op) => n.startsWith(op))) {
+      defaultClass = "gap";
+    } else if (noteWordCount(n) <= 2) {
+      defaultClass = "gap";
+    } else if (gapTools.size > 0 && [...gapTools].some((tool) => wordBoundedIn(tool, n))) {
       defaultClass = "gap";
     } else if (s.startsWith("- ") || s.startsWith("* ")) {
       defaultClass = looksLikeEvidenceBullet(n) ? "experience" : "gap";
@@ -221,7 +285,7 @@ export function composeStep2Notes(
 ): ComposedNotes {
   const lines: string[] = [];
   const rawLines = (freeText || "").split(/\r?\n/);
-  const chipLabels = items.map((i) => i.label);
+  const chipLabels = [...items.map((i) => i.label), ...removedLabels];
   const classified = classifyFreeNoteLines(freeText, chipLabels, lineOverrides);
   const byIdx = new Map<number, ClassifiedNoteLine>(classified.map((c) => [c.index, c]));
 

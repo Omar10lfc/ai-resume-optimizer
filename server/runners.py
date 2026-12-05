@@ -763,18 +763,67 @@ _EVIDENCE_BULLET_DURATION_RE = re.compile(
 _EVIDENCE_BULLET_METRIC_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%|\$\d+")
 
 
+_GAP_TOOL_VOCAB = (
+    "n8n", "zapier", "make.com", "claude code", "cursor", "codex", "mcp",
+    "model context protocol", "llamaindex", "or-tools",
+    "docker", "kubernetes", "k8s", "terraform", "ansible", "jenkins", "gitlab",
+    "github actions", "github", "git", "jira", "confluence", "excel", "powerpoint",
+    "linux", "unix", "bash", "shell", "sql", "postgresql", "postgres",
+    "mysql", "mongo", "mongodb", "snowflake", "bigquery", "redshift",
+    "spark", "hadoop", "kafka", "airflow", "dbt", "fivetran", "tableau",
+    "power bi", "powerbi", "looker", "metabase", "superset",
+    "python", "java", "javascript", "typescript", "node", "react", "vue",
+    "angular", "next.js", "django", "flask", "fastapi", "spring", "golang",
+    "rust", "c++", "c#", ".net", "php", "ruby", "scala", "swift", "kotlin",
+    "aws", "azure", "gcp", "lambda", "s3", "ec2", "glue", "athena",
+    "langchain", "langgraph", "openai", "groq", "pytorch", "tensorflow",
+    "keras", "scikit", "sklearn", "pandas", "numpy", "hugging face",
+    "transformers", "ollama", "vllm", "rag", "faiss", "redis",
+    "figma", "sketch", "photoshop", "illustrator",
+    "salesforce", "hubspot", "google analytics", "ga4", "webflow",
+    "cpa", "pmp", "rn license",
+)
+
+
+def _word_bounded_in(term: str, text: str) -> bool:
+    pat = r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])"
+    return bool(re.search(pat, text))
+
+
+def _extract_gap_list_tools(pristine_missing: str) -> set[str]:
+    """Extract literal tool names present in the Step 1 gap list."""
+    tools: set[str] = set()
+    for line in (pristine_missing or "").splitlines():
+        t = _norm_gap_line(line)
+        if not t:
+            continue
+        if t.startswith("do not feature") or t.startswith("don't feature") or t.startswith("dont feature"):
+            continue
+        for vocab in _GAP_TOOL_VOCAB:
+            if _word_bounded_in(vocab, t):
+                tools.add(vocab)
+        head = re.sub(r"\s*\([^)]*\)\s*$", "", t.split(":", 1)[0]).strip()
+        head_words = [w for w in head.split() if w]
+        if 1 <= len(head_words) <= 2 and len(head) >= 2 and not any(head.startswith(op) for op in _CHIP_OPENERS):
+            tools.add(head)
+    return tools
+
+
+def _note_word_count(normalized_line: str) -> int:
+    cleaned = re.sub(r"^(?:\d+[.)]\s*)+", "", normalized_line or "").strip()
+    return len([w for w in cleaned.split() if w])
+
+
 def _looks_like_confirmed_evidence_bullet(normalized_line: str) -> bool:
     """True when an ASCII-bullet line reads as user-typed experience rather
     than a scanner/extension gap chip (first-person claim, completed action,
     duration/quantified noun phrase, or non-English statement)."""
-    if not normalized_line:
+    if not normalized_line or _note_word_count(normalized_line) <= 2:
         return False
     if any(ord(ch) > 127 and ch.isalpha() for ch in normalized_line):
         return True
     if _EVIDENCE_BULLET_DURATION_RE.match(normalized_line) or _EVIDENCE_BULLET_METRIC_RE.search(normalized_line):
         return True
-    if len(normalized_line.split()) < 3:
-        return False
     return bool(
         _EVIDENCE_BULLET_FIRST_PERSON_RE.search(normalized_line)
         or _EVIDENCE_BULLET_ACTION_RE.match(normalized_line)
@@ -835,6 +884,7 @@ def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
         label = t.split(":", 1)[0].strip()
         if label and len(label) >= 3:
             chip_keys.add(label)
+    gap_tools = _extract_gap_list_tools(pristine_missing)
 
     gap_lines: list[str] = []
     evidence_lines: list[str] = []
@@ -864,6 +914,12 @@ def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
         if any(n.startswith(op) for op in _CHIP_OPENERS):
             # Bare or bulleted chip-shaped lines: the scanner's gap phrasing
             # without a snapshot match. Gap topic, never evidence.
+            gap_lines.append(s)
+            continue
+        if _note_word_count(n) <= 2:
+            gap_lines.append(s)
+            continue
+        if gap_tools and any(_word_bounded_in(tool, n) for tool in gap_tools):
             gap_lines.append(s)
             continue
         if s.startswith("- ") or s.startswith("* "):

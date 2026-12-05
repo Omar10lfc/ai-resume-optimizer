@@ -688,6 +688,74 @@ def test_split_composed_notes_noun_phrase_non_english_and_ui_overrides():
     assert "- Experience with n8n" in gaps
 
 
+def test_split_composed_notes_defaults_short_and_gap_tool_lines_to_gap():
+    """Follow-up Item 5: 1- or 2-word lines and any line naming a tool from the
+    gap list default to 'gap' across English, Arabic, French, and noun-phrase
+    lines, while one-click [confirmed] overrides still promote to experience."""
+    pristine = (
+        "- Experience with n8n (or similar workflow automation platform)\n"
+        "- Docker\n"
+        "- Direct experience working with MCP servers\n"
+    )
+    composed = "\n".join([
+        # 1- and 2-word lines -> default to gap
+        "Python",
+        "Kubernetes basics",
+        "خبرة بايثون",
+        "API Python",
+        "- 2 years",
+        # Multi-word lines naming a tool from the gap list -> default to gap
+        "- 2 years of Docker",
+        "Déployé des conteneurs Docker en production",
+        "خبرة سنتين في أتمتة n8n",
+        "I explored MCP servers in a weekend sandbox",
+        # Multi-word Arabic, French, and noun-phrase lines NOT naming gap-list tools -> experience
+        "- 2 years of AWS",
+        "- Déployé des API Python sur AWS",
+        "خبرة سنتين في بناء واجهات البرمجة",
+        # One-click confirm ([confirmed]) overrides short or gap-tool lines -> experience
+        "[confirmed] - 2 years of Docker",
+        "[confirmed] Déployé des conteneurs Docker en production",
+        "[confirmed] خبرة سنتين في أتمتة n8n",
+        "[confirmed] Python",
+    ])
+    gaps, ev = runners._split_composed_notes(composed, pristine)
+    gap_set = set(gaps.splitlines())
+    ev_set = set(ev.splitlines())
+
+    for expected_gap in (
+        "Python",
+        "Kubernetes basics",
+        "خبرة بايثون",
+        "API Python",
+        "- 2 years",
+        "- 2 years of Docker",
+        "Déployé des conteneurs Docker en production",
+        "خبرة سنتين في أتمتة n8n",
+        "I explored MCP servers in a weekend sandbox",
+    ):
+        assert expected_gap in gap_set, f"Expected {expected_gap!r} in gaps, got ev={ev_set}"
+
+    # Unconfirmed copies must not leak unless confirmed via [confirmed]
+    assert "I explored MCP servers in a weekend sandbox" not in ev_set
+    assert "Kubernetes basics" not in ev_set
+    assert "خبرة بايثون" not in ev_set
+    assert "API Python" not in ev_set
+    assert "- 2 years" not in ev_set
+
+    # Multi-word non-gap-tool lines + [confirmed] one-click lines land in evidence
+    for expected_ev in (
+        "- 2 years of AWS",
+        "- Déployé des API Python sur AWS",
+        "خبرة سنتين في بناء واجهات البرمجة",
+        "- 2 years of Docker",
+        "Déployé des conteneurs Docker en production",
+        "خبرة سنتين في أتمتة n8n",
+        "Python",
+    ):
+        assert expected_ev in ev_set, f"Expected {expected_ev!r} in evidence, got ev={ev_set}"
+
+
 def test_confirmed_bullet_evidence_dropped_emits_warning(client, fake_llms, monkeypatch):
     """Item 5: when confirmed bullet experience ('- I used k8s at work') is
     omitted from the final draft, the dropped-user-context integrity warning fires."""
