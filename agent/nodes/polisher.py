@@ -45,13 +45,55 @@ POLISHER_TARGET_VERSION = "polisher-target@2"
 # sections on one pass costs five small calls, capped here.
 _MAX_TARGETS_PER_PASS = 3
 
-def _record_polisher_trace_metadata(timings: dict[str, float]) -> None:
-    """Attach per-section polisher timings to the active LangSmith run metadata."""
+def _extract_call_token_usage(answer) -> dict[str, int]:
+    """Extract prompt, completion, and reasoning token counts from an AIMessage."""
+    resp_meta = getattr(answer, "response_metadata", None) or {}
+    tu = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
+    usage_meta = getattr(answer, "usage_metadata", None) or {}
+
+    prompt_tok = 0
+    comp_tok = 0
+    reas_tok = 0
+
+    if isinstance(tu, dict):
+        prompt_tok = int(tu.get("prompt_tokens", 0) or 0)
+        comp_tok = int(tu.get("completion_tokens", 0) or 0)
+        details = tu.get("completion_tokens_details")
+        if isinstance(details, dict):
+            reas_tok = int(details.get("reasoning_tokens", 0) or 0)
+
+    if isinstance(usage_meta, dict):
+        if not prompt_tok:
+            prompt_tok = int(usage_meta.get("input_tokens", 0) or 0)
+        if not comp_tok:
+            comp_tok = int(usage_meta.get("output_tokens", 0) or 0)
+        if not reas_tok:
+            out_details = usage_meta.get("output_token_details")
+            if isinstance(out_details, dict):
+                reas_tok = int(
+                    out_details.get("reasoning", out_details.get("reasoning_tokens", 0)) or 0
+                )
+
+    return {
+        "prompt_tokens": prompt_tok,
+        "completion_tokens": comp_tok,
+        "reasoning_tokens": reas_tok,
+    }
+
+
+def _record_polisher_trace_metadata(
+    timings: dict[str, float],
+    tokens: dict[str, dict[str, int]] | None = None,
+) -> None:
+    """Attach per-section polisher timings and token breakdowns to active LangSmith metadata."""
+    payload: dict = {"polisher_section_timings_s": dict(timings)}
+    if tokens is not None:
+        payload["polisher_section_tokens"] = {k: dict(v) for k, v in tokens.items()}
     try:
         from langsmith.run_helpers import get_current_run_tree
         rt = get_current_run_tree()
         if rt is not None:
-            rt.add_metadata({"polisher_section_timings_s": dict(timings)})
+            rt.add_metadata(payload)
     except Exception:
         pass
 
@@ -187,7 +229,7 @@ def polisher_node(state: AgentState):
 
     job_text = state.get("job_text") or ""
 
-    def _rewrite_one(target: tuple[str, str, str]) -> tuple[str, str, str, str, float]:
+    def _rewrite_one(target: tuple[str, str, str]) -> tuple[str, str, str, str, float, dict[str, int]]:
         canon, header_line, section_body = target
         t0 = time.perf_counter()
         matched_kws: list[str] = []
@@ -205,7 +247,8 @@ def polisher_node(state: AgentState):
                 matched_keywords=matched_kws)),
         ])
         elapsed_s = round(time.perf_counter() - t0, 3)
-        return canon, header_line, section_body, str(answer.content), elapsed_s
+        tok_usage = _extract_call_token_usage(answer)
+        return canon, header_line, section_body, str(answer.content), elapsed_s, tok_usage
 
     rewrites: dict[str, str] = {}
     if len(targets) == 1:
@@ -219,8 +262,10 @@ def polisher_node(state: AgentState):
             raw_results = [future.result() for future in futures]
 
     section_timings: dict[str, float] = {}
-    for canon, header_line, section_body, raw_content, elapsed_s in raw_results:
+    section_tokens: dict[str, dict[str, int]] = {}
+    for canon, header_line, section_body, raw_content, elapsed_s, tok_usage in raw_results:
         section_timings[canon] = elapsed_s
+        section_tokens[canon] = tok_usage
         body = _extract_section_body(raw_content, header_line)
         if body is None:
             _safe_print("   [Polish] No usable rewrite returned for this section.")  # Item 10: section name not logged
@@ -231,10 +276,17 @@ def polisher_node(state: AgentState):
         else:
             rewrites[canon] = body
 
-    _record_polisher_trace_metadata(section_timings)
+    _record_polisher_trace_metadata(section_timings, section_tokens)
     _safe_print(
         f"   [Polish] Per-section timings ({len(section_timings)}): "
         + ", ".join(f"{sec}={dur:.3f}s" for sec, dur in section_timings.items())
+    )
+    _safe_print(
+        f"   [Polish] Per-section tokens ({len(section_tokens)}): "
+        + ", ".join(
+            f"{sec}(prompt={u['prompt_tokens']}, completion={u['completion_tokens']}, reasoning={u['reasoning_tokens']})"
+            for sec, u in section_tokens.items()
+        )
     )
 
     merged, replaced = merge_rewritten_sections(draft, rewrites)
@@ -245,7 +297,8 @@ def polisher_node(state: AgentState):
         full_out = _full_rewrite(state, node_label="polisher",
                                  version_key="polisher",
                                  version=POLISHER_FULL_VERSION)
-        return {**full_out, "polisher_timings": section_timings}
+        return {**full_out, "polisher_timings": section_timings,
+                "polisher_token_usage": section_tokens}
 
     _safe_print(f"   [Polish] Merged {len(replaced)} rewritten section(s): "
                 f"{', '.join(replaced)}.")
@@ -255,5 +308,6 @@ def polisher_node(state: AgentState):
     return {**post,
             "polish_sections_targeted": replaced,
             "polisher_timings": section_timings,
+            "polisher_token_usage": section_tokens,
             "prompt_versions": {**(post.get("prompt_versions") or {}),
                                 "polisher": POLISHER_TARGET_VERSION}}
