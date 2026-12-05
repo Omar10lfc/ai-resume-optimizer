@@ -453,19 +453,11 @@ class TokenUsageTracker(BaseCallbackHandler):
                     for task, stats in sorted(self._tasks.items())}
 
 
-import contextvars  # noqa: E402
-
-_ACTIVE_RL_TRACKER: contextvars.ContextVar["RateLimitTracker | None"] = (
-    contextvars.ContextVar("_ACTIVE_RL_TRACKER", default=None)
-)
 _RL_GLOBAL_LOCK = threading.Lock()
 _GLOBAL_RL_TRACKERS: list["RateLimitTracker"] = []
 
 
 def _current_rl_tracker() -> "RateLimitTracker | None":
-    tracker = _ACTIVE_RL_TRACKER.get()
-    if tracker is not None:
-        return tracker
     with _RL_GLOBAL_LOCK:
         return _GLOBAL_RL_TRACKERS[-1] if _GLOBAL_RL_TRACKERS else None
 
@@ -512,19 +504,14 @@ class RateLimitTracker(BaseCallbackHandler):
         self._count_429 = 0
         self._backoff_seconds = 0.0
         self._root_run_ids: set[str] = set()
-        self._ctx_tokens: list = []
 
     def __enter__(self) -> "RateLimitTracker":
-        tok = _ACTIVE_RL_TRACKER.set(self)
-        self._ctx_tokens.append(tok)
         with _RL_GLOBAL_LOCK:
             if self not in _GLOBAL_RL_TRACKERS:
                 _GLOBAL_RL_TRACKERS.append(self)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        if self._ctx_tokens:
-            _ACTIVE_RL_TRACKER.reset(self._ctx_tokens.pop())
         with _RL_GLOBAL_LOCK:
             if self in _GLOBAL_RL_TRACKERS:
                 _GLOBAL_RL_TRACKERS.remove(self)

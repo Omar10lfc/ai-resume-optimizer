@@ -158,3 +158,28 @@ def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok(mo
     assert called["fast"] == 0
     assert "Top 7 Likely Interview Questions" in res["interview_questions"]
 
+
+def test_rate_limit_tracker_survives_cross_context_generator_yields():
+    """Regression: Starlette's iterate_in_threadpool runs each next(gen) inside
+    a fresh contextvars.Context; exiting RateLimitTracker in a different Context
+    than __enter__ must never raise ValueError."""
+    import contextvars
+    from agent.provider import RateLimitTracker, record_rate_limit_429
+
+    def stream_gen():
+        with RateLimitTracker() as rl:
+            yield "chunk-1"
+            record_rate_limit_429(1)
+            yield rl.totals()
+
+    gen = stream_gen()
+    first = contextvars.copy_context().run(next, gen)
+    second = contextvars.copy_context().run(next, gen)
+    assert first == "chunk-1"
+    assert second["rate_limit_429_count"] == 1
+    try:
+        contextvars.copy_context().run(next, gen)
+    except StopIteration:
+        pass
+
+
