@@ -246,12 +246,14 @@ def _filter_hallucinated_sections(optimized: str, original: str) -> str:
 # bullets carried "Claude\u202fCode" and "Hands\u2011on", which then leaked
 # into comprehension-sensitive surfaces (frontend gap chips, ATS text spans).
 _NBSP_CLASS = "\u00a0\u2007\u202f"
-_HYPHEN_CLASS = "\u2010\u2011\u2012\u2012\ufe63"
+_HYPHEN_CLASS = "\u2010\u2011\u2012\u2013\u2212\ufe63\uff0d"
+_DIGIT_EM_DASH_RE = re.compile(r"(?<=\d)[ \t]*[\u2014\u2015][ \t]*(?=\d)")
+_PROSE_EM_DASH_RE = re.compile(r"[ \t]*[\u2014\u2015][ \t]*")
 
 
-def _tame_unicode_bullets(text: str) -> str:
-    """Normalizes exotic whitespace/hyphens and per-line trailing spaces in
-    LLM-produced bullet text so every downstream parser sees plain bytes."""
+def normalize_resume_typography(text: str) -> str:
+    """Normalizes exotic spaces (U+00A0/U+202F), non-breaking hyphens (U+2011),
+    en dashes (U+2013), and em dashes (U+2014) into clean ASCII punctuation."""
     if not text:
         return text
     t = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -259,6 +261,19 @@ def _tame_unicode_bullets(text: str) -> str:
         t = t.replace(ch, " ")
     for ch in _HYPHEN_CLASS:
         t = t.replace(ch, "-")
+    t = _DIGIT_EM_DASH_RE.sub("-", t)
+    t = _PROSE_EM_DASH_RE.sub(" - ", t)
+    t = re.sub(r"(?m)^ - ", "- ", t)
+    t = re.sub(r"(?m) - $", " -", t)
+    return t
+
+
+def _tame_unicode_bullets(text: str) -> str:
+    """Normalizes exotic whitespace/hyphens and per-line trailing spaces in
+    LLM-produced bullet text so every downstream parser sees plain bytes."""
+    if not text:
+        return text
+    t = normalize_resume_typography(text)
     t = "\n".join(line.rstrip() for line in t.split("\n"))
     # Canon percent spacing (run 28e2e56f, Nov 12 2026): the same resume
     # printed "62 %", "70 % to 97.2 %" AND "47%", "98.6%" - LLM source-text

@@ -49,8 +49,10 @@ def _export_resume_latex(resume_text: str, request_dir: Path,
     resume_compacted = False
     page_overflow_warning = ""
     target_pages = max(1, min(2, int(target_pages or 1)))
-    from ..helpers import strip_placeholder_text
-    resume_text, _ = strip_placeholder_text(resume_text or "")
+    from ..helpers import normalize_resume_typography, strip_placeholder_text
+    resume_text, _ = strip_placeholder_text(
+        normalize_resume_typography(resume_text or "")
+    )
     try:
         data = _latex.parse_markdown_resume(resume_text)
         tex_content = _latex.render_resume_tex(data)
@@ -120,8 +122,10 @@ def _export_resume_html(resume_text: str, request_dir: Path,
     if theme not in _html.THEMES:
         theme = _html.DEFAULT_THEME
     target_pages = max(1, min(2, int(target_pages or 1)))
-    from ..helpers import strip_placeholder_text
-    resume_text, _ = strip_placeholder_text(resume_text or "")
+    from ..helpers import normalize_resume_typography, strip_placeholder_text
+    resume_text, _ = strip_placeholder_text(
+        normalize_resume_typography(resume_text or "")
+    )
     try:
         data = _latex.parse_markdown_resume(resume_text)
         page = _html.render_resume_html(data, theme=theme)
@@ -304,8 +308,10 @@ def export_documents(resume_text: str, cover_text: str, request_dir: Path,
     ``has_human_notes`` added content).
     """
     target_pages = max(1, min(2, int(target_pages or 1)))
-    from ..helpers import strip_placeholder_text
-    resume_text, _ = strip_placeholder_text(resume_text or "")
+    from ..helpers import normalize_resume_typography, strip_placeholder_text
+    resume_text, _ = strip_placeholder_text(
+        normalize_resume_typography(resume_text or "")
+    )
     resume_out = (
         _export_resume(resume_text, request_dir, theme=theme)
         if target_pages == 1 else

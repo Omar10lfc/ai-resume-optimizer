@@ -125,3 +125,82 @@ def test_polisher_prompt_guards_summary_length_and_cross_project_conflation():
     )
     assert "max" in prompt.lower() and "55 words" in prompt
     assert "NEVER transfer or merge one project's metrics" in prompt
+
+
+def test_resume_typography_normalizes_u2011_and_em_dashes_before_export_and_preserves_ats(monkeypatch, tmp_path):
+    """Follow-up Item 2: U+2011 non-breaking hyphens and U+2014 em dashes from
+    Polisher/Improver output are normalized in resume text before export so the
+    PDF text layer contains clean ASCII hyphens/dashes, while ATS & requirement
+    keyword matching remain identical."""
+    import pytest
+    from pypdf import PdfReader
+    from agent import config as agent_config
+    from agent.ats import compute_ats_match
+    from agent.helpers import normalize_resume_typography
+    from agent.latex_render import HAVE_PDFLATEX
+    from agent.match import compute_requirement_match_table
+    from agent.nodes.pdf_exporter import export_documents
+
+    if not HAVE_PDFLATEX:
+        pytest.skip("pdflatex not installed")
+
+    monkeypatch.setattr(agent_config, "RESUME_RENDERER", "latex")
+
+    jd = (
+        "Requirements:\n"
+        "- Experience building LLM-driven multi-agent systems in Python and PyTorch.\n"
+        "- Hands-on optimization with OR-Tools, FastAPI, and CI/CD pipelines.\n"
+    )
+    raw_resume = (
+        "# Jane Doe\n"
+        "jane@example.com | https://github.com/janedoe\n\n"
+        "## Professional Summary\n"
+        "AI/ML Engineer who designed and deployed LLM\u2011driven multi\u2011agent "
+        "systems\u2014including a resume\u2011tailoring agent\u2014and an OR\u2011Tools "
+        "berth\u2011allocation solver. Proficient in Python, PyTorch, FastAPI, and CI/CD.\n\n"
+        "## Experience\n"
+        "**ML Intern** | Example Lab | Aug \u2013 Sep 2025\n"
+        "- Built hands\u2011on FastAPI pipelines (CNN\u202f+\u202fPyTorch) with GitHub Actions.\n"
+    )
+
+    normalized = normalize_resume_typography(raw_resume)
+    assert "\u2011" not in normalized
+    assert "\u2014" not in normalized
+    assert "\u2013" not in normalized
+    assert "\u202f" not in normalized
+    assert "LLM-driven" in normalized
+    assert "systems - including" in normalized
+    assert "OR-Tools" in normalized
+
+    # Keyword and requirement matching must be completely unaffected by normalization.
+    ats_before = compute_ats_match(jd, raw_resume)
+    ats_after = compute_ats_match(jd, normalized)
+    assert ats_after["percentage"] == ats_before["percentage"]
+    assert [
+        (k["keyword"], k["found"], k["weight"]) for k in ats_after["keywords"]
+    ] == [
+        (k["keyword"], k["found"], k["weight"]) for k in ats_before["keywords"]
+    ]
+
+    req_before = compute_requirement_match_table(jd, raw_resume)
+    req_after = compute_requirement_match_table(jd, normalized)
+    assert [(r["requirement"], r["status"]) for r in req_after] == [
+        (r["requirement"], r["status"]) for r in req_before
+    ]
+
+    exported = export_documents(
+        raw_resume,
+        "Dear Hiring Manager,\n\nExcited to apply.\n\nSincerely,\nJane Doe",
+        tmp_path,
+        job_text=jd,
+    )
+    assert exported["resume_pdf_path"]
+    reader = PdfReader(exported["resume_pdf_path"])
+    pdf_text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    assert "\u2011" not in pdf_text
+    assert "\u2014" not in pdf_text
+    assert "\u2013" not in pdf_text
+    assert "LLM-driven" in pdf_text
+    assert "OR-Tools" in pdf_text
+    assert "systems - including" in pdf_text
+
