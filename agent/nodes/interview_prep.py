@@ -57,7 +57,12 @@ def interview_prep_node(state: AgentState):
     (no ``` blocks).
     """
 
-    response = _llms.llm_fast.invoke([
+    prep_llm = (
+        _llms.interview_prep_model()
+        if hasattr(_llms, "interview_prep_model")
+        else _llms.llm_fast
+    )
+    response = prep_llm.invoke([
         SystemMessage(content=SYSTEM_GUARDRAIL),
         HumanMessage(content=prompt),
     ])

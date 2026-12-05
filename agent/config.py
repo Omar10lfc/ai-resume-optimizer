@@ -46,6 +46,7 @@ _default_primary, _default_fallback, _default_emergency = (
 _PRIMARY_MODEL = os.environ.get("PRIMARY_MODEL", _default_primary)
 _FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", _default_fallback)
 _EMERGENCY_MODEL = os.environ.get("EMERGENCY_MODEL", _default_emergency)
+INTERVIEW_PREP_MODEL = os.environ.get("INTERVIEW_PREP_MODEL", _EMERGENCY_MODEL)
 
 # --- MR5 provider abstraction (env-overridable) ---
 # LLM_BASE_URL: any OpenAI-compatible endpoint (Ollama http://localhost:11434/v1,

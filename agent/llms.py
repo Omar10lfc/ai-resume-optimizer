@@ -17,9 +17,9 @@ from typing import Iterator
 from langchain.chat_models import init_chat_model
 
 from .config import (_EMERGENCY_MODEL, _FALLBACK_MODEL, _PRIMARY_MODEL,
-                     LLM_BASE_URL, LLM_MAX_TOKENS, LLM_PROVIDER,
-                     LLM_TIMEOUT_SECONDS, POLISHER_REASONING_EFFORT,
-                     REVIEWER_TIMEOUT_SECONDS)
+                     INTERVIEW_PREP_MODEL, LLM_BASE_URL, LLM_MAX_TOKENS,
+                     LLM_PROVIDER, LLM_TIMEOUT_SECONDS,
+                     POLISHER_REASONING_EFFORT, REVIEWER_TIMEOUT_SECONDS)
 
 logger = logging.getLogger(__name__)
 
@@ -564,6 +564,45 @@ def reviewer_model():
             max_retries=1,
         )
         _REVIEWER_DEFAULT_CACHE[timeout] = chain
+    return chain
+
+
+_INTERVIEW_PREP_DEFAULT_CACHE: dict[tuple[str, str], object] = {}
+_INTERVIEW_PREP_KEY_CACHE: dict[tuple[str, str, str], object] = {}
+
+
+def interview_prep_model():
+    """Returns a separate chain on INTERVIEW_PREP_MODEL (default _EMERGENCY_MODEL)
+    so the concurrent fan-out burst after reviewer #2 does not share cover_letter's
+    llm_fast rate-limit bucket. Returns monkeypatched llm_fast in unit tests."""
+    if not isinstance(llm_fast, _KeyScopedLLM):
+        return llm_fast
+    provider = LLM_PROVIDER
+    target_model = INTERVIEW_PREP_MODEL
+    key = _ACTIVE_GROQ_KEY
+    if key:
+        ck = (key, provider, target_model)
+        chain = _INTERVIEW_PREP_KEY_CACHE.get(ck)
+        if chain is None:
+            _INTERVIEW_PREP_KEY_CACHE.clear()
+            chain = _build_chat_model(
+                provider, target_model, 0.3, api_key=key
+            ).with_fallbacks(
+                [_build_chat_model(provider, _FALLBACK_MODEL, 0.3, api_key=key)],
+                exceptions_to_handle=_retryable_exceptions(provider),
+            )
+            _INTERVIEW_PREP_KEY_CACHE[ck] = chain
+        return chain
+    dk = (provider, target_model)
+    chain = _INTERVIEW_PREP_DEFAULT_CACHE.get(dk)
+    if chain is None:
+        chain = _build_chat_model(
+            provider, target_model, 0.3
+        ).with_fallbacks(
+            [_build_chat_model(provider, _FALLBACK_MODEL, 0.3)],
+            exceptions_to_handle=_retryable_exceptions(provider),
+        )
+        _INTERVIEW_PREP_DEFAULT_CACHE[dk] = chain
     return chain
 
 logger.info(f"[Models] Primary: {_PRIMARY_MODEL} | Fast: {_FALLBACK_MODEL} | Emergency: {_EMERGENCY_MODEL}")

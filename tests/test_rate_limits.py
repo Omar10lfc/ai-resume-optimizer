@@ -83,3 +83,54 @@ def test_rate_limit_tracker_counts_429s_and_backoff_in_trace_metadata(monkeypatc
     meta = dummy_tracer.run_map[root_id].extra["metadata"]
     assert meta["rate_limit_429_count"] == 2
     assert meta["retry_backoff_seconds"] >= 0.08
+
+
+def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok(monkeypatch):
+    """Follow-up Item 3: interview_prep routes to INTERVIEW_PREP_MODEL (distinct
+    from llm_fast / cover_letter) so the fan-out burst after reviewer #2 does
+    not hit a single model's rate-limit bucket."""
+    from langchain_core.messages import AIMessage
+    import agent.config as agent_config
+    import agent.llms as agent_llms
+    from agent.nodes.interview_prep import interview_prep_node
+
+    prep_chain = agent_llms.interview_prep_model()
+    fast_chain = agent_llms._DEFAULT_CHAINS[2]
+
+    prep_primary = getattr(prep_chain.runnable, "model_name", None) or getattr(prep_chain.runnable, "model", "")
+    fast_primary = getattr(fast_chain.runnable, "model_name", None) or getattr(fast_chain.runnable, "model", "")
+    assert prep_primary == agent_config.INTERVIEW_PREP_MODEL
+    assert prep_primary != fast_primary
+
+    # BYO key must propagate to both primary and fallback tiers of interview_prep_model()
+    with agent_llms.groq_key_override("gsk_byo_prep_key"):
+        scoped = agent_llms.interview_prep_model()
+        primary_key = scoped.runnable.groq_api_key.get_secret_value()
+        fallback_key = scoped.fallbacks[0].groq_api_key.get_secret_value()
+        assert primary_key == "gsk_byo_prep_key"
+        assert fallback_key == "gsk_byo_prep_key"
+
+    # interview_prep_node invokes interview_prep_model() rather than hitting llm_fast
+    called = {"prep": 0, "fast": 0}
+
+    class DummyPrep:
+        def invoke(self, _msgs):
+            called["prep"] += 1
+            return AIMessage(content="## Top 7 Likely Interview Questions\n1. Q1")
+
+    class BoomFast:
+        def invoke(self, _msgs):
+            called["fast"] += 1
+            raise AssertionError("interview_prep_node should not invoke llm_fast")
+
+    monkeypatch.setattr(agent_llms, "interview_prep_model", lambda: DummyPrep())
+    monkeypatch.setattr(agent_llms, "llm_fast", BoomFast())
+    res = interview_prep_node({
+        "job_text": "Python engineer",
+        "optimized_resume": "Jane Doe - Python engineer",
+        "missing_skills": "None",
+    })
+    assert called["prep"] == 1
+    assert called["fast"] == 0
+    assert "Top 7 Likely Interview Questions" in res["interview_questions"]
+
