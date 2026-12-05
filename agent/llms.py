@@ -87,6 +87,48 @@ def _provider_kwargs(provider: str, model: str, temperature: float, *,
     return kwargs
 
 
+def _instrument_rate_limit_hooks(chat_model):
+    """Attach HTTP 429 response counting and retry-backoff timing hooks to a
+    constructed chat model's underlying SDK client (Groq / OpenAI / Anthropic)."""
+    import time as _time
+    from .provider import record_rate_limit_429, record_retry_backoff
+
+    sdk_client = (
+        getattr(getattr(chat_model, "client", None), "_client", None)
+        or getattr(chat_model, "_client", None)
+    )
+    if sdk_client is None or getattr(sdk_client, "_rl_instrumented", False):
+        return chat_model
+
+    try:
+        http_client = getattr(sdk_client, "_client", None)
+        hooks = getattr(http_client, "event_hooks", None)
+        if isinstance(hooks, dict):
+            resp_hooks = hooks.setdefault("response", [])
+
+            def _on_response(response) -> None:
+                if getattr(response, "status_code", None) == 429:
+                    record_rate_limit_429(1)
+
+            resp_hooks.append(_on_response)
+
+        orig_sleep = getattr(sdk_client, "_sleep_for_retry", None)
+        if callable(orig_sleep):
+            def _tracked_sleep(*args, **kwargs):
+                t0 = _time.perf_counter()
+                try:
+                    return orig_sleep(*args, **kwargs)
+                finally:
+                    record_retry_backoff(_time.perf_counter() - t0)
+
+            sdk_client._sleep_for_retry = _tracked_sleep
+
+        sdk_client._rl_instrumented = True
+    except Exception:
+        pass
+    return chat_model
+
+
 def _build_chat_model(provider: str, model: str, temperature: float, *,
                       reasoning_effort: str | None = None,
                       api_key: str | None = None,
@@ -105,8 +147,9 @@ def _build_chat_model(provider: str, model: str, temperature: float, *,
         # keeps it for a complete description of one model (asserted in the
         # construction tests), so it is popped here, not dropped there.
         model_name = kwargs.pop("model")
-        return init_chat_model(model_name, model_provider=_PROVIDER_MODEL_IDS[provider],
-                               **kwargs)
+        model_obj = init_chat_model(model_name, model_provider=_PROVIDER_MODEL_IDS[provider],
+                                    **kwargs)
+        return _instrument_rate_limit_hooks(model_obj)
     except ImportError as exc:
         package = _PROVIDER_PACKAGES[provider]
         raise RuntimeError(

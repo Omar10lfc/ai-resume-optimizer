@@ -451,3 +451,139 @@ class TokenUsageTracker(BaseCallbackHandler):
         with self._lock:
             return {task: dict(stats)
                     for task, stats in sorted(self._tasks.items())}
+
+
+import contextvars  # noqa: E402
+
+_ACTIVE_RL_TRACKER: contextvars.ContextVar["RateLimitTracker | None"] = (
+    contextvars.ContextVar("_ACTIVE_RL_TRACKER", default=None)
+)
+_RL_GLOBAL_LOCK = threading.Lock()
+_GLOBAL_RL_TRACKERS: list["RateLimitTracker"] = []
+
+
+def _current_rl_tracker() -> "RateLimitTracker | None":
+    tracker = _ACTIVE_RL_TRACKER.get()
+    if tracker is not None:
+        return tracker
+    with _RL_GLOBAL_LOCK:
+        return _GLOBAL_RL_TRACKERS[-1] if _GLOBAL_RL_TRACKERS else None
+
+
+def record_rate_limit_429(count: int = 1) -> None:
+    """Record HTTP 429 rate-limit response(s) against the active run tracker."""
+    tracker = _current_rl_tracker()
+    if tracker is not None:
+        tracker.add_429(count)
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+        rt = get_current_run_tree()
+        if rt is not None and tracker is not None:
+            rt.add_metadata(tracker.totals())
+    except Exception:
+        pass
+
+
+def record_retry_backoff(seconds: float) -> None:
+    """Record SDK retry-backoff sleep time (seconds) against the active run tracker."""
+    if seconds < 0:
+        return
+    tracker = _current_rl_tracker()
+    if tracker is not None:
+        tracker.add_backoff(seconds)
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+        rt = get_current_run_tree()
+        if rt is not None and tracker is not None:
+            rt.add_metadata(tracker.totals())
+    except Exception:
+        pass
+
+
+class RateLimitTracker(BaseCallbackHandler):
+    """Per-run HTTP 429 count + retry-backoff time tracker.
+
+    Attaches ``rate_limit_429_count`` and ``retry_backoff_seconds`` to the root
+    run's LangSmith trace metadata before ``LangChainTracer`` flushes the run.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count_429 = 0
+        self._backoff_seconds = 0.0
+        self._root_run_id: str | None = None
+        self._ctx_tokens: list = []
+
+    def __enter__(self) -> "RateLimitTracker":
+        tok = _ACTIVE_RL_TRACKER.set(self)
+        self._ctx_tokens.append(tok)
+        with _RL_GLOBAL_LOCK:
+            if self not in _GLOBAL_RL_TRACKERS:
+                _GLOBAL_RL_TRACKERS.append(self)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._ctx_tokens:
+            _ACTIVE_RL_TRACKER.reset(self._ctx_tokens.pop())
+        with _RL_GLOBAL_LOCK:
+            if self in _GLOBAL_RL_TRACKERS:
+                _GLOBAL_RL_TRACKERS.remove(self)
+        return False
+
+    def add_429(self, count: int = 1) -> None:
+        with self._lock:
+            self._count_429 += int(count)
+        if self._root_run_id:
+            self._stamp_tracer_metadata(self._root_run_id)
+
+    def add_backoff(self, seconds: float) -> None:
+        with self._lock:
+            self._backoff_seconds += float(seconds)
+        if self._root_run_id:
+            self._stamp_tracer_metadata(self._root_run_id)
+
+    def totals(self) -> dict[str, int | float]:
+        with self._lock:
+            return {
+                "rate_limit_429_count": self._count_429,
+                "retry_backoff_seconds": round(self._backoff_seconds, 3),
+            }
+
+    def _stamp_tracer_metadata(self, run_id_str: str) -> None:
+        try:
+            from . import tracing as _tracing
+            stats = self.totals()
+            for cb in (_tracing.TRACE_CALLBACKS or ()):
+                run_map = getattr(cb, "run_map", None)
+                if isinstance(run_map, dict):
+                    run_obj = run_map.get(run_id_str)
+                    if run_obj is not None:
+                        extra = getattr(run_obj, "extra", None)
+                        if isinstance(extra, dict):
+                            meta = extra.setdefault("metadata", {})
+                            if isinstance(meta, dict):
+                                meta.update(stats)
+        except Exception:
+            pass
+
+    def on_chain_start(self, serialized, inputs, *, run_id=None,
+                       parent_run_id=None, **kwargs) -> None:
+        if parent_run_id is None and run_id is not None:
+            rid = str(run_id)
+            if self._root_run_id is None:
+                self._root_run_id = rid
+            with _RL_GLOBAL_LOCK:
+                if self not in _GLOBAL_RL_TRACKERS:
+                    _GLOBAL_RL_TRACKERS.append(self)
+            self._stamp_tracer_metadata(rid)
+
+    def on_chain_end(self, outputs, *, run_id=None, parent_run_id=None,
+                     **kwargs) -> None:
+        if run_id is not None and str(run_id) == self._root_run_id:
+            self._stamp_tracer_metadata(self._root_run_id)
+
+    def on_chain_error(self, error, *, run_id=None, parent_run_id=None,
+                       **kwargs) -> None:
+        if run_id is not None and str(run_id) == self._root_run_id:
+            self._stamp_tracer_metadata(self._root_run_id)
+

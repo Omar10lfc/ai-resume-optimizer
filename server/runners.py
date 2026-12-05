@@ -45,10 +45,11 @@ from agent.helpers import _safe_truncate
 from agent.html_render import DEFAULT_THEME, THEMES
 from agent.llms import groq_key_override
 from agent.posting_guard import summarize_findings
-from agent.provider import TokenUsageTracker
+from agent.provider import RateLimitTracker, TokenUsageTracker
 from agent.tracing import (
     candidate_name_hint,
     log_pipeline_feedback,
+    log_rate_limit_metadata,
     register_known_name,
 )
 from agent.url_fetch import job_url_preflight_error
@@ -98,7 +99,7 @@ def _thread_config(thread_id: str, run_id: str | None = None,
     if run_id:
         cfg["run_id"] = run_id
     if callbacks:
-        cfg["callbacks"] = [*TRACE_CALLBACKS, *callbacks]
+        cfg["callbacks"] = [*callbacks, *TRACE_CALLBACKS]
     return cfg
 
 
@@ -309,11 +310,12 @@ def _stream_step1(job_description: str, resume_source: str,
     # each stream-event boundary.
     deadline = time.monotonic() + agent_config.MAX_PIPELINE_TIMEOUT_SECONDS
 
-    with groq_key_override(groq_api_key):
+    with groq_key_override(groq_api_key), RateLimitTracker() as rate_limits:
         premask_resume_name(resume_source)
         session = session or str(uuid4())
         usage = TokenUsageTracker()
-        config = _thread_config(session, callbacks=[usage])
+        step1_run_id = str(uuid4())
+        config = _thread_config(session, step1_run_id, callbacks=[usage, rate_limits])
 
         yield _status("Loading documents...")
         try:
@@ -340,11 +342,13 @@ def _stream_step1(job_description: str, resume_source: str,
             yield {"type": "error", "message": f"Scan failed: {e}"}
             return
 
+        log_rate_limit_metadata(step1_run_id, rate_limits.totals())
         gap_triage = (snapshot.values or {}).get("gap_triage") or []
         yield {"type": "done", "session": session, "missing_skills": missing,
                "gap_triage": gap_triage,
                "token_usage": usage.totals(),
                "task_usage": usage.task_totals(),
+               "rate_limits": rate_limits.totals(),
                "status": "Analysis complete - review & edit the gaps below, then run Step 2."}
 
 
@@ -950,7 +954,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
     # written into state here is always canonical.
     theme = _resolve_theme(resume_theme)
 
-    with groq_key_override(groq_api_key):
+    with groq_key_override(groq_api_key), RateLimitTracker() as rate_limits:
         premask_resume_name(resume_source)
 
         if not notes or not notes.strip():
@@ -961,7 +965,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
         # MR5: one usage tracker for the WHOLE step-2 attempt (any recovery
         # re-runs + the resume segment all count toward this task).
         usage = TokenUsageTracker()
-        config = _thread_config(session, callbacks=[usage])
+        config = _thread_config(session, callbacks=[usage, rate_limits])
 
         yield _status("Starting pipeline...")
         final_state: dict = {}
@@ -997,7 +1001,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                 if state.values:
                     # previous run completed in this session -> start a fresh one
                     session = str(uuid4())
-                    config = _thread_config(session, callbacks=[usage])
+                    config = _thread_config(session, callbacks=[usage, rate_limits])
                     yield {"type": "session", "session": session}
                     yield _status("Starting a fresh run...")
                 # Step 1 was skipped: run loader -> scanner up to the interrupt
@@ -1088,7 +1092,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             for update in agent_app.stream(
                     None,
                     config=_thread_config(session, resume_run_id,
-                                          callbacks=[usage]),
+                                          callbacks=[usage, rate_limits]),
                     stream_mode="updates"):
                 if _check_pipeline_deadline(deadline):
                     yield {"type": "error",
@@ -1153,6 +1157,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             final_state = snapshot_vals
 
         log_pipeline_feedback(final_state, resume_run_id)
+        log_rate_limit_metadata(resume_run_id, rate_limits.totals())
         for warning_event in _collect_step2_warnings(final_state):
             yield warning_event
 
@@ -1168,6 +1173,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
         yield {"type": "result", "session": session,
                "token_usage": usage.totals(),
                "task_usage": usage.task_totals(),
+               "rate_limits": rate_limits.totals(),
                **results_payload}
 
         _record_step2_profile(

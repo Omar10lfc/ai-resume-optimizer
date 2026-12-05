@@ -229,3 +229,20 @@ def log_pipeline_feedback(final_state, run_id) -> bool:
                  "ATS-only score") if failed else None,
     ) or emitted
     return emitted
+
+
+def log_rate_limit_metadata(run_id, stats: dict | None) -> bool:
+    """Ensure ``rate_limit_429_count`` and ``retry_backoff_seconds`` are attached
+    to the LangSmith root run's ``extra.metadata`` (non-fatal when tracing is off)."""
+    if _CLIENT is None or not run_id or not isinstance(stats, dict):
+        return False
+    try:
+        payload = {
+            "rate_limit_429_count": int(stats.get("rate_limit_429_count", 0) or 0),
+            "retry_backoff_seconds": round(float(stats.get("retry_backoff_seconds", 0.0) or 0.0), 3),
+        }
+        _CLIENT.update_run(run_id, extra={"metadata": payload})
+        return True
+    except Exception as exc:
+        print(f"[LangSmith] rate-limit metadata update failed: {exc}")
+        return False
