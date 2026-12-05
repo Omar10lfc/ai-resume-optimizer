@@ -2383,4 +2383,74 @@ def test_ats_ceiling_counts_unevidenced_missing_keywords_as_blocked():
     assert res_none["ats_ceiling"] == 15
 
 
+def test_ats_potential_counts_non_declined_non_optional_missing_as_reachable():
+    """Follow-up Item 1: payload exposes both current ats_percentage and
+    ats_potential ('potential if you confirm these gaps'), counting all
+    non-declined, non-optional missing keywords as reachable while keeping
+    declined tools blocked."""
+    # Total = 20 pts:
+    #   found: python(3) -> 15.0% current ATS
+    #   non-declined, non-optional missing: docker(3) + graphql(3) + webhooks(2) = +8 pts -> 11/20 = 55%
+    #   declined tools (must stay blocked): n8n(3) + mcp(3) = 6 pts blocked
+    #   optional-only missing ('Nice to have'): redis(1) + kafka(1) + terraform(1) = 3 pts not counted as reachable
+    res = runners._extract_results({
+        "job_text": (
+            "Requirements:\n"
+            "- Python, Docker, GraphQL, webhooks, n8n, MCP\n"
+            "- Nice to have: Redis, Kafka, Terraform.\n"
+        ),
+        "resume_text": "Jane Roe\nPython developer.",
+        "optimized_resume": "Jane Roe\nPython developer.",
+        "human_notes": "Implemented GraphQL endpoints.",
+        "score": 40,
+        "ats_percentage": 15.0,
+        "ats_keywords": [
+            {"keyword": "python", "found": True, "weight": 3},
+            {"keyword": "docker", "found": False, "weight": 3},
+            {"keyword": "graphql", "found": False, "weight": 3},
+            {"keyword": "webhooks", "found": False, "weight": 2},
+            {"keyword": "n8n", "found": False, "weight": 3},
+            {"keyword": "mcp", "found": False, "weight": 3},
+            {"keyword": "redis", "found": False, "weight": 1},
+            {"keyword": "kafka", "found": False, "weight": 1},
+            {"keyword": "terraform", "found": False, "weight": 1},
+        ],
+        "requirement_matches": [
+            {"status": "partial", "optional": False, "requirement": "Python, Docker, GraphQL, webhooks, n8n, MCP", "missing": ["docker", "graphql", "webhooks", "n8n", "mcp"]},
+            {"status": "gap", "optional": True, "requirement": "Nice to have: Redis, Kafka, Terraform.", "missing": ["redis", "kafka", "terraform"]},
+        ],
+        "gap_triage": [
+            {"skill": "Docker containerization", "status": "needs_user_input", "reason": "missing"},
+            {"skill": "Webhook integrations", "status": "needs_user_input", "reason": "missing"},
+        ],
+        "declined_requests": [
+            "Do NOT feature n8n",
+            "Direct experience with **MCP** servers",
+        ],
+    })
+    assert res["ats_percentage"] == 15.0
+    assert res["ats_potential"] == 55
+
+    # When no tools are declined and no optional-only missing terms exist, confirming all gaps reaches 100%.
+    res_all_reachable = runners._extract_results({
+        "resume_text": "Jane Roe\nPython developer.",
+        "optimized_resume": "Jane Roe\nPython developer.",
+        "human_notes": "",
+        "score": 30,
+        "ats_percentage": 25.0,
+        "ats_keywords": [
+            {"keyword": "python", "found": True, "weight": 3},
+            {"keyword": "docker", "found": False, "weight": 3},
+            {"keyword": "kubernetes", "found": False, "weight": 3},
+            {"keyword": "fastapi", "found": False, "weight": 3},
+        ],
+        "gap_triage": [
+            {"skill": "Docker & Kubernetes", "status": "needs_user_input", "reason": "missing"},
+        ],
+    })
+    assert res_all_reachable["ats_percentage"] == 25.0
+    assert res_all_reachable["ats_potential"] == 100
+
+
+
 

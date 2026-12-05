@@ -87,6 +87,7 @@ export interface OptimizationResult {
   gap_triage?: GapTriageItem[];
   unfilled_gaps?: string[];
   ats_ceiling?: number;
+  ats_potential?: number;
   prompt_prevention_failures?: { stage: string; terms: string[] }[];
   score: number;
   score_class: "good" | "warn" | "bad";

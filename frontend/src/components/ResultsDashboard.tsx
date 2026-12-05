@@ -515,7 +515,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ result, orig
                     Needs your input ({result.unfilled_gaps!.length})
                   </span>
                   <span className="text-2xs font-mono text-ink-2">
-                    Honest ATS ceiling ~{result.ats_ceiling ?? Math.round(result.ats_percentage)}% until you add evidence for these gaps (current {Math.round(result.ats_percentage)}%)
+                    Current ATS: {Math.round(result.ats_percentage)}% · Potential if you confirm these gaps: ~{result.ats_potential ?? result.ats_ceiling ?? Math.round(result.ats_percentage)}%
                   </span>
                 </div>
                 <p className="text-2xs text-ink-3 mb-2">

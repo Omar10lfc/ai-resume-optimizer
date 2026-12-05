@@ -506,6 +506,104 @@ def _compute_ats_ceiling(
     return 100
 
 
+def _compute_ats_potential(
+    final_state: dict,
+    ats_pct: float,
+    unfilled_gaps: list[str],
+    declined: list[str],
+    req_matches: list[dict],
+) -> int:
+    """Computes 'potential if you confirm these gaps': earned non-declined
+    keyword points plus all non-declined, non-optional missing keyword points,
+    divided by total ATS keyword points. Declined tools remain blocked."""
+    from agent.ats import _keyword_found_in_text, compute_ats_match
+    from agent.match import (
+        _extract_declined_tools,
+        extract_optional_only_terms,
+        is_optional_requirement,
+    )
+    from agent.tool_claims import matching_tools
+
+    req_gaps = sum(
+        1 for r in (req_matches or [])
+        if isinstance(r, dict)
+        and r.get("status") == "gap"
+        and not r.get("optional")
+        and not is_optional_requirement(r.get("requirement", ""))
+    )
+
+    job_text = final_state.get("job_text") or ""
+    ats_keywords = final_state.get("ats_keywords") or []
+    if not ats_keywords:
+        resume_text = final_state.get("optimized_resume") or ""
+        if job_text.strip() and resume_text.strip():
+            ats_keywords = compute_ats_match(job_text, resume_text).get("keywords") or []
+
+    total_pts = sum(int(k.get("weight", 1) or 0) for k in ats_keywords if isinstance(k, dict))
+    if ats_keywords and total_pts > 0:
+        required_missing_terms: set[str] = set()
+        optional_missing_terms: set[str] = set()
+        for r in (req_matches or []):
+            if not isinstance(r, dict):
+                continue
+            row_opt = bool(r.get("optional")) or is_optional_requirement(r.get("requirement", ""))
+            target = optional_missing_terms if row_opt else required_missing_terms
+            for term in (r.get("missing") or []):
+                t = str(term or "").strip().lower()
+                if t:
+                    target.add(t)
+        optional_only = (optional_missing_terms - required_missing_terms) | (
+            extract_optional_only_terms(job_text) if job_text.strip() else set()
+        )
+
+        declined_blob = "\n".join(_norm_blocker_key(d) for d in declined if d)
+        declined_tools = _extract_declined_tools(declined)
+
+        reachable_pts = 0
+        declined_pts = 0
+        optional_missing_pts = 0
+        for k in ats_keywords:
+            if not isinstance(k, dict):
+                continue
+            kw = str(k.get("keyword") or "").strip().lower()
+            if not kw:
+                continue
+            weight = int(k.get("weight", 1) or 0)
+            kw_canon = {t.lower() for t in matching_tools(kw)}
+            is_declined = (
+                kw in declined_tools
+                or bool(kw_canon & declined_tools)
+                or (bool(declined_blob) and _keyword_found_in_text(kw, declined_blob)[0])
+            )
+            if k.get("found"):
+                if is_declined:
+                    declined_pts += weight
+                else:
+                    reachable_pts += weight
+                continue
+
+            if is_declined:
+                declined_pts += weight
+            elif kw in optional_only:
+                optional_missing_pts += weight
+            else:
+                reachable_pts += weight
+
+        if declined_pts <= 0 and optional_missing_pts <= 0 and not declined:
+            return 100
+        raw_potential = round(100 * max(0, reachable_pts) / total_pts)
+        if declined_pts > 0 or declined:
+            return min(99, max(0, raw_potential))
+        floor_pct = min(99, max(0, round(ats_pct)))
+        return min(99, max(floor_pct, raw_potential))
+
+    if declined:
+        return min(99, max(0, round(ats_pct)))
+    if unfilled_gaps or req_gaps > 0:
+        return 100
+    return 100 if ats_pct >= 100 else max(0, min(100, round(ats_pct)))
+
+
 def _extract_results(final_state: dict) -> dict:
     """Maps final graph state into the frontend result payload, mirroring the
     Gradio extraction (safe fallbacks, existence-checked artifact files)."""
@@ -538,6 +636,7 @@ def _extract_results(final_state: dict) -> dict:
     declined = [str(d).strip() for d in (final_state.get("declined_requests") or []) if str(d).strip()]
     req_matches = final_state.get("requirement_matches") or []
     ceiling = _compute_ats_ceiling(final_state, ats_pct, unfilled_gaps, declined, req_matches)
+    potential = _compute_ats_potential(final_state, ats_pct, unfilled_gaps, declined, req_matches)
     score_class = ("good" if score_val >= agent_config.SCORE_THRESHOLD
                    else "warn" if score_val >= 60 else "bad")
     return {
@@ -559,6 +658,7 @@ def _extract_results(final_state: dict) -> dict:
         "gap_triage": gap_triage,
         "unfilled_gaps": unfilled_gaps,
         "ats_ceiling": ceiling,
+        "ats_potential": potential,
         "prompt_prevention_failures": final_state.get("prompt_prevention_failures") or [],
         "artifacts": artifacts,
         # QW3: the integrity channels the results UI renders as a dedicated
