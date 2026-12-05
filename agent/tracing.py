@@ -241,7 +241,19 @@ def log_rate_limit_metadata(run_id, stats: dict | None) -> bool:
             "rate_limit_429_count": int(stats.get("rate_limit_429_count", 0) or 0),
             "retry_backoff_seconds": round(float(stats.get("retry_backoff_seconds", 0.0) or 0.0), 3),
         }
-        _CLIENT.update_run(run_id, extra={"metadata": payload})
+        if hasattr(_CLIENT, "flush"):
+            _CLIENT.flush()
+        existing_extra: dict = {}
+        try:
+            existing_run = _CLIENT.read_run(run_id)
+            if existing_run is not None and isinstance(existing_run.extra, dict):
+                existing_extra = dict(existing_run.extra)
+        except Exception:
+            existing_extra = {}
+        merged_meta = dict(existing_extra.get("metadata") or {})
+        merged_meta.update(payload)
+        existing_extra["metadata"] = merged_meta
+        _CLIENT.update_run(run_id, extra=existing_extra)
         return True
     except Exception as exc:
         print(f"[LangSmith] rate-limit metadata update failed: {exc}")

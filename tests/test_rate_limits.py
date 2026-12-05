@@ -50,28 +50,39 @@ def test_rate_limit_tracker_counts_429s_and_backoff_in_trace_metadata(monkeypatc
     )
     _instrument_rate_limit_hooks(model)
 
+    from langchain_core.callbacks import BaseCallbackHandler
+
     class DummyRun:
         def __init__(self, rid: str):
             self.id = rid
             self.extra: dict = {"metadata": {}}
 
-    class DummyTracer:
+    class DummyTracer(BaseCallbackHandler):
         def __init__(self):
             self.run_map: dict[str, DummyRun] = {}
-            self.flushed_metadata: dict = {}
+            self.flushed_metadata: dict[str, dict] = {}
+
+        def on_chain_start(self, serialized, inputs, *, run_id=None, parent_run_id=None, **kwargs):
+            if parent_run_id is None and run_id is not None:
+                self.run_map[str(run_id)] = DummyRun(str(run_id))
+
+        def on_chain_end(self, outputs, *, run_id=None, parent_run_id=None, **kwargs):
+            if parent_run_id is None and run_id is not None:
+                r = self.run_map.pop(str(run_id), None)
+                if r is not None:
+                    self.flushed_metadata[str(run_id)] = dict(r.extra.get("metadata") or {})
 
     dummy_tracer = DummyTracer()
     monkeypatch.setattr(agent_tracing, "TRACE_CALLBACKS", [dummy_tracer])
 
     root_id = "11111111-2222-3333-4444-555555555555"
-    dummy_tracer.run_map[root_id] = DummyRun(root_id)
 
     rl_tracker = RateLimitTracker()
     chain = RunnableLambda(lambda x: model.invoke([HumanMessage(content=x)]).content)
     with rl_tracker:
         out = chain.invoke(
             "ping",
-            config={"run_id": root_id, "callbacks": [rl_tracker]},
+            config={"run_id": root_id, "callbacks": [rl_tracker, dummy_tracer]},
         )
 
     assert out == "ok"
@@ -80,9 +91,22 @@ def test_rate_limit_tracker_counts_429s_and_backoff_in_trace_metadata(monkeypatc
     assert stats["rate_limit_429_count"] == 2
     assert stats["retry_backoff_seconds"] >= 0.08
 
-    meta = dummy_tracer.run_map[root_id].extra["metadata"]
+    meta = dummy_tracer.flushed_metadata[root_id]
     assert meta["rate_limit_429_count"] == 2
     assert meta["retry_backoff_seconds"] >= 0.08
+
+    # A second root segment sharing the same RateLimitTracker (e.g. Step 1 -> Step 2
+    # inside stream_step2) must also receive the stamped trace metadata before flush.
+    second_root_id = "22222222-3333-4444-5555-666666666666"
+    with rl_tracker:
+        out2 = chain.invoke(
+            "ping2",
+            config={"run_id": second_root_id, "callbacks": [rl_tracker, dummy_tracer]},
+        )
+    assert out2 == "ok"
+    meta2 = dummy_tracer.flushed_metadata[second_root_id]
+    assert meta2["rate_limit_429_count"] == 2
+    assert meta2["retry_backoff_seconds"] >= 0.08
 
 
 def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok(monkeypatch):

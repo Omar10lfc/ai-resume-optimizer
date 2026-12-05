@@ -511,7 +511,7 @@ class RateLimitTracker(BaseCallbackHandler):
         self._lock = threading.Lock()
         self._count_429 = 0
         self._backoff_seconds = 0.0
-        self._root_run_id: str | None = None
+        self._root_run_ids: set[str] = set()
         self._ctx_tokens: list = []
 
     def __enter__(self) -> "RateLimitTracker":
@@ -533,14 +533,16 @@ class RateLimitTracker(BaseCallbackHandler):
     def add_429(self, count: int = 1) -> None:
         with self._lock:
             self._count_429 += int(count)
-        if self._root_run_id:
-            self._stamp_tracer_metadata(self._root_run_id)
+            rids = tuple(self._root_run_ids)
+        for rid in rids:
+            self._stamp_tracer_metadata(rid)
 
     def add_backoff(self, seconds: float) -> None:
         with self._lock:
             self._backoff_seconds += float(seconds)
-        if self._root_run_id:
-            self._stamp_tracer_metadata(self._root_run_id)
+            rids = tuple(self._root_run_ids)
+        for rid in rids:
+            self._stamp_tracer_metadata(rid)
 
     def totals(self) -> dict[str, int | float]:
         with self._lock:
@@ -570,8 +572,8 @@ class RateLimitTracker(BaseCallbackHandler):
                        parent_run_id=None, **kwargs) -> None:
         if parent_run_id is None and run_id is not None:
             rid = str(run_id)
-            if self._root_run_id is None:
-                self._root_run_id = rid
+            with self._lock:
+                self._root_run_ids.add(rid)
             with _RL_GLOBAL_LOCK:
                 if self not in _GLOBAL_RL_TRACKERS:
                     _GLOBAL_RL_TRACKERS.append(self)
@@ -579,11 +581,15 @@ class RateLimitTracker(BaseCallbackHandler):
 
     def on_chain_end(self, outputs, *, run_id=None, parent_run_id=None,
                      **kwargs) -> None:
-        if run_id is not None and str(run_id) == self._root_run_id:
-            self._stamp_tracer_metadata(self._root_run_id)
+        if run_id is not None:
+            rid = str(run_id)
+            if rid in self._root_run_ids:
+                self._stamp_tracer_metadata(rid)
 
     def on_chain_error(self, error, *, run_id=None, parent_run_id=None,
                        **kwargs) -> None:
-        if run_id is not None and str(run_id) == self._root_run_id:
-            self._stamp_tracer_metadata(self._root_run_id)
+        if run_id is not None:
+            rid = str(run_id)
+            if rid in self._root_run_ids:
+                self._stamp_tracer_metadata(rid)
 
