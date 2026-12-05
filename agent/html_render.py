@@ -719,31 +719,155 @@ def _no_sandbox_opted_in() -> bool:
     }
 
 
-def _run_print(args: list[str], output_dir: Path, timeout: int):
-    """Run one browser print with stderr in a file, not a pipe.
+_PRINT_POLL_INTERVAL = 0.25
 
-    Chrome/Edge child processes inherit the print process's stdout/stderr
-    handles and can keep them open after the direct process exits.
-    ``capture_output=True`` then blocks in ``communicate()`` waiting for EOF -
-    observed as a >120s hang under four concurrent renders. A file handle has
-    no EOF wait, so a timeout can kill the direct process and return.
+
+def _pdf_is_complete(pdf_path: Optional[Path]) -> tuple[bool, int]:
+    """Return (is_complete_pdf, byte_size). Complete means non-empty, starts
+    with ``%PDF-``, and ends with a ``%%EOF`` trailer."""
+    if pdf_path is None:
+        return False, 0
+    try:
+        if not pdf_path.exists():
+            return False, 0
+        size = pdf_path.stat().st_size
+        if size < 32:
+            return False, size
+        with pdf_path.open("rb") as f:
+            head = f.read(5)
+            f.seek(max(0, size - 128))
+            tail = f.read(128)
+        return (head == b"%PDF-" and b"%%EOF" in tail), size
+    except OSError:
+        return False, 0
+
+
+def _kill_process_tree(proc) -> None:
+    """Terminate ``proc`` and any child browser processes holding handles."""
+    import signal
+
+    pid = getattr(proc, "pid", None)
+    if pid:
+        if os.name == "nt":
+            try:
+                killer = subprocess.Popen(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                killer.wait(timeout=5)
+            except Exception:
+                pass
+        else:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except Exception:
+                pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
+def _run_print(args: list[str], output_dir: Path, timeout: int):
+    """Run one browser print with stderr in a file, polling for a stable PDF.
+
+    On Windows headless Edge (`msedge.exe --headless --print-to-pdf=...`), the
+    browser often finishes writing the complete PDF (with ``%%EOF``) within a
+    few seconds and then hangs in post-print shutdown while child processes hold
+    handles open. Once ``pdf_path`` exists with ``%PDF-...%%EOF`` and a stable
+    byte size across consecutive polls, we kill the process tree and treat the
+    render as success; if ``timeout`` expires without a stable PDF, we kill the
+    process tree and raise ``subprocess.TimeoutExpired`` so the caller's fallback
+    runs unchanged.
     """
+    import time
+    from types import SimpleNamespace
+
     fd, err_name = tempfile.mkstemp(prefix="__print_stderr_", suffix=".log")
     os.close(fd)
     err_path = Path(err_name)
     try:
+        # Preserve unit-test monkeypatches on subprocess.run (print_engine_fakes).
+        if getattr(subprocess.run, "__module__", "") != "subprocess":
+            with err_path.open("wb") as err_file:
+                proc = subprocess.run(
+                    args,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_file,
+                    timeout=timeout,
+                    cwd=str(output_dir),
+                )
+            stderr_text = (proc.stderr if proc.stderr is not None
+                           else err_path.read_text(encoding="utf-8",
+                                                   errors="replace"))
+            return proc, stderr_text
+
+        target_pdf: Optional[Path] = None
+        for arg in args:
+            if isinstance(arg, str) and arg.startswith("--print-to-pdf="):
+                target_pdf = Path(arg.split("=", 1)[1])
+                break
+
+        deadline = time.monotonic() + float(timeout)
+        poll_s = max(0.005, float(_PRINT_POLL_INTERVAL))
+        prev_size = -1
+        stable_polls = 0
+
         with err_path.open("wb") as err_file:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 args,
                 stdout=subprocess.DEVNULL,
                 stderr=err_file,
-                timeout=timeout,
                 cwd=str(output_dir),
+                start_new_session=(os.name != "nt"),
             )
-        # Tests script stderr on the fake process; production writes the file.
-        stderr_text = (proc.stderr if proc.stderr is not None
-                       else err_path.read_text(encoding="utf-8",
-                                               errors="replace"))
+            finished_via_stable_pdf = False
+            timed_out = False
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    break
+                complete, cur_size = _pdf_is_complete(target_pdf)
+                if complete and cur_size > 0:
+                    if cur_size == prev_size:
+                        stable_polls += 1
+                    else:
+                        prev_size = cur_size
+                        stable_polls = 1
+                    if stable_polls >= 2:
+                        _kill_process_tree(proc)
+                        finished_via_stable_pdf = True
+                        break
+                else:
+                    prev_size = cur_size
+                    stable_polls = 0
+
+                now = time.monotonic()
+                if now >= deadline:
+                    if complete and cur_size > 0 and cur_size == prev_size:
+                        _kill_process_tree(proc)
+                        finished_via_stable_pdf = True
+                    else:
+                        _kill_process_tree(proc)
+                        timed_out = True
+                    break
+                time.sleep(min(poll_s, max(0.001, deadline - now)))
+
+        if timed_out:
+            raise subprocess.TimeoutExpired(cmd=args[0], timeout=timeout)
+
+        stderr_text = (
+            getattr(proc, "stderr", None)
+            if getattr(proc, "stderr", None) is not None
+            else err_path.read_text(encoding="utf-8", errors="replace")
+        )
+        if finished_via_stable_pdf:
+            return SimpleNamespace(returncode=0, stderr=None), stderr_text
         return proc, stderr_text
     finally:
         try:

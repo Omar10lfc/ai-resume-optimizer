@@ -1200,3 +1200,96 @@ def test_html_timeout_behavior_primary_and_geometry_fallback(
     assert len(seen_timeouts) == 2
     assert not (sub_dir / "Optimized_Resume.pdf").exists()
 
+
+def test_edge_pdf_stable_size_treated_as_success_and_kills_process_tree(monkeypatch, tmp_path):
+    """Follow-up Item 5 (Path A): when Edge/Chromium writes a complete PDF whose
+    size stabilizes but the browser process hangs instead of exiting, _run_print
+    kills the process tree and html_to_pdf returns the PDF path as success."""
+    import agent.html_render as hr
+
+    killed_pids: list[int] = []
+    polls = {"n": 0}
+
+    class HangingAfterWritePopen:
+        def __init__(self, args, stdout=None, stderr=None, cwd=None, start_new_session=False):
+            self.pid = 42424
+            self.returncode = None
+            self.stderr = None
+            pdf_arg = next(a.split("=", 1)[1] for a in args if a.startswith("--print-to-pdf="))
+            self._pdf_path = Path(pdf_arg)
+
+        def poll(self):
+            polls["n"] += 1
+            if polls["n"] == 1:
+                self._pdf_path.write_bytes(b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+            return None  # browser hangs forever after writing PDF
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-msedge")
+    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
+    monkeypatch.setattr(hr, "_PRINT_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(hr.subprocess, "Popen", HangingAfterWritePopen)
+    monkeypatch.setattr(hr, "_kill_process_tree", lambda proc: killed_pids.append(proc.pid))
+
+    out = html_to_pdf("<html><body>Hello</body></html>", tmp_path, "edge_ok.pdf", timeout=2)
+    assert out == str(tmp_path / "edge_ok.pdf")
+    assert (tmp_path / "edge_ok.pdf").exists()
+    assert killed_pids == [42424]
+
+
+def test_edge_pdf_hung_without_stable_pdf_kills_tree_and_keeps_timeout_fallback(
+    monkeypatch, tmp_path, latex_engine_fakes, caplog
+):
+    """Follow-up Item 5 (Path B): when Edge/Chromium hangs past timeout without
+    producing a valid stable PDF, _kill_process_tree is called, html_to_pdf
+    returns None, and export_documents falls back cleanly to latex@1."""
+    import agent.html_render as hr
+
+    killed_pids: list[int] = []
+
+    class HungNoPdfPopen:
+        def __init__(self, args, stdout=None, stderr=None, cwd=None, start_new_session=False):
+            self.pid = 53535
+            self.returncode = None
+            self.stderr = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return -9
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-msedge")
+    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
+    monkeypatch.setattr(hr, "_PRINT_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(hr.subprocess, "Popen", HungNoPdfPopen)
+    monkeypatch.setattr(hr, "_kill_process_tree", lambda proc: killed_pids.append(proc.pid))
+    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
+    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
+
+    with caplog.at_level("WARNING"):
+        out = html_to_pdf("<html><body>Hung</body></html>", tmp_path, "hung.pdf", timeout=0.05)
+    assert out is None
+    assert killed_pids == [53535]
+    assert "print timed out" in caplog.text
+
+    # Verify export_documents still falls back to latex@1 on Popen timeout
+    monkeypatch.setattr(_exporter._html, "html_to_pdf", lambda html, out_dir, fn="Resume.pdf", timeout=90: html_to_pdf(html, out_dir, fn, timeout=0.05))
+    got = _exporter.export_documents(
+        "# Jane Doe\njane@example.com\n\n## Summary\nBuilt Python APIs.\n",
+        "Dear Hiring Manager,\n\nThank you.\n",
+        tmp_path,
+        theme="modern",
+    )
+    assert got["render_engine"] == "latex@1"
+    assert len(killed_pids) == 2
+
+
