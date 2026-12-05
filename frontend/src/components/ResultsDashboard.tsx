@@ -508,68 +508,97 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ result, orig
               Each requirement the posting states, judged in code against the shipped resume.
               Read it next to the ATS percentage: a high keyword score missing whole requirements shows up here as gap rows.
             </p>
-            {(result.unfilled_gaps?.length ?? 0) > 0 && (
-              <div className="mb-3 p-3 rounded-md2 bg-surface border border-warn/30">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <span className="text-2xs font-semibold text-warn">
-                    Needs your input ({result.unfilled_gaps!.length})
-                  </span>
-                  <span className="text-2xs font-mono text-ink-2">
-                    Current ATS: {Math.round(result.ats_percentage)}% · Potential if you confirm these gaps: ~{result.ats_potential ?? result.ats_ceiling ?? Math.round(result.ats_percentage)}%
-                  </span>
-                </div>
-                <p className="text-2xs text-ink-3 mb-2">
-                  The optimizer left these out because they are absent from your resume and notes. Add real context if you have used any of them:
-                </p>
-                <ul className="space-y-1.5">
-                  {result.unfilled_gaps!.map((gap, gi) => (
-                    <li key={`ug-${gi}`} className="flex flex-col gap-1.5 text-2xs">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-mono text-ink">{gap}</span>
-                        {onConfirmGapNote && (
-                          <button
-                            type="button"
-                            disabled={isRerunning}
-                            onClick={() => {
-                              setConfirmingGap(confirmingGap === gap ? null : gap);
-                              setGapNoteInput("");
-                            }}
-                            className="btn btn-secondary btn-sm text-2xs"
-                          >
-                            I have this experience, add a note
-                          </button>
-                        )}
-                      </div>
-                      {confirmingGap === gap && onConfirmGapNote && (
-                        <div className="flex items-center gap-2 mt-1">
-                          <input
-                            value={gapNoteInput}
-                            onChange={(e) => setGapNoteInput(e.target.value)}
-                            placeholder={`Where or how did you use ${gap}?`}
-                            className="input flex-1 text-2xs py-1"
-                            aria-label={`Evidence note for ${gap}`}
-                          />
-                          <button
-                            type="button"
-                            disabled={isRerunning || !gapNoteInput.trim()}
-                            onClick={() => {
-                              const noteText = gapNoteInput.trim();
-                              if (!noteText) return;
-                              setConfirmingGap(null);
-                              setGapNoteInput("");
-                              onConfirmGapNote(gap, noteText);
-                            }}
-                            className="btn btn-primary btn-sm text-2xs"
-                          >
-                            Add &amp; re-run
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+            {(result.low_fit_warning ?? result.ats_percentage < 15) && (
+              <div role="status" className="mb-3 p-3 rounded-md2 bg-danger-tint border border-danger/30 text-2xs text-danger">
+                Low fit ({Math.round(result.ats_percentage)}% current ATS, below 15%) — potential score gains are hidden because this posting has minimal overlap with your resume. Add notes below only if you have this experience.
               </div>
             )}
+            {(result.unfilled_gaps?.length ?? 0) > 0 && (() => {
+              const isLowFit = result.low_fit_warning ?? result.ats_percentage < 15;
+              const gapPotentials = result.gap_potentials ?? [];
+              const positiveGaps = gapPotentials.filter((gp) => gp.points > 0);
+              const potentialBySkill = new Map(gapPotentials.map((gp) => [gp.skill, gp]));
+              return (
+                <div className="mb-3 p-3 rounded-md2 bg-surface border border-warn/30">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <span className="text-2xs font-semibold text-warn">
+                      Needs your input ({result.unfilled_gaps!.length})
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-2xs font-mono text-ink-2">
+                      <span>Current ATS: {Math.round(result.ats_percentage)}%</span>
+                      {!isLowFit && positiveGaps.map((gp, idx) => (
+                        <span
+                          key={`gp-${idx}`}
+                          className="px-1.5 py-0.5 rounded-sm2 bg-warn-tint border border-warn/25 text-warn font-semibold"
+                        >
+                          {gp.display}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-2xs text-ink-3 mb-2">
+                    The optimizer left these out because they are absent from your resume and notes. Confirm and add context only if you have this experience:
+                  </p>
+                  <ul className="space-y-1.5">
+                    {result.unfilled_gaps!.map((gap, gi) => {
+                      const gp = potentialBySkill.get(gap);
+                      return (
+                        <li key={`ug-${gi}`} className="flex flex-col gap-1.5 text-2xs">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono text-ink">{gap}</span>
+                              {!isLowFit && gp && gp.points > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-sm2 bg-inset border border-line font-mono text-ink-2">
+                                  {gp.display}
+                                </span>
+                              )}
+                            </div>
+                            {onConfirmGapNote && (
+                              <button
+                                type="button"
+                                disabled={isRerunning}
+                                onClick={() => {
+                                  setConfirmingGap(confirmingGap === gap ? null : gap);
+                                  setGapNoteInput("");
+                                }}
+                                className="btn btn-secondary btn-sm text-2xs"
+                              >
+                                I have this experience, add a note
+                              </button>
+                            )}
+                          </div>
+                          {confirmingGap === gap && onConfirmGapNote && (
+                            <div className="flex items-center gap-2 mt-1">
+                              <input
+                                value={gapNoteInput}
+                                onChange={(e) => setGapNoteInput(e.target.value)}
+                                placeholder={`Where or how did you use ${gap}? (only if you have this experience)`}
+                                className="input flex-1 text-2xs py-1"
+                                aria-label={`Evidence note for ${gap}`}
+                              />
+                              <button
+                                type="button"
+                                disabled={isRerunning || !gapNoteInput.trim()}
+                                onClick={() => {
+                                  const noteText = gapNoteInput.trim();
+                                  if (!noteText) return;
+                                  setConfirmingGap(null);
+                                  setGapNoteInput("");
+                                  onConfirmGapNote(gap, noteText);
+                                }}
+                                className="btn btn-primary btn-sm text-2xs"
+                              >
+                                Add &amp; re-run
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })()}
             {fitCounts && (
               <div className="flex items-center gap-2 mb-3">
                 <span className="px-2 py-0.5 rounded-sm2 bg-ok-tint border border-ok/25 text-2xs text-ok font-semibold">{fitCounts[0]} covered</span>

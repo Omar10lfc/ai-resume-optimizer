@@ -127,6 +127,8 @@ def main() -> None:
             })
             ceiling = extracted["ats_ceiling"]
             potential = extracted["ats_potential"]
+            gap_potentials = extracted.get("gap_potentials") or []
+            low_fit_warning = bool(extracted.get("low_fit_warning"))
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
             missing_keywords = [
                 kw["keyword"] for kw in ats.get("keywords", []) if not kw.get("found")
@@ -147,6 +149,8 @@ def main() -> None:
                 "ats_percentage": ats["percentage"],
                 "ats_ceiling": ceiling,
                 "ats_potential": potential,
+                "gap_potentials": gap_potentials,
+                "low_fit_warning": low_fit_warning,
                 "keywords_found": sum(1 for kw in ats.get("keywords", []) if kw.get("found")),
                 "keywords_total": len(ats.get("keywords", [])),
                 "missing_keywords": missing_keywords,

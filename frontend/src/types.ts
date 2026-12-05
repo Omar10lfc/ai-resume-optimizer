@@ -73,6 +73,14 @@ export interface GapTriageItem {
   reason: string;
 }
 
+export interface GapPotentialItem {
+  skill: string;
+  label: string;
+  points: number;
+  display: string;
+  keywords?: string[];
+}
+
 export interface OptimizationResult {
   session: string;
   optimized_resume: string;
@@ -88,6 +96,8 @@ export interface OptimizationResult {
   unfilled_gaps?: string[];
   ats_ceiling?: number;
   ats_potential?: number;
+  gap_potentials?: GapPotentialItem[];
+  low_fit_warning?: boolean;
   prompt_prevention_failures?: { stage: string; terms: string[] }[];
   score: number;
   score_class: "good" | "warn" | "bad";

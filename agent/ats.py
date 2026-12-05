@@ -97,10 +97,20 @@ _STOPWORDS = {
     "dataset", "datasets",
     "model", "models",
     "finding", "findings", "experiment", "experiments",
-    # Candidate level, education, and degree descriptors
+    # Candidate level, seniority, job titles, education, and degree descriptors
     "fresh", "graduate", "graduates", "undergraduate", "undergraduates",
     "bachelor", "bachelor's", "bachelors", "academic", "student", "students",
     "intern", "interns", "internship", "internships", "entry-level", "mid-level",
+    "junior", "staff", "principal", "lead", "leads", "leading",
+    "associate", "head", "chief", "vp", "president",
+    "director", "directors", "manager", "managers", "managing", "executive", "executives",
+    "architect", "architects", "engineer", "engineers", "developer", "developers",
+    "scientist", "scientists", "analyst", "analysts", "specialist", "specialists",
+    "consultant", "consultants", "coordinator", "coordinators",
+    "administrator", "administrators", "officer", "officers",
+    "designer", "designers", "researcher", "researchers", "practitioner", "practitioners",
+    # Generic qualifier/audience/proficiency words that are not skills
+    "native", "consumer", "consumers", "expertise", "expert", "experts", "nice",
     # Adjectives and adverbs common in JD boilerplate
     "scalable", "actionable", "digital", "effectively", "collaborative", "structured",
     "elsewhere", "around", "along", "eager", "fit", "sits", "intersection",

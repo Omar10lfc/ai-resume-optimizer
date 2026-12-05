@@ -608,6 +608,202 @@ def _compute_ats_potential(
     return 100 if ats_pct >= 100 else max(0, min(100, round(ats_pct)))
 
 
+_LOW_FIT_ATS_THRESHOLD = 15.0
+
+
+def _gap_short_label(gap: str, matched_kws: list[str]) -> str:
+    """Derive a concise label (e.g. 'MCP', 'n8n', 'Docker') for a gap row."""
+    from agent.tool_claims import TOOL_TERMS, _sentence_initial
+
+    cleaned = re.sub(r"^\s*[-*+\u2022]\s+", "", str(gap or "").strip())
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "").strip()
+
+    probe = f"gap: {cleaned}"
+    tool_hits: list[tuple[int, str]] = []
+    seen_canon: set[str] = set()
+    for term in TOOL_TERMS:
+        if term.canonical in seen_canon:
+            continue
+        for m in term.pattern.finditer(probe):
+            if term.ambiguous and _sentence_initial(probe, m.start()):
+                continue
+            tool_hits.append((m.start(), term.canonical))
+            seen_canon.add(term.canonical)
+            break
+    if tool_hits:
+        tool_hits.sort(key=lambda pair: pair[0])
+        return " / ".join(canon for _, canon in tool_hits[:3])
+
+    if matched_kws:
+        rendered: list[str] = []
+        for kw in matched_kws[:2]:
+            m_tok = re.search(rf"(?<![A-Za-z0-9]){re.escape(kw)}(?![A-Za-z0-9])", cleaned, re.IGNORECASE)
+            if m_tok:
+                tok = m_tok.group(0)
+                rendered.append(tok if any(c.isupper() for c in tok) else tok)
+            else:
+                rendered.append(kw.upper() if len(kw) <= 3 else kw)
+        return " / ".join(rendered)
+
+    stripped = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+    low = stripped.lower()
+    for opener in _CHIP_OPENERS:
+        if low.startswith(opener + " "):
+            stripped = stripped[len(opener):].strip()
+            break
+    return stripped[:32].rstrip(" ,;:-") or cleaned[:32]
+
+
+def _compute_gap_potentials(
+    final_state: dict,
+    ats_pct: float,
+    unfilled_gaps: list[str],
+    declined: list[str],
+    req_matches: list[dict],
+) -> list[dict]:
+    """Compute per-gap ATS point values ('MCP: +14') from the ATS point model.
+
+    Declined tools and optional-only ('Nice to have') keywords remain blocked
+    (+0 points).
+    """
+    from agent.ats import _keyword_found_in_text, compute_ats_match
+    from agent.match import (
+        _extract_declined_tools,
+        extract_optional_only_terms,
+        is_optional_requirement,
+    )
+    from agent.tool_claims import matching_tools
+
+    if not unfilled_gaps:
+        return []
+
+    job_text = final_state.get("job_text") or ""
+    ats_keywords = final_state.get("ats_keywords") or []
+    if not ats_keywords:
+        resume_text = final_state.get("optimized_resume") or ""
+        if job_text.strip() and resume_text.strip():
+            ats_keywords = compute_ats_match(job_text, resume_text).get("keywords") or []
+
+    total_pts = sum(int(k.get("weight", 1) or 0) for k in ats_keywords if isinstance(k, dict))
+    required_missing_terms: set[str] = set()
+    optional_missing_terms: set[str] = set()
+    for r in (req_matches or []):
+        if not isinstance(r, dict):
+            continue
+        row_opt = bool(r.get("optional")) or is_optional_requirement(r.get("requirement", ""))
+        target = optional_missing_terms if row_opt else required_missing_terms
+        for term in (r.get("missing") or []):
+            t = str(term or "").strip().lower()
+            if t:
+                target.add(t)
+    optional_only = (optional_missing_terms - required_missing_terms) | (
+        extract_optional_only_terms(job_text) if job_text.strip() else set()
+    )
+
+    declined_for_gaps: list[str] = []
+    missing_raw = str(final_state.get("missing_skills") or "")
+    for line in missing_raw.splitlines():
+        n_line = _norm_blocker_key(line)
+        if n_line.startswith("do not feature") or n_line.startswith("don't feature") or n_line.startswith("dont feature"):
+            declined_for_gaps.append(line.strip())
+
+    gap_triage_rows = final_state.get("gap_triage") or []
+    unconfirmed_gap_norms: set[str] = set()
+    unconfirmed_gap_tools: set[str] = set()
+    explicitly_declined_norms: set[str] = set()
+    for row in gap_triage_rows:
+        if not isinstance(row, dict) or row.get("status") != "needs_user_input":
+            continue
+        raw_sk = str(row.get("skill") or "")
+        norm_sk = _norm_blocker_key(raw_sk)
+        if not norm_sk:
+            continue
+        rsn = str(row.get("reason") or "").strip().lower()
+        if "declin" in rsn or "do not feature" in rsn or "removed" in rsn:
+            explicitly_declined_norms.add(norm_sk)
+        else:
+            unconfirmed_gap_norms.add(norm_sk)
+            unconfirmed_gap_tools |= {t.lower() for t in matching_tools(f"gap: {raw_sk}")}
+
+    explicit_dnf_tools = _extract_declined_tools(declined_for_gaps + list(explicitly_declined_norms))
+
+    for d in (declined or []):
+        nd = _norm_blocker_key(d)
+        if not nd:
+            continue
+        d_tools = {t.lower() for t in matching_tools(f"gap: {d}")}
+        is_improver_echo_of_unconfirmed = (
+            nd in unconfirmed_gap_norms
+            or (bool(d_tools) and d_tools <= (unconfirmed_gap_tools - explicit_dnf_tools))
+        )
+        if (
+            nd.startswith("do not feature")
+            or nd.startswith("don't feature")
+            or nd.startswith("dont feature")
+            or nd in explicitly_declined_norms
+            or not is_improver_echo_of_unconfirmed
+        ):
+            declined_for_gaps.append(d)
+
+    declined_blob = "\n".join(_norm_blocker_key(d) for d in declined_for_gaps if d)
+    declined_tools = _extract_declined_tools(declined_for_gaps)
+
+    missing_entries: list[dict] = []
+    for k in ats_keywords:
+        if not isinstance(k, dict) or k.get("found"):
+            continue
+        kw = str(k.get("keyword") or "").strip().lower()
+        if not kw:
+            continue
+        weight = int(k.get("weight", 1) or 0)
+        kw_canon = {t.lower() for t in matching_tools(f"kw: {kw}")}
+        is_declined = (
+            kw in declined_tools
+            or bool(kw_canon & declined_tools)
+            or (bool(declined_blob) and _keyword_found_in_text(kw, declined_blob)[0])
+        )
+        missing_entries.append({
+            "kw": kw,
+            "weight": weight,
+            "canon": kw_canon,
+            "declined": is_declined,
+            "optional": kw in optional_only,
+        })
+
+    items: list[dict] = []
+    for gap in unfilled_gaps:
+        gap_norm = _norm_blocker_key(gap)
+        gap_canon = {t.lower() for t in matching_tools(f"gap: {gap}")}
+        gap_declined = bool(gap_canon & declined_tools) or (
+            bool(declined_blob) and gap_norm in {_norm_blocker_key(d) for d in declined_for_gaps if d}
+        )
+        unlocked_pts = 0
+        matched_kws: list[str] = []
+        for entry in missing_entries:
+            kw = entry["kw"]
+            matches_gap = _keyword_found_in_text(kw, gap_norm)[0] or bool(
+                entry["canon"] and (entry["canon"] & gap_canon)
+            )
+            if not matches_gap:
+                continue
+            matched_kws.append(kw)
+            if not entry["declined"] and not entry["optional"] and not gap_declined:
+                unlocked_pts += entry["weight"]
+
+        points = round(100 * unlocked_pts / total_pts) if total_pts > 0 and unlocked_pts > 0 else 0
+        label = _gap_short_label(gap, matched_kws)
+        items.append({
+            "skill": gap,
+            "label": label,
+            "points": points,
+            "display": f"{label}: +{points}",
+            "keywords": matched_kws,
+        })
+    return items
+
+
 def _extract_results(final_state: dict) -> dict:
     """Maps final graph state into the frontend result payload, mirroring the
     Gradio extraction (safe fallbacks, existence-checked artifact files)."""
@@ -641,6 +837,8 @@ def _extract_results(final_state: dict) -> dict:
     req_matches = final_state.get("requirement_matches") or []
     ceiling = _compute_ats_ceiling(final_state, ats_pct, unfilled_gaps, declined, req_matches)
     potential = _compute_ats_potential(final_state, ats_pct, unfilled_gaps, declined, req_matches)
+    gap_potentials = _compute_gap_potentials(final_state, ats_pct, unfilled_gaps, declined, req_matches)
+    low_fit_warning = bool(float(ats_pct or 0.0) < _LOW_FIT_ATS_THRESHOLD)
     score_class = ("good" if score_val >= agent_config.SCORE_THRESHOLD
                    else "warn" if score_val >= 60 else "bad")
     return {
@@ -663,6 +861,8 @@ def _extract_results(final_state: dict) -> dict:
         "unfilled_gaps": unfilled_gaps,
         "ats_ceiling": ceiling,
         "ats_potential": potential,
+        "gap_potentials": gap_potentials,
+        "low_fit_warning": low_fit_warning,
         "prompt_prevention_failures": final_state.get("prompt_prevention_failures") or [],
         "artifacts": artifacts,
         # QW3: the integrity channels the results UI renders as a dedicated
