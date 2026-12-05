@@ -90,6 +90,8 @@ export interface OptimizationResult {
   feedback: string;
   ats_percentage: number;
   llm_quality_score?: number;
+  review_failed?: boolean;
+  score_label?: string;
   polish_decision?: string;
   best_of_decision?: string;
   gap_triage?: GapTriageItem[];

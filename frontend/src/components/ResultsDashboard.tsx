@@ -293,6 +293,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ result, orig
           scoreClass={result.score_class}
           atsPercentage={result.ats_percentage}
           llmQualityScore={result.llm_quality_score}
+          reviewFailed={result.review_failed}
+          scoreLabel={result.score_label}
           weights={result.weights}
         />
       </div>

@@ -17,6 +17,8 @@ interface ScoreGaugeProps {
   scoreClass: "good" | "warn" | "bad";
   atsPercentage: number;
   llmQualityScore?: number;
+  reviewFailed?: boolean;
+  scoreLabel?: string;
   weights: { ats: number; llm: number };
 }
 
@@ -42,7 +44,16 @@ const CLASS_COLORS: Record<ScoreGaugeProps["scoreClass"], { varName: string; lab
   bad: { varName: "var(--danger)", label: "Needs review" },
 };
 
-export const ScoreGauge: React.FC<ScoreGaugeProps> = ({ score, scoreClass, atsPercentage, llmQualityScore, weights }) => {
+export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
+  score,
+  scoreClass,
+  atsPercentage,
+  llmQualityScore,
+  reviewFailed,
+  scoreLabel,
+  weights,
+}) => {
+  const isReviewFailed = Boolean(reviewFailed);
   const quality = llmQualityScore != null && Number.isFinite(llmQualityScore)
     ? Math.min(100, Math.max(0, Math.round(llmQualityScore)))
     : qualityFrom(score, atsPercentage, weights);
@@ -59,18 +70,35 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({ score, scoreClass, atsPe
   // Nov 6 2026 screenshot: run 8dcb2cab).
   const bars = useMemo(
     () => [
-      { label: "ATS keywords", pct: Math.round(atsPercentage), colorVar: "var(--accent)", weightNote: `${Math.round(weights.ats * 100)}% weight` },
-      { label: "Presentation quality", pct: quality, colorVar: "var(--info)", weightNote: `${Math.round(weights.llm * 100)}% weight` },
+      {
+        label: "ATS keywords",
+        pct: Math.round(atsPercentage),
+        valueText: `${Math.round(atsPercentage)}%`,
+        colorVar: "var(--accent)",
+        weightNote: isReviewFailed ? "100% weight (ATS-only)" : `${Math.round(weights.ats * 100)}% weight`,
+      },
+      {
+        label: "Presentation quality",
+        pct: isReviewFailed ? 0 : quality,
+        valueText: isReviewFailed ? "Review unavailable" : `${quality}%`,
+        colorVar: isReviewFailed ? "var(--ink-3)" : "var(--info)",
+        weightNote: isReviewFailed ? "unavailable" : `${Math.round(weights.llm * 100)}% weight`,
+      },
     ],
-    [atsPercentage, quality, weights.ats, weights.llm]
+    [atsPercentage, isReviewFailed, quality, weights.ats, weights.llm]
   );
 
   const threshold = polarToPoint(50, 50, R - 4, (80 / 100) * 360);
+  const effectiveLabel = scoreLabel || (isReviewFailed ? "ATS-only (review unavailable)" : "");
 
   return (
     <div
       role="img"
-      aria-label={`Score ${clamped} of 100, ${CLASS_COLORS[scoreClass].label}. ATS keyword coverage ${Math.round(atsPercentage)} percent, presentation quality ${quality} percent.`}
+      aria-label={
+        isReviewFailed
+          ? `ATS-only score ${clamped} of 100, ${CLASS_COLORS[scoreClass].label}. ATS keyword coverage ${Math.round(atsPercentage)} percent, presentation quality Review unavailable.`
+          : `Score ${clamped} of 100, ${CLASS_COLORS[scoreClass].label}. ATS keyword coverage ${Math.round(atsPercentage)} percent, presentation quality ${quality} percent.`
+      }
       className="flex items-center gap-4"
     >
       <div className="relative shrink-0" style={{ width: 80, height: 80 }}>
@@ -102,7 +130,7 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({ score, scoreClass, atsPe
       </div>
 
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 mb-2.5">
+        <div className="flex items-center flex-wrap gap-2 mb-2.5">
           <span
             className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-semibold border"
             style={{
@@ -114,12 +142,17 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({ score, scoreClass, atsPe
             <CheckCircle weight="bold" className="w-3 h-3" />
             {CLASS_COLORS[scoreClass].label}
           </span>
+          {effectiveLabel && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-2xs font-mono bg-warn-tint text-warn border border-warn/30">
+              {effectiveLabel}
+            </span>
+          )}
         </div>
         {bars.map((bar) => (
           <div key={bar.label} className="mb-2 last:mb-0">
             <div className="flex items-baseline justify-between mb-1">
               <span className="text-2xs text-ink-2 font-medium">{bar.label}</span>
-              <span className="text-2xs font-mono tabular-nums" style={{ color: bar.colorVar }}>{bar.pct}%</span>
+              <span className="text-2xs font-mono tabular-nums" style={{ color: bar.colorVar }}>{bar.valueText}</span>
             </div>
             <div className="flex items-center gap-2">
               <div className="h-1.5 flex-1 rounded-full bg-inset overflow-hidden">

@@ -104,20 +104,28 @@ def ats_check_node(state: AgentState):
             source_table = compute_bullet_sources(
                 normalize_markdown_links(loaded), state['optimized_resume'])
 
+    curr_review_failed = bool(state.get("review_failed"))
     llm_quality = state.get('llm_quality_score', 0)
-    composite = round(
-        ATS_SCORE_WEIGHT * result['percentage'] + LLM_SCORE_WEIGHT * llm_quality
-    )
-
-    _safe_print(f"-> ATS Match: {result['percentage']}% ({result['match_count']}/{result['total']})")
-    _safe_print(f"-> Composite score: {composite}/100 (ATS {result['percentage']:.0f}% x 0.6 + LLM quality {llm_quality} x 0.4)")
+    if curr_review_failed:
+        composite = round(result["percentage"])
+        score_label = "ATS-only (review unavailable)"
+        _safe_print(f"-> ATS Match: {result['percentage']}% ({result['match_count']}/{result['total']})")
+        _safe_print(f"-> Composite score: {composite}/100 ({score_label})")
+    else:
+        composite = round(
+            ATS_SCORE_WEIGHT * result['percentage'] + LLM_SCORE_WEIGHT * llm_quality
+        )
+        score_label = ""
+        _safe_print(f"-> ATS Match: {result['percentage']}% ({result['match_count']}/{result['total']})")
+        _safe_print(f"-> Composite score: {composite}/100 (ATS {result['percentage']:.0f}% x 0.6 + LLM quality {llm_quality} x 0.4)")
 
     # Deterministic-first Best-of Guard:
-    # 1. Reject Draft #2 immediately if any previously matched ATS keyword is lost
+    # 1. Exclude failed reviews from best-of comparisons against reviewed drafts.
+    # 2. Reject Draft #2 immediately if any previously matched ATS keyword is lost
     #    or if ats_percentage drops (regardless of subjective reviewer noise).
-    # 2. If deterministic signals strictly improve (ATS% up, 0 matched keywords lost),
+    # 3. If deterministic signals strictly improve (ATS% up, 0 matched keywords lost),
     #    adopt unless reviewer score suffered a catastrophic regression.
-    # 3. If deterministic signals tie (ATS% equal, 0 matched keywords lost),
+    # 4. If deterministic signals tie (ATS% equal, 0 matched keywords lost),
     #    require a minimum reviewer margin (+BEST_OF_REVIEWER_MARGIN, default 5)
     #    to win on reviewer score alone.
     curr_matched = sorted({
@@ -128,18 +136,29 @@ def ats_check_node(state: AgentState):
     best = dict(state.get("best_result") or {})
     best_score = int(best.get("score", -1))
     adopt_current = best_score < 0
-    decision_reason = f"initial Draft #1 (ATS {result['percentage']:.0f}%, quality {llm_quality}, composite {composite})"
+    decision_reason = (
+        f"initial Draft #1 (ATS {result['percentage']:.0f}%, review unavailable -> ATS-only {composite})"
+        if curr_review_failed
+        else f"initial Draft #1 (ATS {result['percentage']:.0f}%, quality {llm_quality}, composite {composite})"
+    )
 
     if best_score >= 0:
         best_ats = float(best.get("ats_percentage", 0.0))
         curr_ats = float(result["percentage"])
         best_llm = int(best.get("llm_quality_score", 0))
+        best_review_failed = bool(best.get("review_failed"))
         best_matched = set(best.get("matched_keywords") or [])
         lost_keywords = sorted(best_matched - set(curr_matched))
         ats_delta = curr_ats - best_ats
         llm_delta = llm_quality - best_llm
 
-        if lost_keywords:
+        if curr_review_failed and not best_review_failed:
+            adopt_current = False
+            decision_reason = (
+                f"rejected Draft #{state.get('iteration', 2)}: review_failed "
+                f"(excluded from best-of comparison; keeping reviewed Draft #1)"
+            )
+        elif lost_keywords:
             adopt_current = False
             decision_reason = (
                 f"rejected Draft #{state.get('iteration', 2)}: lost matched keyword(s) "
@@ -151,6 +170,24 @@ def ats_check_node(state: AgentState):
                 f"rejected Draft #{state.get('iteration', 2)}: ATS dropped "
                 f"{best_ats:.1f}% -> {curr_ats:.1f}%"
             )
+        elif best_review_failed and not curr_review_failed:
+            adopt_current = True
+            decision_reason = (
+                f"adopted Draft #{state.get('iteration', 2)}: valid review replaced unreviewed Draft #1 "
+                f"(ATS {curr_ats:.1f}%, quality {llm_quality})"
+            )
+        elif curr_review_failed and best_review_failed:
+            if ats_delta > 1e-6:
+                adopt_current = True
+                decision_reason = (
+                    f"adopted Draft #{state.get('iteration', 2)}: ATS improved "
+                    f"{best_ats:.1f}% -> {curr_ats:.1f}% (both drafts unreviewed)"
+                )
+            else:
+                adopt_current = False
+                decision_reason = (
+                    f"kept Draft #1: ATS tied ({curr_ats:.1f}%, both drafts unreviewed)"
+                )
         elif ats_delta > 1e-6:
             if llm_delta < -15 and composite < best_score:
                 adopt_current = False
@@ -181,6 +218,8 @@ def ats_check_node(state: AgentState):
     if adopt_current:
         best = {
             "score": composite,
+            "score_label": score_label,
+            "review_failed": curr_review_failed,
             "optimized_resume": state["optimized_resume"],
             "ats_result": result["formatted"],
             "ats_percentage": result["percentage"],
@@ -200,6 +239,9 @@ def ats_check_node(state: AgentState):
             "ats_percentage": result["percentage"],
             "ats_keywords": list(result.get("keywords") or []),
             "score": composite,
+            "score_label": score_label,
+            "review_failed": curr_review_failed,
+            "llm_quality_score": llm_quality,
             "best_result": best,
             "best_of_decision": decision_reason,
             "requirement_matches": requirement_table,
@@ -216,6 +258,8 @@ def ats_check_node(state: AgentState):
         "ats_percentage": best["ats_percentage"],
         "ats_keywords": list(best.get("ats_keywords") or result.get("keywords") or []),
         "score": best["score"],
+        "score_label": best.get("score_label") or "",
+        "review_failed": bool(best.get("review_failed", False)),
         "optimized_resume": best["optimized_resume"],
         "llm_quality_score": best["llm_quality_score"],
         "reviewer_model": best.get("reviewer_model") or state.get("reviewer_model") or "",

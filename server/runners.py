@@ -827,6 +827,10 @@ def _extract_results(final_state: dict) -> dict:
 
     score_val = final_state.get("score", 0)
     ats_pct = final_state.get("ats_percentage", 0)
+    review_failed = bool(final_state.get("review_failed"))
+    score_label = final_state.get("score_label") or (
+        "ATS-only (review unavailable)" if review_failed else ""
+    )
     gap_triage = final_state.get("gap_triage") or []
     unfilled_gaps = [
         g.get("skill", "")
@@ -852,6 +856,8 @@ def _extract_results(final_state: dict) -> dict:
         or "No interview questions generated.",
         "ats_percentage": ats_pct,
         "llm_quality_score": int(final_state.get("llm_quality_score") or 0),
+        "review_failed": review_failed,
+        "score_label": score_label,
         "reviewer_model": final_state.get("reviewer_model") or "",
         "reviewer_method": final_state.get("reviewer_method") or "",
         "reviewer_fallback_used": bool(final_state.get("reviewer_fallback_used")),
@@ -916,9 +922,13 @@ def _extract_results(final_state: dict) -> dict:
             "ats": agent_config.ATS_SCORE_WEIGHT,
             "llm": agent_config.LLM_SCORE_WEIGHT,
         },
-        "status": (f"Done - composite score {score_val}/100 "
-                   f"(ATS {ats_pct:.0f}% x {agent_config.ATS_SCORE_WEIGHT:g} "
-                   f"+ LLM quality x {agent_config.LLM_SCORE_WEIGHT:g})."),
+        "status": (
+            f"Done - ATS-only score {score_val}/100 (ATS {ats_pct:.0f}%; review unavailable)."
+            if review_failed
+            else f"Done - composite score {score_val}/100 "
+                 f"(ATS {ats_pct:.0f}% x {agent_config.ATS_SCORE_WEIGHT:g} "
+                 f"+ LLM quality x {agent_config.LLM_SCORE_WEIGHT:g})."
+        ),
     }
 
 
@@ -1410,6 +1420,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             "scrub_removals",
             "unevidenced_metrics",
             "guardrail_warnings",
+            "review_failed",
+            "score_label",
         ):
             snap_val = snapshot_vals.get(snap_key)
             if snap_val is not None and (
@@ -1465,6 +1477,14 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
 def _collect_step2_warnings(final_state: dict) -> list[dict]:
     """Collect post-run integrity and PDF-verification warning events."""
     warnings: list[dict] = []
+    if final_state.get("review_failed"):
+        warnings.append({
+            "type": "warning",
+            "message": (
+                "Review unavailable: LLM quality review could not be completed; "
+                "composite score is computed from ATS keyword match alone."
+            ),
+        })
     integrity = final_state.get("guardrail_warnings") or []
     if integrity:
         warnings.append({

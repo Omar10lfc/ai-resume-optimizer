@@ -182,6 +182,8 @@ def extract_structured_candidate(schema, text: str):
 # for that call.
 _SCHEMA_REFUSED_MARKERS = (
     "tool choice is required",         # the live Groq flake (Nov 2026)
+    "tool_use_failed",                 # any Groq tool_use_failed refusal
+    "failed to call a function",       # Groq tool_use_failed message variant
     "tool calling is not supported",   # conservative local-server class
     "tool use is not supported",
     "function calling is not supported",
@@ -189,6 +191,19 @@ _SCHEMA_REFUSED_MARKERS = (
 
 
 def _is_schema_refused(exc: BaseException) -> bool:
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and str(err.get("code") or "").strip().lower() == "tool_use_failed":
+            return True
+    try:
+        resp = getattr(exc, "response", None)
+        payload = resp.json() if resp is not None else None
+        err = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(err, dict) and str(err.get("code") or "").strip().lower() == "tool_use_failed":
+            return True
+    except Exception:
+        pass
     text = str(exc or "").lower()
     return any(marker in text for marker in _SCHEMA_REFUSED_MARKERS)
 

@@ -51,6 +51,7 @@ class AgentState(TypedDict):
     llm_quality_score: int
     ats_percentage: float
     review_failed: bool
+    score_label: NotRequired[str]
     iteration: int
     cover_letter: str
     interview_questions: str
