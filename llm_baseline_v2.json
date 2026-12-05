@@ -1,0 +1,1432 @@
+{
+  "note": "LLM-stage outputs across 39 pairs after commit b945844 (REVIEWER_TIMEOUT_SECONDS=60.0s; on tool-call schema refusal, retry once on primary openai/gpt-oss-120b with prompt JSON schema before falling back to llm_fast).",
+  "generated_at_utc": "2026-12-05T12:27:00Z",
+  "total_pairs": 39,
+  "reviewer_timeout_seconds": 60.0,
+  "summary": {
+    "scanner_model": "openai/gpt-oss-120b",
+    "reviewer_calls": 39,
+    "reviewer_methods": {
+      "direct": 34,
+      "salvage": 2,
+      "json_schema": 1,
+      "repair": 1,
+      "failed": 1
+    },
+    "fallback_count": 0,
+    "fallback_rate_pct": 0.0,
+    "review_failed_count": 1,
+    "reviewer_latency_s": {
+      "min": 0.754,
+      "median": 15.08,
+      "p95": 30.081,
+      "max": 34.221
+    }
+  },
+  "pairs": [
+    {
+      "resume": "01_junior_swe",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.856,
+        "gaps": [
+          "Kubernetes (container orchestration)",
+          "AWS cloud deployment (AWS services & infrastructure)",
+          "Experience building LLM/RAG pipelines (FAISS, Hugging Face Transformers, PyTorch, etc.)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Kubernetes (container orchestration)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AWS cloud deployment (AWS services & infrastructure)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience building LLM/RAG pipelines (FAISS, Hugging Face Transformers, PyTorch, etc.)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 65,
+        "latency_s": 5.319
+      }
+    },
+    {
+      "resume": "01_junior_swe",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.862,
+        "gaps": [
+          "Experience with designing and deploying multi-agent workflows using LangGraph and MCP integrations (structured LLM output handling)",
+          "Building and evaluating Retrieval-Augmented Generation (RAG) pipelines, including hybrid BM25 retrieval and semantic reranking",
+          "Infrastructure-as-code and orchestration skills such as Terraform, Kubernetes, and monitoring with Prometheus (beyond basic Docker/CI-CD)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Experience with designing and deploying multi-agent workflows using LangGraph and MCP integrations (structured LLM output handling)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Building and evaluating Retrieval-Augmented Generation (RAG) pipelines, including hybrid BM25 retrieval and semantic reranking",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Infrastructure-as-code and orchestration skills such as Terraform, Kubernetes, and monitoring with Prometheus (beyond basic Docker/CI-CD)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 63,
+        "latency_s": 0.754
+      }
+    },
+    {
+      "resume": "01_junior_swe",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.679,
+        "gaps": [
+          "Swift / SwiftUI / Objective-C (iOS development)",
+          "React Native mobile development (including related tooling)",
+          "Xcode Instruments profiling, CoreData, Push Notifications (APNs) and App Store Connect release pipelines"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI / Objective-C (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development (including related tooling)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling, CoreData, Push Notifications (APNs) and App Store Connect release pipelines",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 63,
+        "latency_s": 1.011
+      }
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 6.881,
+        "gaps": [
+          "FastAPI (Python API framework)",
+          "CI/CD with GitHub Actions",
+          "Redis (in-memory data store)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "FastAPI (Python API framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "CI/CD with GitHub Actions",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Redis (in-memory data store)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 77,
+        "latency_s": 8.43
+      }
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.723,
+        "gaps": [
+          "LangGraph (multi-agent workflow framework)",
+          "Building and evaluating RAG pipelines with hybrid BM25 + semantic reranking",
+          "Experience with AI coding assistants such as Claude Code, Cursor, or Codex (and related workflow tools like n8n/Zapier)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (multi-agent workflow framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Building and evaluating RAG pipelines with hybrid BM25 + semantic reranking",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience with AI coding assistants such as Claude Code, Cursor, or Codex (and related workflow tools like n8n/Zapier)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 66,
+        "latency_s": 20.066
+      }
+    },
+    {
+      "resume": "02_senior_staff_ml",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 1.836,
+        "gaps": [
+          "Swift / SwiftUI / Objective-C (iOS native development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (performance analysis)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI / Objective-C (iOS native development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (performance analysis)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 61,
+        "latency_s": 21.513
+      }
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 5.673,
+        "gaps": [
+          "Kubernetes",
+          "CI/CD pipelines (e.g., GitHub Actions)",
+          "AWS cloud deployment (including PostgreSQL on AWS)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Kubernetes",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "CI/CD pipelines (e.g., GitHub Actions)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AWS cloud deployment (including PostgreSQL on AWS)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 66,
+        "latency_s": 17.036
+      }
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.775,
+        "gaps": [
+          "LangGraph (multi-agent workflow framework) and related MCP integrations for structured LLM outputs",
+          "Building and evaluating RAG pipelines with hybrid BM25 + semantic reranking",
+          "Infrastructure-as-code and orchestration tools: Terraform, Kubernetes, CI/CD pipelines, and Prometheus monitoring"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (multi-agent workflow framework) and related MCP integrations for structured LLM outputs",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Building and evaluating RAG pipelines with hybrid BM25 + semantic reranking",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Infrastructure-as-code and orchestration tools: Terraform, Kubernetes, CI/CD pipelines, and Prometheus monitoring",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "salvage",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 28,
+        "latency_s": 32.106
+      }
+    },
+    {
+      "resume": "03_long_proj_0links",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.591,
+        "gaps": [
+          "Swift / SwiftUI (iOS development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (iOS performance tooling)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (iOS performance tooling)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 51,
+        "latency_s": 16.423
+      }
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.699,
+        "gaps": [
+          "Kubernetes (container orchestration)",
+          "AWS cloud deployment (AWS services & infrastructure)",
+          "Experience building LLM/RAG pipelines (FAISS, Hugging Face Transformers, PyTorch)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Kubernetes (container orchestration)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AWS cloud deployment (AWS services & infrastructure)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience building LLM/RAG pipelines (FAISS, Hugging Face Transformers, PyTorch)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "salvage",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 73,
+        "latency_s": 17.312
+      }
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 6.99,
+        "gaps": [
+          "LangGraph (and related multi-agent workflow frameworks)",
+          "Infrastructure-as-code tools such as Terraform and Kubernetes (including Prometheus monitoring)",
+          "Experience building RAG pipelines with hybrid BM25 retrieval and semantic reranking (structured LLM output handling)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (and related multi-agent workflow frameworks)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Infrastructure-as-code tools such as Terraform and Kubernetes (including Prometheus monitoring)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience building RAG pipelines with hybrid BM25 retrieval and semantic reranking (structured LLM output handling)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "json_schema",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 55,
+        "latency_s": 34.221
+      }
+    },
+    {
+      "resume": "04_short_proj_3links",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.792,
+        "gaps": [
+          "Swift / SwiftUI (iOS development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (including CoreData, Push Notifications, App Store Connect)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (including CoreData, Push Notifications, App Store Connect)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 48,
+        "latency_s": 16.401
+      }
+    },
+    {
+      "resume": "05_long_company_exp",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 5.941,
+        "gaps": [
+          "FastAPI (Python API framework)",
+          "PostgreSQL database experience",
+          "Development of LLM/RAG pipelines (e.g., FAISS, Hugging Face Transformers, PyTorch)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "FastAPI (Python API framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "PostgreSQL database experience",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Development of LLM/RAG pipelines (e.g., FAISS, Hugging Face Transformers, PyTorch)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 55,
+        "latency_s": 8.852
+      }
+    },
+    {
+      "resume": "05_long_company_exp",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 6.26,
+        "gaps": [
+          "LangGraph (multi-agent workflow framework)",
+          "Retrieval-Augmented Generation (RAG) pipelines with hybrid BM25 + semantic reranking",
+          "AI coding assistants such as Claude Code, Cursor, or Codex (and related workflow tools like n8n/Zapier)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (multi-agent workflow framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Retrieval-Augmented Generation (RAG) pipelines with hybrid BM25 + semantic reranking",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AI coding assistants such as Claude Code, Cursor, or Codex (and related workflow tools like n8n/Zapier)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 65,
+        "latency_s": 14.927
+      }
+    },
+    {
+      "resume": "05_long_company_exp",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.537,
+        "gaps": [
+          "Swift / SwiftUI (iOS development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (including CoreData, Push Notifications, App Store Connect)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (including CoreData, Push Notifications, App Store Connect)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 64,
+        "latency_s": 25.158
+      }
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.478,
+        "gaps": [
+          "FastAPI / REST API development",
+          "PostgreSQL database experience",
+          "AWS cloud deployment (including Kubernetes, CI/CD with GitHub Actions)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "FastAPI / REST API development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "PostgreSQL database experience",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AWS cloud deployment (including Kubernetes, CI/CD with GitHub Actions)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 59,
+        "latency_s": 8.206
+      }
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.81,
+        "gaps": [
+          "Experience with multi-agent workflow frameworks such as **LangGraph**, MCP integrations, and handling **structured LLM outputs**",
+          "Building and evaluating **RAG pipelines** that combine **BM25 retrieval with semantic reranking**",
+          "Managing cloud-native infrastructure using **Terraform**, **Kubernetes**, CI/CD pipelines, and monitoring tools like **Prometheus** (including familiarity with AI coding assistants such as Claude Code, Cursor, Codex, and workflow automation platforms like n8n or Zapier)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Experience with multi-agent workflow frameworks such as **LangGraph**, MCP integrations, and handling **structured LLM outputs**",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Building and evaluating **RAG pipelines** that combine **BM25 retrieval with semantic reranking**",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Managing cloud-native infrastructure using **Terraform**, **Kubernetes**, CI/CD pipelines, and monitoring tools like **Prometheus** (including familiarity with AI coding assistants such as Claude Code, Cursor, Codex, and workflow automation platforms like n8n or Zapier)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 55,
+        "latency_s": 15.08
+      }
+    },
+    {
+      "resume": "06_non_ascii_intl",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 5.848,
+        "gaps": [
+          "Swift / SwiftUI / Objective-C (iOS development)",
+          "React Native (cross-platform mobile framework)",
+          "Xcode Instruments profiling, CoreData, Push Notifications, App Store Connect pipeline (iOS tooling and release processes)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI / Objective-C (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native (cross-platform mobile framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling, CoreData, Push Notifications, App Store Connect pipeline (iOS tooling and release processes)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 35,
+        "latency_s": 14.812
+      }
+    },
+    {
+      "resume": "07_dense_bullets",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.866,
+        "gaps": [
+          "FastAPI / REST API development in Python",
+          "Kubernetes (container orchestration)",
+          "Experience with LLM/RAG pipelines (e.g., FAISS, Hugging Face Transformers, PyTorch)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "FastAPI / REST API development in Python",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Kubernetes (container orchestration)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience with LLM/RAG pipelines (e.g., FAISS, Hugging Face Transformers, PyTorch)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 55,
+        "latency_s": 14.103
+      }
+    },
+    {
+      "resume": "07_dense_bullets",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 1.013,
+        "gaps": [
+          "LangGraph (multi-agent workflow framework) and MCP integrations for structured LLM outputs",
+          "Building and evaluating Retrieval-Augmented Generation (RAG) pipelines with hybrid BM25 + semantic reranking",
+          "Experience with AI coding assistants (e.g., Claude Code, Cursor, Codex) and workflow automation tools such as n8n or Zapier (including related monitoring with Prometheus)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (multi-agent workflow framework) and MCP integrations for structured LLM outputs",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Building and evaluating Retrieval-Augmented Generation (RAG) pipelines with hybrid BM25 + semantic reranking",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience with AI coding assistants (e.g., Claude Code, Cursor, Codex) and workflow automation tools such as n8n or Zapier (including related monitoring with Prometheus)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 65,
+        "latency_s": 13.023
+      }
+    },
+    {
+      "resume": "07_dense_bullets",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 7.993,
+        "gaps": [
+          "Swift / SwiftUI / Objective-C (iOS native development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (performance analysis)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI / Objective-C (iOS native development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (performance analysis)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 61,
+        "latency_s": 17.921
+      }
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.552,
+        "gaps": [
+          "FastAPI (Python API framework)",
+          "Docker & Kubernetes (containerization and orchestration)",
+          "AWS cloud deployment / CI-CD with GitHub Actions"
+        ],
+        "gap_triage": [
+          {
+            "skill": "FastAPI (Python API framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Docker & Kubernetes (containerization and orchestration)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AWS cloud deployment / CI-CD with GitHub Actions",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "repair",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 35,
+        "latency_s": 28.753
+      }
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.736,
+        "gaps": [
+          "LangGraph (multi-agent workflow framework) and related LLM workflow tooling",
+          "Infrastructure-as-code and container orchestration (Terraform, Kubernetes, Docker, CI/CD pipelines, Prometheus monitoring)",
+          "Retrieval-augmented generation pipelines with hybrid BM25 + semantic reranking (RAG, semantic search)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (multi-agent workflow framework) and related LLM workflow tooling",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Infrastructure-as-code and container orchestration (Terraform, Kubernetes, Docker, CI/CD pipelines, Prometheus monitoring)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Retrieval-augmented generation pipelines with hybrid BM25 + semantic reranking (RAG, semantic search)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "",
+        "method": "failed",
+        "fallback_used": false,
+        "review_failed": true,
+        "llm_quality_score": null,
+        "latency_s": 29.147
+      }
+    },
+    {
+      "resume": "08_sparse_bullets",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 4.771,
+        "gaps": [
+          "Swift / SwiftUI (iOS development)",
+          "React Native (cross-platform mobile development)",
+          "Experience with Xcode Instruments profiling, CoreData, Push Notifications, or App Store Connect release pipelines (mobile app performance and deployment)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native (cross-platform mobile development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience with Xcode Instruments profiling, CoreData, Push Notifications, or App Store Connect release pipelines (mobile app performance and deployment)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 30,
+        "latency_s": 13.659
+      }
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "jd": "jd_high_fpa",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 8.126,
+        "gaps": [
+          "MBA in Finance (or equivalent advanced degree)",
+          "Explicit treasury-management experience (beyond credit-facility negotiation)",
+          "Demonstrated corporate treasury-management expertise (e.g., cash-pooling, liquidity-risk management)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "MBA in Finance (or equivalent advanced degree)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Explicit treasury-management experience (beyond credit-facility negotiation)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Demonstrated corporate treasury-management expertise (e.g., cash-pooling, liquidity-risk management)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 83,
+        "latency_s": 11.163
+      }
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "jd": "jd_mid_revops",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 12.097,
+        "gaps": [
+          "SaaS ARR forecasting and cohort retention analytics experience",
+          "Python for automation and data analysis",
+          "Hands-on work with Salesforce, HubSpot, and Stripe billing platforms (or comparable GTM tools)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "SaaS ARR forecasting and cohort retention analytics experience",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Python for automation and data analysis",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Hands-on work with Salesforce, HubSpot, and Stripe billing platforms (or comparable GTM tools)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 62,
+        "latency_s": 12.872
+      }
+    },
+    {
+      "resume": "09_non_tech_finance",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.862,
+        "gaps": [
+          "Swift / SwiftUI / Objective-C / Kotlin (mobile app development languages)",
+          "Xcode Instruments profiling, CoreData, Push Notifications (APNs) and App Store Connect release pipelines",
+          "React Native integration with Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI / Objective-C / Kotlin (mobile app development languages)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling, CoreData, Push Notifications (APNs) and App Store Connect release pipelines",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native integration with Stripe In-App Purchases, GraphQL Apollo Client, and Figma design systems",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 58,
+        "latency_s": 12.116
+      }
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 9.004,
+        "gaps": [
+          "Production Python API development with FastAPI",
+          "Docker containerization and CI/CD (e.g., GitHub Actions)",
+          "Experience building LLM/RAG pipelines (FAISS, Hugging Face Transformers, PyTorch)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Production Python API development with FastAPI",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Docker containerization and CI/CD (e.g., GitHub Actions)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience building LLM/RAG pipelines (FAISS, Hugging Face Transformers, PyTorch)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 45,
+        "latency_s": 15.067
+      }
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 4.914,
+        "gaps": [
+          "LangGraph (multi-agent workflow framework)",
+          "RAG pipelines with hybrid BM25 + semantic reranking",
+          "AI coding assistants (e.g., Claude Code, Cursor, Codex)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "LangGraph (multi-agent workflow framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "RAG pipelines with hybrid BM25 + semantic reranking",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AI coding assistants (e.g., Claude Code, Cursor, Codex)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 55,
+        "latency_s": 9.077
+      }
+    },
+    {
+      "resume": "10_reordered_edu_long",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.591,
+        "gaps": [
+          "Swift / SwiftUI (iOS development languages)",
+          "React Native (cross-platform mobile framework)",
+          "Xcode Instruments profiling (performance analysis tool for iOS apps)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development languages)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native (cross-platform mobile framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (performance analysis tool for iOS apps)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 40,
+        "latency_s": 8.558
+      }
+    },
+    {
+      "resume": "11_special_chars",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 6.956,
+        "gaps": [
+          "Production Python API development with FastAPI and REST services (including PostgreSQL integration)",
+          "Containerization and cloud deployment expertise (Docker, Kubernetes, CI/CD pipelines such as GitHub Actions, and AWS)",
+          "Experience building LLM/RAG pipelines using tools like FAISS, Hugging Face Transformers, or PyTorch"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Production Python API development with FastAPI and REST services (including PostgreSQL integration)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Containerization and cloud deployment expertise (Docker, Kubernetes, CI/CD pipelines such as GitHub Actions, and AWS)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Experience building LLM/RAG pipelines using tools like FAISS, Hugging Face Transformers, or PyTorch",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 28,
+        "latency_s": 9.439
+      }
+    },
+    {
+      "resume": "11_special_chars",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 5.816,
+        "gaps": [
+          "Experience with AI workflow frameworks such as **LangGraph** and multi-agent pipeline design (e.g., MCP integrations).",
+          "Building and evaluating **RAG pipelines** that combine **BM25** retrieval with **semantic reranking** of LLM outputs.",
+          "Managing cloud-native infrastructure using **Terraform**, **Kubernetes**, **Docker**, CI/CD pipelines, and monitoring tools like **Prometheus**."
+        ],
+        "gap_triage": [
+          {
+            "skill": "Experience with AI workflow frameworks such as **LangGraph** and multi-agent pipeline design (e.g., MCP integrations).",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Building and evaluating **RAG pipelines** that combine **BM25** retrieval with **semantic reranking** of LLM outputs.",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Managing cloud-native infrastructure using **Terraform**, **Kubernetes**, **Docker**, CI/CD pipelines, and monitoring tools like **Prometheus**.",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 63,
+        "latency_s": 16.378
+      }
+    },
+    {
+      "resume": "11_special_chars",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.486,
+        "gaps": [
+          "Swift / SwiftUI (iOS development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (iOS performance tooling)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (iOS performance tooling)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 30,
+        "latency_s": 15.984
+      }
+    },
+    {
+      "resume": "12_two_page_cv",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 4.077,
+        "gaps": [
+          "FastAPI (production Python API framework)",
+          "PostgreSQL (relational database experience)",
+          "AWS cloud deployment / CI-CD with GitHub Actions (cloud platform and automated pipeline experience)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "FastAPI (production Python API framework)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "PostgreSQL (relational database experience)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "AWS cloud deployment / CI-CD with GitHub Actions (cloud platform and automated pipeline experience)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 27,
+        "latency_s": 14.362
+      }
+    },
+    {
+      "resume": "12_two_page_cv",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.728,
+        "gaps": [
+          "Terraform (infrastructure-as-code)",
+          "LangGraph / multi-agent workflow design (including MCP integrations and structured LLM outputs)",
+          "Hybrid BM25 + semantic reranking for Retrieval-Augmented Generation pipelines (RAG)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Terraform (infrastructure-as-code)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "LangGraph / multi-agent workflow design (including MCP integrations and structured LLM outputs)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Hybrid BM25 + semantic reranking for Retrieval-Augmented Generation pipelines (RAG)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 35,
+        "latency_s": 16.282
+      }
+    },
+    {
+      "resume": "12_two_page_cv",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.65,
+        "gaps": [
+          "Swift / SwiftUI (iOS development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling (performance analysis)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI (iOS development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling (performance analysis)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 30,
+        "latency_s": 17.317
+      }
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "jd": "jd_high_backend_ai",
+      "fit_tier": "high",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 1.782,
+        "gaps": [
+          "Docker",
+          "Kubernetes",
+          "FastAPI (Python API framework)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Docker",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Kubernetes",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "FastAPI (Python API framework)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 78,
+        "latency_s": 30.081
+      }
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "jd": "jd_mid_mlops_agent",
+      "fit_tier": "mid",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 0.77,
+        "gaps": [
+          "Terraform, Kubernetes, and Docker (infrastructure-as-code and container orchestration)",
+          "Prometheus monitoring for observability",
+          "LangGraph / MCP integrations for multi-agent workflow orchestration (including related AI coding assistants such as Claude Code, Cursor, Codex)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Terraform, Kubernetes, and Docker (infrastructure-as-code and container orchestration)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Prometheus monitoring for observability",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "LangGraph / MCP integrations for multi-agent workflow orchestration (including related AI coding assistants such as Claude Code, Cursor, Codex)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 80,
+        "latency_s": 25.693
+      }
+    },
+    {
+      "resume": "13_latest_user_app5",
+      "jd": "jd_poor_frontend_mobile",
+      "fit_tier": "poor",
+      "scanner": {
+        "model": "openai/gpt-oss-120b",
+        "latency_s": 7.773,
+        "gaps": [
+          "Swift / SwiftUI / Objective-C (iOS native development)",
+          "React Native mobile development",
+          "Xcode Instruments profiling and related iOS performance tooling (CoreData, Push Notifications, App Store Connect, Stripe, GraphQL Apollo, Figma)"
+        ],
+        "gap_triage": [
+          {
+            "skill": "Swift / SwiftUI / Objective-C (iOS native development)",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "React Native mobile development",
+            "status": "needs_user_input"
+          },
+          {
+            "skill": "Xcode Instruments profiling and related iOS performance tooling (CoreData, Push Notifications, App Store Connect, Stripe, GraphQL Apollo, Figma)",
+            "status": "needs_user_input"
+          }
+        ]
+      },
+      "reviewer": {
+        "model": "openai/gpt-oss-120b",
+        "method": "direct",
+        "fallback_used": false,
+        "review_failed": false,
+        "llm_quality_score": 53,
+        "latency_s": 29.488
+      }
+    }
+  ]
+}
