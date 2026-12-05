@@ -114,7 +114,7 @@ def main() -> None:
             req = compute_requirement_match_table(jd_text, md)
             denied = sorted(build_denied_tools(md, job_text=jd_text))
             gap_triage = llm_triage_map.get((r_name, jd_name), [])
-            ceiling = _extract_results({
+            extracted = _extract_results({
                 "job_text": jd_text,
                 "resume_text": md,
                 "optimized_resume": md,
@@ -124,7 +124,9 @@ def main() -> None:
                 "ats_keywords": ats["keywords"],
                 "requirement_matches": req,
                 "gap_triage": gap_triage,
-            })["ats_ceiling"]
+            })
+            ceiling = extracted["ats_ceiling"]
+            potential = extracted["ats_potential"]
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
             missing_keywords = [
                 kw["keyword"] for kw in ats.get("keywords", []) if not kw.get("found")
@@ -144,6 +146,7 @@ def main() -> None:
                 "fit_tier": "high" if "high" in jd_name else ("mid" if "mid" in jd_name else "poor"),
                 "ats_percentage": ats["percentage"],
                 "ats_ceiling": ceiling,
+                "ats_potential": potential,
                 "keywords_found": sum(1 for kw in ats.get("keywords", []) if kw.get("found")),
                 "keywords_total": len(ats.get("keywords", [])),
                 "missing_keywords": missing_keywords,
@@ -170,6 +173,7 @@ def main() -> None:
             "count": len(sub),
             "avg_ats_percentage": round(sum(p["ats_percentage"] for p in sub) / len(sub), 2),
             "avg_ats_ceiling": round(sum(p["ats_ceiling"] for p in sub) / len(sub), 2),
+            "avg_ats_potential": round(sum(p["ats_potential"] for p in sub) / len(sub), 2),
             "avg_req_covered": round(sum(p["requirement_counts"]["covered"] for p in sub) / len(sub), 2),
             "avg_req_gap": round(sum(p["requirement_counts"]["gap"] for p in sub) / len(sub), 2),
             "avg_scoring_ms": round(sum(p["scoring_time_ms"] for p in sub) / len(sub), 2),
