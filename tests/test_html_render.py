@@ -1132,3 +1132,71 @@ def test_print_script_image_meta_refresh_never_take_effect(tmp_path):
     # navigated print would surface the URLs; DNS is also blackholed by
     # --host-resolver-rules=MAP * ~NOTFOUND).
     assert "example.invalid" not in text
+
+
+def test_html_timeout_behavior_primary_and_geometry_fallback(
+        monkeypatch, tmp_path, latex_engine_fakes, caplog):
+    """Follow-up Item 6: verify app behavior when headless Chromium times out
+    (subprocess.TimeoutExpired in html_to_pdf):
+    1) Primary HTML mode logs the timeout, cleans up temp files, returns None,
+       and export_documents falls back cleanly to latex@1.
+    2) HTML geometry-fallback mode (after LaTeX fails geometry bounds) logs the
+       timeout, unlinks the invalid PDF, and raises PdfGeometryError."""
+    import subprocess
+    import agent.html_render as hr
+    from agent.nodes.pdf_exporter import PdfGeometryError
+
+    seen_timeouts: list[int] = []
+
+    def timed_out_run(args, stdout=None, stderr=None, timeout=None, cwd=None):
+        seen_timeouts.append(timeout)
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=timeout or 90)
+
+    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-msedge")
+    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
+    monkeypatch.setattr(hr.subprocess, "run", timed_out_run)
+    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
+
+    # 1) Primary HTML render (theme="modern" under RESUME_RENDERER="auto") times out -> falls back to latex@1
+    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
+    with caplog.at_level("WARNING"):
+        got = _exporter.export_documents(
+            "# Jane Doe\njane@example.com\n\n## Summary\nBuilt Python APIs.\n",
+            "Dear Hiring Manager,\n\nThank you.\n",
+            tmp_path,
+            theme="modern",
+        )
+    assert seen_timeouts == [90]
+    assert "print timed out after 90s" in caplog.text
+    assert list(tmp_path.glob("__print_source_*.html")) == []
+    assert got["render_engine"] == "latex@1"
+    assert got["resume_pdf_path"] and Path(got["resume_pdf_path"]).exists()
+
+    # 2) HTML as geometry fallback (LaTeX fails geometry, compact retry fails, HTML fallback times out)
+    monkeypatch.setattr(
+        _exporter,
+        "_verify_exported_pdfs",
+        lambda *a, **k: [{"target": "resume", "name": "geometry", "ok": False, "detail": "right-margin overflow"}],
+    )
+    monkeypatch.setattr(_exporter._latex, "render_compact_tiers", lambda *a, **k: None)
+
+    sub_dir = tmp_path / "geom_fallback_timeout"
+    sub_dir.mkdir()
+    monkeypatch.setattr(
+        "agent.latex_render.latex_to_pdf",
+        lambda tex, output_dir, filename="Resume.pdf": (
+            (Path(output_dir) / filename).write_bytes(b"%PDF-fake")
+            and str(Path(output_dir) / filename)
+        ) or str(Path(output_dir) / filename),
+    )
+
+    with pytest.raises(PdfGeometryError, match="failed geometric layout bounds"):
+        _exporter.export_documents(
+            "# Jane Doe\njane@example.com\n\n## Summary\nBuilt Python APIs.\n",
+            "Dear Hiring Manager,\n\nThank you.\n",
+            sub_dir,
+            theme="classic",
+        )
+    assert len(seen_timeouts) == 2
+    assert not (sub_dir / "Optimized_Resume.pdf").exists()
+
