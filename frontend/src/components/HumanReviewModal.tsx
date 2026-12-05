@@ -76,6 +76,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   // render-phase derived-state idiom React documents for prop-derived lists.
   const [freeNotes, setFreeNotes] = useState(userNotes);
   const [lineOverrides, setLineOverrides] = useState<Record<number, NoteLineClass>>({});
+  const [truthConfirmed, setTruthConfirmed] = useState<Record<number, boolean>>({});
   const [lastRemoved, setLastRemoved] = useState<EditorChip | null>(null);
   const [lastRaw, setLastRaw] = useState(missingSkills);
   if (missingSkills !== lastRaw) {
@@ -83,6 +84,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     setChips(parseGapSkills(missingSkills).map((g) => ({ ...g, removed: false })));
     setFreeNotes(userNotes); // fresh run: adopt whatever App holds (reset ⇒ "")
     setLineOverrides({});
+    setTruthConfirmed({});
     setLastRemoved(null);
   }
 
@@ -168,10 +170,22 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     setLineOverrides((prev) => ({ ...prev, [index]: next }));
   }, []);
 
+  const hasUnconfirmedGapUnlock = useMemo(
+    () => classifiedFreeLines.some((l) => l.requiresTruthConfirmation && !truthConfirmed[l.index]),
+    [classifiedFreeLines, truthConfirmed]
+  );
+
   const handleSubmit = () => {
+    if (hasUnconfirmedGapUnlock) return;
     const kept = chips.filter((c) => !c.removed);
     const removedLabels = chips.filter((c) => c.removed).map((c) => c.label);
-    const { notes: composed } = composeStep2Notes(freeNotes, kept, removedLabels, lineOverrides);
+    const { notes: composed } = composeStep2Notes(
+      freeNotes,
+      kept,
+      removedLabels,
+      lineOverrides,
+      truthConfirmed
+    );
     // Sync state (for retries/reload persistence) AND pass the string through
     // directly — the submit must never depend on the not-yet-committed state.
     setUserNotes(composed);
@@ -411,6 +425,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
           onChange={(e) => {
             setFreeNotes(e.target.value);
             setLineOverrides({});
+            setTruthConfirmed({});
           }}
           placeholder="Projects, courses, or hands-on context for the gaps above..."
           disabled={isProcessing}
@@ -422,34 +437,57 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
             <div className="text-2xs text-ink-3 font-medium">
               Line classification (click to switch between Experience and Gap):
             </div>
-            <ul className="space-y-1">
+            <ul className="space-y-1.5">
               {classifiedFreeLines.map((line) => {
                 const isExp = line.effectiveClass === "experience";
                 return (
                   <li
                     key={line.index}
-                    className="flex items-center justify-between gap-2 text-2xs py-0.5"
+                    className="flex flex-col gap-1 text-2xs py-0.5"
                   >
-                    <span className="font-mono text-ink truncate" title={line.raw}>
-                      {line.raw}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isProcessing}
-                      onClick={() => toggleLineClass(line.index, line.effectiveClass)}
-                      aria-label={`Switch "${line.raw}" to ${isExp ? "Gap" : "Experience"}`}
-                      className={`shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
-                        isExp
-                          ? "bg-ok-tint text-ok border-ok/30 hover:border-ok"
-                          : "bg-warn-tint text-warn border-warn/30 hover:border-warn"
-                      }`}
-                    >
-                      {isExp ? "Experience" : "Gap"} ⇄
-                    </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-ink truncate" title={line.raw}>
+                        {line.raw}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => toggleLineClass(line.index, line.effectiveClass)}
+                        aria-label={`Switch "${line.raw}" to ${isExp ? "Gap" : "Experience"}`}
+                        className={`shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                          isExp
+                            ? "bg-ok-tint text-ok border-ok/30 hover:border-ok"
+                            : "bg-warn-tint text-warn border-warn/30 hover:border-warn"
+                        }`}
+                      >
+                        {isExp ? "Experience" : "Gap"} ⇄
+                      </button>
+                    </div>
+                    {line.requiresTruthConfirmation && (
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-warn font-medium cursor-pointer select-none pl-1">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(truthConfirmed[line.index])}
+                          onChange={(e) =>
+                            setTruthConfirmed((prev) => ({
+                              ...prev,
+                              [line.index]: e.target.checked,
+                            }))
+                          }
+                          disabled={isProcessing}
+                        />
+                        <span>I confirm this is true ({line.matchedGapTools.join(", ")})</span>
+                      </label>
+                    )}
                   </li>
                 );
               })}
             </ul>
+            {hasUnconfirmedGapUnlock && (
+              <p role="alert" className="text-2xs text-warn pt-1">
+                Check &ldquo;I confirm this is true&rdquo; for each line that unlocks a gap tool, or switch it to Gap before continuing.
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -462,7 +500,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
         <button
           type="button"
           onClick={handleSubmit}
-          disabled={isProcessing}
+          disabled={isProcessing || hasUnconfirmedGapUnlock}
           className="btn btn-primary w-full sm:w-auto"
         >
           {isProcessing ? (

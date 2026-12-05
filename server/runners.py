@@ -949,8 +949,31 @@ _CHIP_OPENERS = (
 
 
 _EVIDENCE_BULLET_FIRST_PERSON_RE = re.compile(
-    r"\b(?:i|i'm|i've|ive|we|we've|we're|my|our)\b"
+    r"\b(?:i|i['\u2019]m|i['\u2019]ve|ive|i['\u2019]d|we|we['\u2019]ve|we['\u2019]re|my|our)\b"
 )
+_FRENCH_FIRST_PERSON_RE = re.compile(
+    r"(?:^|[\s'\u2019])(?:je\b|j['\u2019]|nous\b|mon\b|ma\b|mes\b|notre\b|nos\b)"
+)
+_ARABIC_FIRST_PERSON_RE = re.compile(
+    r"(?:^|\s)(?:"
+    r"أنا|نحن|إنني|إني|أنني|إننا|لدي|عندي"
+    r"|استخدمت|بنيت|عملت|قمت|طورت|صممت|نفذت|أدرت|كتبت|شغلت|أنشأت|دمجت|نشرت|اعتمدت|برمجت|هندست|اختبرت|حللت|ربطت"
+    r"|استخدمنا|بنينا|عملنا|قمنا|طورنا|صممنا|نفذنا|أدرنا|كتبنا|شغلنا|أنشأنا|دمجنا|نشرنا"
+    r"|أستخدم|أبني|أطور|أعمل"
+    r")(?=\s|$)"
+)
+
+
+def _is_first_person_sentence(normalized_line: str) -> bool:
+    """True when ``normalized_line`` is a full (>= 3 words) first-person sentence
+    in English, French, or Arabic."""
+    if not normalized_line or _note_word_count(normalized_line) < 3:
+        return False
+    return bool(
+        _EVIDENCE_BULLET_FIRST_PERSON_RE.search(normalized_line)
+        or _FRENCH_FIRST_PERSON_RE.search(normalized_line)
+        or _ARABIC_FIRST_PERSON_RE.search(normalized_line)
+    )
 _EVIDENCE_BULLET_ACTION_RE = re.compile(
     r"^(?:built|used|implemented|deployed|engineered|led|managed|created|"
     r"designed|developed|maintained|wrote|migrated|operated|automated|"
@@ -1120,7 +1143,10 @@ def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
             gap_lines.append(s)
             continue
         if gap_tools and any(_word_bounded_in(tool, n) for tool in gap_tools):
-            gap_lines.append(s)
+            if _is_first_person_sentence(n):
+                evidence_lines.append(s)
+            else:
+                gap_lines.append(s)
             continue
         if s.startswith("- ") or s.startswith("* "):
             # Preserve confirmed user-written bullets ("- I used k8s at work",

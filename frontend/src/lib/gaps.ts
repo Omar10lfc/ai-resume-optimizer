@@ -124,6 +124,8 @@ export interface ClassifiedNoteLine {
   defaultClass: NoteLineClass;
   effectiveClass: NoteLineClass;
   overridden: boolean;
+  matchedGapTools: string[];
+  requiresTruthConfirmation: boolean;
 }
 
 const CHIP_OPENERS = [
@@ -135,7 +137,9 @@ const CHIP_OPENERS = [
   "awareness of",
 ];
 
-const EVIDENCE_FIRST_PERSON_RE = /\b(?:i|i'm|i've|ive|we|we've|we're|my|our)\b/;
+const EVIDENCE_FIRST_PERSON_RE = /\b(?:i|i['’]m|i['’]ve|ive|i['’]d|we|we['’]ve|we['’]re|my|our)\b/;
+const FRENCH_FIRST_PERSON_RE = /(?:^|[\s'’])(?:je\b|j['’]|nous\b|mon\b|ma\b|mes\b|notre\b|nos\b)/;
+const ARABIC_FIRST_PERSON_RE = /(?:^|\s)(?:أنا|نحن|إنني|إني|أنني|إننا|لدي|عندي|استخدمت|بنيت|عملت|قمت|طورت|صممت|نفذت|أدرت|كتبت|شغلت|أنشأت|دمجت|نشرت|اعتمدت|برمجت|هندست|اختبرت|حللت|ربطت|استخدمنا|بنينا|عملنا|قمنا|طورنا|صممنا|نفذنا|أدرنا|كتبنا|شغلنا|أنشأنا|دمجنا|نشرنا|أستخدم|أبني|أطور|أعمل)(?=\s|$)/;
 const EVIDENCE_ACTION_RE = /^(?:built|used|implemented|deployed|engineered|led|managed|created|designed|developed|maintained|wrote|migrated|operated|automated|integrated|shipped|configured|administered|ran|refactored|architected|launched|reduced|improved|optimized|trained|tested|analyzed|handled|worked)\b/;
 const EVIDENCE_DURATION_RE = /^\d+\+?\s*(?:years?|yrs?|months?|mos?|weeks?|wks?|años|ans|jahre|années)\b/i;
 const EVIDENCE_METRIC_RE = /\b\d+(?:\.\d+)?\s*%|\$\d+/;
@@ -221,6 +225,15 @@ function looksLikeEvidenceBullet(norm: string): boolean {
   return EVIDENCE_FIRST_PERSON_RE.test(norm) || EVIDENCE_ACTION_RE.test(norm);
 }
 
+function isFirstPersonSentence(norm: string): boolean {
+  if (!norm || noteWordCount(norm) < 3) return false;
+  return (
+    EVIDENCE_FIRST_PERSON_RE.test(norm) ||
+    FRENCH_FIRST_PERSON_RE.test(norm) ||
+    ARABIC_FIRST_PERSON_RE.test(norm)
+  );
+}
+
 /** Mirrors server/runners.py `_split_composed_notes` line classification live in UI. */
 export function classifyFreeNoteLines(
   freeText: string,
@@ -244,6 +257,9 @@ export function classifyFreeNoteLines(
     if (!s) return;
     let defaultClass: NoteLineClass = "experience";
     const n = normalizeNoteLine(s);
+    const matchedGapTools = gapTools.size > 0
+      ? [...gapTools].filter((tool) => wordBoundedIn(tool, n))
+      : [];
     if (/^do\s*n[o']?t\s+feature\b|^dont\s+feature\b/.test(n)) {
       defaultClass = "gap";
     } else if (chipKeys.has(n) || chipKeys.has(n.split(":", 1)[0].trim())) {
@@ -252,8 +268,8 @@ export function classifyFreeNoteLines(
       defaultClass = "gap";
     } else if (noteWordCount(n) <= 2) {
       defaultClass = "gap";
-    } else if (gapTools.size > 0 && [...gapTools].some((tool) => wordBoundedIn(tool, n))) {
-      defaultClass = "gap";
+    } else if (matchedGapTools.length > 0) {
+      defaultClass = isFirstPersonSentence(n) ? "experience" : "gap";
     } else if (s.startsWith("- ") || s.startsWith("* ")) {
       defaultClass = looksLikeEvidenceBullet(n) ? "experience" : "gap";
     }
@@ -265,6 +281,8 @@ export function classifyFreeNoteLines(
       defaultClass,
       effectiveClass,
       overridden: override !== undefined && override !== defaultClass,
+      matchedGapTools,
+      requiresTruthConfirmation: effectiveClass === "experience" && matchedGapTools.length > 0,
     });
   });
   return out;
@@ -281,7 +299,8 @@ export function composeStep2Notes(
   freeText: string,
   items: GapItem[],
   removedLabels: string[],
-  lineOverrides: Record<number, NoteLineClass> = {}
+  lineOverrides: Record<number, NoteLineClass> = {},
+  truthConfirmations: Record<number, boolean> = {}
 ): ComposedNotes {
   const lines: string[] = [];
   const rawLines = (freeText || "").split(/\r?\n/);
@@ -294,7 +313,9 @@ export function composeStep2Notes(
     const s = rawLine.trim();
     if (!s) return;
     const entry = byIdx.get(idx);
-    if (entry && entry.overridden) {
+    if (entry && entry.requiresTruthConfirmation && !truthConfirmations[idx]) {
+      textLines.push(`[gap] ${s}`);
+    } else if (entry && entry.overridden) {
       const prefix = entry.effectiveClass === "experience" ? "[confirmed]" : "[gap]";
       textLines.push(`${prefix} ${s}`);
     } else {
