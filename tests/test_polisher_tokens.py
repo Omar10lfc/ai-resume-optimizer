@@ -87,3 +87,56 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
     assert "prompt=612" in printed
     assert "completion=418" in printed
     assert "reasoning=370" in printed
+
+
+def test_polisher_prompt_sends_only_target_section_and_compact_context():
+    """Follow-up Item 2: _build_section_prompt sends only the targeted section
+    plus compact needed context (matching source section + brief outline of
+    other draft sections) rather than dumping both full rest_of_draft and the
+    entire 6,000-char original resume."""
+    from agent.nodes.polisher import _build_section_prompt
+
+    unrelated_exp_bullet = (
+        "- Architected distributed event-streaming pipelines processing 42,000 msgs/sec "
+        "across 18 regional clusters with deterministic replay guarantees."
+    )
+    experience_block = "## Experience\n**Backend Engineer** | Acme Corp | 2022 - 2025\n" + (
+        (unrelated_exp_bullet + "\n") * 25
+    )
+    projects_block = (
+        "## Projects\n"
+        "**QueryOptimizer** | [GitHub](https://github.com/jane/qo) | 2024\n"
+        "- Reduced SQL p99 latency by 63% across 120 endpoints using index-aware plans.\n"
+        + ("- Implemented deterministic query AST rewriting passes for Postgres.\n" * 15)
+    )
+    skills_block = "## Technical Skills\n- **Languages:** Python, Go, SQL\n- **Infra:** Docker, Linux\n"
+    full_resume = (
+        "# Jane Doe\njane@example.com\n\n"
+        "## Professional Summary\nBackend engineer building low-latency Python and SQL systems.\n\n"
+        f"{experience_block}\n{projects_block}\n{skills_block}"
+    )
+    assert len(full_resume) > 4500
+
+    rest_of_draft = f"## Professional Summary\nBackend engineer.\n\n{experience_block}\n{skills_block}"
+    prompt = _build_section_prompt(
+        state={"resume_text": full_resume, "human_notes": "Used Postgres 16 in production."},
+        header_line="## Projects",
+        section_body=projects_block.split("\n", 1)[1],
+        rest_of_draft=rest_of_draft,
+        feedback="Tighten the QueryOptimizer bullets and foreground the 63% latency cut.",
+        matched_keywords=["python", "sql", "postgres"],
+    )
+
+    # Required safety & parser markers must stay intact
+    assert "SURGICAL REVISION" in prompt
+    assert "REVISION TARGET (return the full replacement" in prompt
+    assert "## Projects" in prompt
+    assert "55 words" in prompt
+    assert "NEVER transfer or merge one project's metrics" in prompt
+    assert "Used Postgres 16 in production." in prompt
+    assert "63%" in prompt
+
+    # Non-targeted section prose must NOT be echoed 20+40 times into the prompt
+    assert prompt.count(unrelated_exp_bullet) == 0
+    assert len(prompt) < 4200, f"Polisher prompt still bloated: {len(prompt)} chars"
+

@@ -109,61 +109,132 @@ def _rewrite_kept_links(old_body: str, new_body: str) -> bool:
             <= markdown_link_targets(new_body or ""))
 
 
+def _extract_section_evidence(resume_text: str, target_canon: str | None) -> str:
+    """Return only the source evidence needed to polish ``target_canon``:
+    - for a concrete section (Experience, Projects, Education, Skills, etc.),
+      the matching section(s) from ``resume_text`` plus the candidate title line;
+    - for Professional Summary (or when the source has no matching header), a
+      compact digest of role headers, Skills lines, and metric-bearing bullets."""
+    raw = (resume_text or "").strip()
+    if not raw:
+        return "(empty)"
+
+    top_lines: list[str] = []
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if s.startswith("## "):
+            break
+        if s:
+            top_lines.append(s)
+        if len(top_lines) >= 2:
+            break
+    header_stub = "\n".join(top_lines)
+
+    blocks = split_markdown_sections(raw)
+    if target_canon and target_canon != "summary":
+        matched_bodies = [
+            f"{h}\n{b}".strip()
+            for c, h, b in blocks
+            if c == target_canon and (b or "").strip()
+        ]
+        if matched_bodies:
+            joined = "\n\n".join(([header_stub] if header_stub else []) + matched_bodies)
+            return _safe_truncate(joined, 1800, "Section source evidence (polisher)")
+
+    # Summary or unstructured source: keep candidate header, section/entry titles,
+    # skills lines, and bullets carrying digits/metrics.
+    import re as _re
+    digest: list[str] = list(top_lines)
+    for c, h, b in blocks:
+        if not (b or "").strip():
+            continue
+        kept: list[str] = []
+        for ln in b.splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            if c == "skills" or s.startswith("**") or s.startswith("###") or _re.search(r"\d", s):
+                kept.append(s)
+            if len(kept) >= 6:
+                break
+        if kept:
+            digest.append(h)
+            digest.extend(kept)
+    if not digest:
+        return _safe_truncate(raw, 1200, "Original resume digest (polisher)")
+    return _safe_truncate("\n".join(digest), 1200, "Original resume digest (polisher)")
+
+
+def _summarize_other_sections(rest_of_draft: str) -> str:
+    """Compact outline of non-targeted draft sections (headers, entry titles,
+    and metrics already claimed) so the polisher avoids repetition and cross-
+    project metric conflation without echoing every non-target bullet."""
+    import re as _re
+    raw = (rest_of_draft or "").strip()
+    if not raw:
+        return "(none)"
+    blocks = split_markdown_sections(raw)
+    if not blocks:
+        return _safe_truncate(raw, 500, "Rest of draft (polisher)")
+    metric_re = _re.compile(r"\b\d+(?:\.\d+)?%|\$\d[\d,.]*[KMBkmb]?|\b\d[\d,]*\+?")
+    lines: list[str] = []
+    for _canon, h, b in blocks:
+        titles: list[str] = []
+        metrics: list[str] = []
+        for ln in (b or "").splitlines():
+            s = ln.strip()
+            if s.startswith("**"):
+                titles.append(s.split("|", 1)[0].strip("* ").strip())
+            for m in metric_re.findall(s):
+                if m not in metrics and len(metrics) < 6:
+                    metrics.append(m)
+        detail_parts: list[str] = []
+        if titles:
+            detail_parts.append("entries: " + "; ".join(titles[:4]))
+        if metrics:
+            detail_parts.append("metrics: " + ", ".join(metrics[:6]))
+        if detail_parts:
+            lines.append(f"{h} ({' | '.join(detail_parts)})")
+        else:
+            first_line = next((ln.strip() for ln in (b or "").splitlines() if ln.strip()), "")
+            lines.append(f"{h}: {first_line[:90]}" if first_line else h)
+    return _safe_truncate("\n".join(lines), 600, "Other draft sections outline (polisher)")
+
+
 def _build_section_prompt(state: AgentState, header_line: str, section_body: str,
                           rest_of_draft: str, feedback: str,
                           matched_keywords: list[str] | None = None) -> str:
     kw_hint = (", ".join(matched_keywords[:12]) if matched_keywords else "(none)")
-    return f"""
-    You are an expert Resume Writer making a SURGICAL REVISION.
+    target_canon = canonical_feedback_section(
+        header_line[3:] if header_line.startswith("## ") else header_line
+    )
+    source_evidence = _extract_section_evidence(state.get("resume_text") or "", target_canon)
+    other_outline = _summarize_other_sections(rest_of_draft)
+    notes_compact = _safe_truncate((state.get("human_notes") or "").strip(), 600, "User notes (polisher)") or "(none)"
+    return f"""You are an expert Resume Writer making a SURGICAL REVISION of ONE resume section.
 
-    TASK: Rewrite ONLY ONE section of an already-strong resume so it
-    addresses the reviewer feedback. Everything else in the resume stays
-    exactly as it is.
+REVISION TARGET (return the full replacement of this section only):
+{header_line}
 
-    REVISION TARGET (return the full replacement of this section only):
-    {header_line}
+{_untrusted('CURRENT SECTION TEXT', section_body or '(empty)')}
 
-    {_untrusted('CURRENT SECTION TEXT', section_body or '(empty)')}
+REVIEWER FEEDBACK: "{feedback}"
+MATCHED ATS KEYWORDS TO PRESERVE: {kw_hint}
 
-    REVIEWER FEEDBACK TO ADDRESS:
-    "{feedback}"
+RULES:
+1. Preserve every TRUE claim, tool, employer, link, and metric in the current section or USER CONTEXT; sharpen only what the feedback asks.
+2. Brevity: do not repeat other sections. For Professional Summary, keep 2-3 sentences (max ~55 words).
+3. Truthfulness: use ONLY SOURCE EVIDENCE + USER CONTEXT below. Never add unevidenced tools, employers, credentials, or numbers, and NEVER transfer or merge one project's metrics onto a different project or role.
+4. Keep "- " bullets and inline markdown links; no code fences, no extra sections, and no placeholders ("not specified", "N/A", "TBD", "unknown", "[...]").
 
-    MATCHED ATS KEYWORDS TO PRESERVE IN THIS SECTION:
-    {kw_hint}
+OTHER SECTIONS OUTLINE (do not rewrite or transfer their metrics):
+{other_outline}
 
-    RULES:
-    1. Change as little as possible: keep every TRUE claim, tool, employer,
-       project link, and metric the current section shows - including any
-       claim the USER CONTEXT below supports. Rephrase,
-       re-order, or sharpen only what the feedback asks about.
-    2. CONTEXT-AWARE BREVITY & ONE-PAGE BUDGET: the rest of the resume is
-       below; do not repeat what other sections already state. If rewriting
-       Professional Summary, keep it strictly concise (2-3 sentences, max
-       ~55 words) - never expand it into a catalog of project bullets.
-    3. TRUTHFULNESS & ATTRIBUTION GATE: the candidate's evidence is the
-       ORIGINAL RESUME plus the USER CONTEXT below only. Never add a tool,
-       employer, project, credential, or number that evidence does not show,
-       and NEVER transfer or merge one project's metrics onto a different
-       project or role - keep every achievement paired strictly with the
-       specific project/role that produced it. If an improvement would need
-       invented or conflated content, skip it and keep the original wording.
-    4. Keep the draft's markdown conventions (bullets start with "- ",
-       links live inline in the text, no code fences, no new sections).
-    5. NEVER emit placeholder text ("Location not specified", "not specified",
-       "N/A", "TBD", "unknown", "[...]") for missing optional fields like Location
-       or Date Range; omit any absent field slot cleanly.
+{_untrusted('SOURCE EVIDENCE', source_evidence)}
 
-    REST OF THE RESUME (context only - never rewrite or echo it):
-    {rest_of_draft}
+USER CONTEXT: {notes_compact}
 
-    {_untrusted('ORIGINAL RESUME', _safe_truncate(state.get('resume_text') or '', 6000, 'Original resume (polisher)'))}
-
-    USER CONTEXT: {state.get('human_notes') or '(none)'}
-
-    ANSWER SHAPE: return ONLY the replacement for the target section,
-    starting with its original header line verbatim, then the rewritten
-    body. No code fences, no commentary, no other sections.
-    """
+Return ONLY the replacement section starting verbatim with "{header_line}" followed by the rewritten body."""
 
 
 def _extract_section_body(response_text: str, header_line: str) -> str | None:

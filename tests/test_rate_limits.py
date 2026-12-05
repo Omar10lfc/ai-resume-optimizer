@@ -183,3 +183,109 @@ def test_rate_limit_tracker_survives_cross_context_generator_yields():
         pass
 
 
+def test_proactive_token_limiter_waits_on_retry_after_and_caps_concurrency_under_tpm():
+    """Follow-up Item 2: ProactiveTokenLimiter waits out Retry-After cooldowns
+    before dispatching subsequent calls AND serializes/throttles concurrent
+    requests when their combined estimated tokens would exceed the TPM budget."""
+    import threading
+    import time
+    from agent.llms import _instrument_rate_limit_hooks
+    from agent.provider import ProactiveTokenLimiter
+
+    # 1. Retry-After wait check via fake clock
+    fake_now = {"t": 100.0}
+    slept: list[float] = []
+
+    def fake_time() -> float:
+        return fake_now["t"]
+
+    def fake_sleep(dt: float) -> None:
+        if dt > 0:
+            slept.append(round(dt, 3))
+            fake_now["t"] += dt
+
+    limiter = ProactiveTokenLimiter(tpm_budget=2000, time_fn=fake_time, sleep_fn=fake_sleep)
+    r1 = limiter.acquire("openai/gpt-oss-120b", 800)
+    limiter.release(
+        "openai/gpt-oss-120b",
+        r1,
+        status_code=429,
+        headers={"retry-after": "4.5"},
+        actual_tokens=0,
+    )
+    # Next request must proactively wait ~4.5s before firing
+    r2 = limiter.acquire("openai/gpt-oss-120b", 800)
+    assert sum(slept) >= 4.49, f"Expected Retry-After wait >= 4.5s, got {slept}"
+    limiter.release("openai/gpt-oss-120b", r2, status_code=200, headers={}, actual_tokens=800)
+
+    # Sliding-window TPM budget check: 800 used at t=104.5; requesting 1500 (> 2000-800)
+    # must wait until the 60s window expires (at t=164.5)
+    slept.clear()
+    r3 = limiter.acquire("openai/gpt-oss-120b", 1500)
+    assert sum(slept) >= 59.9, f"Expected TPM window wait ~60s, got {slept}"
+    limiter.release("openai/gpt-oss-120b", r3, status_code=200, headers={}, actual_tokens=1500)
+
+    # 2. Concurrency cap under TPM budget with real threads + httpx transport hook:
+    # Budget = 1500 tokens; two concurrent calls each estimate ~900 tokens (900+900 > 1500),
+    # so peak in-flight concurrency MUST stay 1 (second waits until first finishes & window clears
+    # or header_remaining replenishes).
+    live_limiter = ProactiveTokenLimiter(tpm_budget=1500)
+    in_flight = {"cur": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def slow_handler(request: httpx.Request) -> httpx.Response:
+        with lock:
+            in_flight["cur"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["cur"])
+        time.sleep(0.08)
+        with lock:
+            in_flight["cur"] -= 1
+        return httpx.Response(
+            200,
+            headers={
+                "content-type": "application/json",
+                "x-ratelimit-remaining-tokens": "1400",
+                "x-ratelimit-reset-tokens": "0.05s",
+            },
+            content=json.dumps({
+                "id": "chatcmpl-conc",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "openai/gpt-oss-120b",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }],
+                "usage": {"prompt_tokens": 300, "completion_tokens": 50, "total_tokens": 350},
+            }).encode("utf-8"),
+        )
+
+    http_client = httpx.Client(transport=httpx.MockTransport(slow_handler))
+    model = ChatGroq(
+        model="openai/gpt-oss-120b",
+        groq_api_key="gsk_test_key",
+        max_retries=0,
+        http_client=http_client,
+    )
+    _instrument_rate_limit_hooks(model, token_limiter=live_limiter)
+
+    big_text = "x" * 2400  # ~600 prompt + 350 overhead = ~950 est tokens (> half of 1500 budget)
+    results: list[str] = []
+
+    def worker() -> None:
+        ans = model.invoke([HumanMessage(content=big_text)])
+        results.append(str(ans.content))
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert results == ["done", "done"]
+    assert in_flight["peak"] == 1, f"Expected concurrency capped at 1 under TPM budget, got {in_flight['peak']}"
+
+
+

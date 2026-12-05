@@ -87,43 +87,144 @@ def _provider_kwargs(provider: str, model: str, temperature: float, *,
     return kwargs
 
 
-def _instrument_rate_limit_hooks(chat_model):
-    """Attach HTTP 429 response counting and retry-backoff timing hooks to a
-    constructed chat model's underlying SDK client (Groq / OpenAI / Anthropic)."""
+def _is_real_api_key_for_limiter(chat_model) -> bool:
+    """Enable GLOBAL_TOKEN_LIMITER automatically on real provider keys (and when
+    PROACTIVE_TPM_LIMITER=1), while keeping zero sleep overhead on gsk_test_* mocks."""
+    if os.environ.get("PROACTIVE_TPM_LIMITER", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    key = ""
+    for attr in ("groq_api_key", "openai_api_key", "anthropic_api_key", "api_key"):
+        val = getattr(chat_model, attr, None)
+        if val is not None:
+            key = val.get_secret_value() if hasattr(val, "get_secret_value") else str(val)
+            if key:
+                break
+    if not key:
+        key = os.environ.get("GROQ_API_KEY", "")
+    k = key.strip()
+    if not k or k.startswith("gsk_test") or k.lower() in {"dummy", "test", "fake"}:
+        return False
+    return True
+
+
+def _instrument_rate_limit_hooks(chat_model, *, token_limiter=None):
+    """Attach HTTP 429 response counting, retry-backoff timing, and proactive
+    TPM / Retry-After transport throttling to a constructed chat model."""
+    import json as _json
     import time as _time
-    from .provider import record_rate_limit_429, record_retry_backoff
+    import httpx as _httpx
+    from .provider import GLOBAL_TOKEN_LIMITER, record_rate_limit_429, record_retry_backoff
 
     sdk_client = (
         getattr(getattr(chat_model, "client", None), "_client", None)
         or getattr(chat_model, "_client", None)
     )
-    if sdk_client is None or getattr(sdk_client, "_rl_instrumented", False):
+    if sdk_client is None:
         return chat_model
+
+    active_limiter = token_limiter
+    if active_limiter is None and _is_real_api_key_for_limiter(chat_model):
+        active_limiter = GLOBAL_TOKEN_LIMITER
 
     try:
         http_client = getattr(sdk_client, "_client", None)
-        hooks = getattr(http_client, "event_hooks", None)
-        if isinstance(hooks, dict):
-            resp_hooks = hooks.setdefault("response", [])
+        if not getattr(sdk_client, "_rl_instrumented", False):
+            hooks = getattr(http_client, "event_hooks", None)
+            if isinstance(hooks, dict):
+                resp_hooks = hooks.setdefault("response", [])
 
-            def _on_response(response) -> None:
-                if getattr(response, "status_code", None) == 429:
-                    record_rate_limit_429(1)
+                def _on_response(response) -> None:
+                    if getattr(response, "status_code", None) == 429:
+                        record_rate_limit_429(1)
 
-            resp_hooks.append(_on_response)
+                resp_hooks.append(_on_response)
 
-        orig_sleep = getattr(sdk_client, "_sleep_for_retry", None)
-        if callable(orig_sleep):
-            def _tracked_sleep(*args, **kwargs):
-                t0 = _time.perf_counter()
-                try:
-                    return orig_sleep(*args, **kwargs)
-                finally:
-                    record_retry_backoff(_time.perf_counter() - t0)
+            orig_sleep = getattr(sdk_client, "_sleep_for_retry", None)
+            if callable(orig_sleep):
+                def _tracked_sleep(*args, **kwargs):
+                    t0 = _time.perf_counter()
+                    try:
+                        return orig_sleep(*args, **kwargs)
+                    finally:
+                        record_retry_backoff(_time.perf_counter() - t0)
 
-            sdk_client._sleep_for_retry = _tracked_sleep
+                sdk_client._sleep_for_retry = _tracked_sleep
 
-        sdk_client._rl_instrumented = True
+            sdk_client._rl_instrumented = True
+
+        if (
+            active_limiter is not None
+            and http_client is not None
+            and hasattr(http_client, "_transport")
+            and not getattr(http_client._transport, "_tpm_wrapped", False)
+        ):
+            inner_transport = http_client._transport
+            default_model = (
+                getattr(chat_model, "model_name", None)
+                or getattr(chat_model, "model", None)
+                or "default"
+            )
+
+            class _RateLimitedTransport(_httpx.BaseTransport):
+                _tpm_wrapped = True
+
+                def __init__(self, inner: _httpx.BaseTransport, limiter) -> None:
+                    self._inner = inner
+                    self._limiter = limiter
+
+                def handle_request(self, request: _httpx.Request) -> _httpx.Response:
+                    raw_bytes = request.content or b""
+                    model_id = str(default_model)
+                    is_stream = False
+                    effort = ""
+                    if raw_bytes:
+                        try:
+                            payload = _json.loads(raw_bytes)
+                            if isinstance(payload, dict):
+                                model_id = str(payload.get("model") or model_id)
+                                is_stream = bool(payload.get("stream"))
+                                effort = str(payload.get("reasoning_effort") or "").strip().lower()
+                        except Exception:
+                            pass
+                    # Estimate prompt + completion/reasoning tokens conservatively
+                    # (reasoning models like gpt-oss-120b generate ~700-1400 output tokens
+                    # unless reasoning_effort='low', bounded by 1/4 of limiter budget).
+                    base_budget = int(getattr(self._limiter, "tpm_budget", 7000) or 7000)
+                    is_heavy_reasoning = ("120b" in model_id.lower() or "qwen3" in model_id.lower()) and effort != "low"
+                    comp_reserve = min(1200 if is_heavy_reasoning else 450, max(350, base_budget // 4))
+                    est_tokens = max(250, len(raw_bytes) // 4 + comp_reserve)
+                    res_id = self._limiter.acquire(model_id, est_tokens)
+                    released = False
+                    try:
+                        resp = self._inner.handle_request(request)
+                        actual_tok = None
+                        if not is_stream and 200 <= resp.status_code < 300:
+                            try:
+                                body_bytes = resp.read()
+                                data = _json.loads(body_bytes)
+                                if isinstance(data, dict):
+                                    usage = data.get("usage")
+                                    if isinstance(usage, dict):
+                                        actual_tok = int(usage.get("total_tokens") or 0) or None
+                            except Exception:
+                                actual_tok = None
+                        self._limiter.release(
+                            model_id,
+                            res_id,
+                            status_code=resp.status_code,
+                            headers=resp.headers,
+                            actual_tokens=actual_tok,
+                        )
+                        released = True
+                        return resp
+                    finally:
+                        if not released:
+                            self._limiter.release(model_id, res_id, status_code=599, headers={}, actual_tokens=0)
+
+                def close(self) -> None:
+                    self._inner.close()
+
+            http_client._transport = _RateLimitedTransport(inner_transport, active_limiter)
     except Exception:
         pass
     return chat_model

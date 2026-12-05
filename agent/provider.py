@@ -580,3 +580,242 @@ class RateLimitTracker(BaseCallbackHandler):
             if rid in self._root_run_ids:
                 self._stamp_tracer_metadata(rid)
 
+
+_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|s|m|h)?", re.IGNORECASE)
+
+
+def _parse_duration_seconds(raw: str | None) -> float:
+    """Parse HTTP Retry-After or Groq x-ratelimit-reset-tokens ('4.5', '6.2s',
+    '450ms', '1m2.5s') into seconds."""
+    if raw is None:
+        return 0.0
+    s = str(raw).strip()
+    if not s:
+        return 0.0
+    try:
+        return max(0.0, float(s))
+    except ValueError:
+        pass
+    total = 0.0
+    matched = False
+    for m in _DURATION_PART_RE.finditer(s):
+        val = float(m.group(1))
+        unit = (m.group(2) or "s").lower()
+        matched = True
+        if unit == "ms":
+            total += val / 1000.0
+        elif unit == "m":
+            total += val * 60.0
+        elif unit == "h":
+            total += val * 3600.0
+        else:
+            total += val
+    return max(0.0, total) if matched else 0.0
+
+
+class _ModelTokenBucket:
+    __slots__ = (
+        "cooldown_until",
+        "in_flight",
+        "window",
+        "header_limit",
+        "header_remaining",
+        "header_updated_at",
+        "header_reset_until",
+    )
+
+    def __init__(self) -> None:
+        from collections import deque
+        self.cooldown_until: float = 0.0
+        self.in_flight: dict[int, tuple[float, int]] = {}
+        self.window: deque[tuple[float, int]] = deque()
+        self.header_limit: int | None = None
+        self.header_remaining: int | None = None
+        self.header_updated_at: float = 0.0
+        self.header_reset_until: float = 0.0
+
+
+class ProactiveTokenLimiter:
+    """Thread-safe per-model proactive TPM & Retry-After limiter.
+
+    1. Waits out any active ``Retry-After`` / 429 reset cooldown before sending.
+    2. Caps concurrent in-flight + 60s sliding-window tokens under ``tpm_budget``
+       (and live ``x-ratelimit-remaining-tokens`` headers when present), holding
+       concurrent callers back until in-flight requests settle or the window rolls.
+    """
+
+    def __init__(
+        self,
+        tpm_budget: int = 7000,
+        *,
+        explicit_budget: bool = True,
+        time_fn=None,
+        sleep_fn=None,
+        window_seconds: float = 60.0,
+        stale_reservation_seconds: float = 130.0,
+    ) -> None:
+        import time as _time
+        self.tpm_budget = max(250, int(tpm_budget))
+        self._explicit_budget = bool(explicit_budget)
+        self._time = time_fn or _time.monotonic
+        self._sleep = sleep_fn or _time.sleep
+        self._custom_clock = (time_fn is not None) or (sleep_fn is not None)
+        self._window_seconds = float(window_seconds)
+        self._stale_seconds = float(stale_reservation_seconds)
+        self._cond = threading.Condition()
+        self._buckets: dict[str, _ModelTokenBucket] = {}
+        self._next_res_id = 0
+
+    def _bucket(self, model: str) -> _ModelTokenBucket:
+        key = (model or "default").strip().lower() or "default"
+        b = self._buckets.get(key)
+        if b is None:
+            b = _ModelTokenBucket()
+            self._buckets[key] = b
+        return b
+
+    def _effective_budget(self, b: _ModelTokenBucket) -> int:
+        if b.header_limit and b.header_limit > 0:
+            safe_hdr = max(500, int(b.header_limit * 0.85))
+            if self._explicit_budget:
+                return min(self.tpm_budget, safe_hdr)
+            return safe_hdr
+        return self.tpm_budget
+
+    def _prune(self, b: _ModelTokenBucket, now: float) -> tuple[int, int]:
+        cutoff = now - self._window_seconds
+        while b.window and b.window[0][0] <= cutoff:
+            b.window.popleft()
+        stale_cutoff = now - self._stale_seconds
+        stale_ids = [rid for rid, (ts, _) in b.in_flight.items() if ts <= stale_cutoff]
+        for rid in stale_ids:
+            b.in_flight.pop(rid, None)
+        win_tok = sum(tok for _, tok in b.window)
+        inf_tok = sum(tok for _, tok in b.in_flight.values())
+        return win_tok, inf_tok
+
+    def acquire(self, model: str, estimated_tokens: int) -> int:
+        with self._cond:
+            b = self._bucket(model)
+            while True:
+                now = self._time()
+                budget = self._effective_budget(b)
+                needed = min(max(1, int(estimated_tokens)), budget)
+                win_tok, inf_tok = self._prune(b, now)
+
+                wait_s = 0.0
+                if now < b.cooldown_until:
+                    wait_s = max(wait_s, b.cooldown_until - now)
+
+                if b.header_limit and b.header_limit > 0 and b.header_remaining is not None:
+                    # Provider reports live leaky-bucket TPM headers (e.g. Groq):
+                    # tokens replenish continuously at header_limit / 60 tok/s.
+                    # Keep a 12% safety cushion so server-side max_tokens/reasoning
+                    # reservations never cross the 429 cliff.
+                    refill_rate = b.header_limit / self._window_seconds
+                    replenished = max(0.0, now - b.header_updated_at) * refill_rate
+                    safety_cushion = max(400.0, float(b.header_limit) * 0.12)
+                    raw_live_rem = min(float(b.header_limit), float(b.header_remaining) + replenished)
+                    live_rem = max(0.0, min(float(budget), raw_live_rem - safety_cushion))
+                    avail = live_rem - float(inf_tok)
+                    if avail < needed:
+                        if inf_tok > 0 and live_rem >= needed:
+                            wait_s = max(wait_s, 0.05)
+                        else:
+                            deficit = float(needed) - avail
+                            refill_wait = (deficit / refill_rate) + 0.5 if refill_rate > 0 else 1.0
+                            wait_s = max(wait_s, refill_wait)
+                else:
+                    # Fallback when x-ratelimit-limit-tokens is absent: enforce
+                    # remaining header (if any) + 60s sliding window against budget.
+                    if (
+                        b.header_remaining is not None
+                        and now < b.header_reset_until
+                        and (b.header_remaining - inf_tok) < needed
+                    ):
+                        wait_s = max(wait_s, b.header_reset_until - now)
+
+                    if win_tok + inf_tok + needed > budget:
+                        if win_tok + needed <= budget and inf_tok > 0:
+                            wait_s = max(wait_s, 0.04)
+                        elif b.window:
+                            excess = (win_tok + inf_tok + needed) - budget
+                            freed = 0
+                            exp_ts = b.window[0][0]
+                            for ts, tok in b.window:
+                                freed += tok
+                                exp_ts = ts
+                                if freed >= excess:
+                                    break
+                            win_wait = max(0.02, (exp_ts + self._window_seconds) - now)
+                            wait_s = max(wait_s, win_wait)
+                        else:
+                            wait_s = max(wait_s, 0.04)
+
+                if wait_s <= 0.0:
+                    self._next_res_id += 1
+                    rid = self._next_res_id
+                    b.in_flight[rid] = (now, needed)
+                    return rid
+
+                if self._custom_clock:
+                    self._cond.release()
+                    try:
+                        self._sleep(wait_s)
+                    finally:
+                        self._cond.acquire()
+                else:
+                    self._cond.wait(timeout=min(wait_s, 30.0))
+
+    def release(
+        self,
+        model: str,
+        reservation_id: int | None,
+        *,
+        status_code: int = 200,
+        headers=None,
+        actual_tokens: int | None = None,
+    ) -> None:
+        hdrs = {str(k).lower(): str(v) for k, v in (headers.items() if headers else ())}
+        with self._cond:
+            now = self._time()
+            b = self._bucket(model)
+            _, est = b.in_flight.pop(reservation_id, (now, 0)) if reservation_id is not None else (now, 0)
+
+            lim_raw = hdrs.get("x-ratelimit-limit-tokens")
+            if lim_raw and lim_raw.isdigit():
+                b.header_limit = int(lim_raw)
+
+            rem_raw = hdrs.get("x-ratelimit-remaining-tokens")
+            rst_s = _parse_duration_seconds(hdrs.get("x-ratelimit-reset-tokens"))
+            if rem_raw is not None:
+                try:
+                    b.header_remaining = int(float(rem_raw))
+                    b.header_updated_at = now
+                    b.header_reset_until = now + (rst_s if rst_s > 0 else 2.0)
+                except ValueError:
+                    pass
+
+            if status_code == 429:
+                ra_s = _parse_duration_seconds(hdrs.get("retry-after"))
+                cooldown = ra_s if ra_s > 0 else (rst_s if rst_s > 0 else 2.0)
+                b.cooldown_until = max(b.cooldown_until, now + cooldown)
+            elif 200 <= status_code < 400:
+                used = int(actual_tokens) if (actual_tokens is not None and actual_tokens > 0) else est
+                if used > 0:
+                    b.window.append((now, used))
+
+            self._cond.notify_all()
+
+
+def _build_default_token_limiter() -> ProactiveTokenLimiter:
+    from . import config as _cfg
+    return ProactiveTokenLimiter(
+        tpm_budget=getattr(_cfg, "LLM_TPM_BUDGET", 7000),
+        explicit_budget=bool(getattr(_cfg, "LLM_TPM_BUDGET_EXPLICIT", False)),
+    )
+
+
+GLOBAL_TOKEN_LIMITER = _build_default_token_limiter()
+
+

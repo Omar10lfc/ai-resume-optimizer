@@ -64,6 +64,10 @@ LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip()
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", 120))
 # Tighter per-attempt cap for structured reviewer calls before fast fallback.
 REVIEWER_TIMEOUT_SECONDS = float(os.environ.get("REVIEWER_TIMEOUT_SECONDS", 60))
+# Proactive per-model token-per-minute budget (leaves safety headroom under
+# Groq free-tier 8,000 TPM so reasoning bursts do not trip HTTP 429).
+LLM_TPM_BUDGET = int(os.environ.get("LLM_TPM_BUDGET", 7000))
+LLM_TPM_BUDGET_EXPLICIT = "LLM_TPM_BUDGET" in os.environ
 # Output-token cap for providers that require one explicitly: langchain-
 # anthropic leaves max_tokens None, which the API then defaults to a small
 # value that truncates full resumes. Generous default; env-overridable.
