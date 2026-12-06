@@ -94,6 +94,7 @@ function useCopyFeedback(): { copied: string | null; copy: (text: string, label:
 export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ result, originalResume, onConfirmGapNote, isRerunning }) => {
   const [confirmingGap, setConfirmingGap] = useState<string | null>(null);
   const [gapNoteInput, setGapNoteInput] = useState("");
+  const [gapNoteConfirmed, setGapNoteConfirmed] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("resume");
   // Round 14: Resume tab view mode - the persisted adopted page html (the
   // preview IS the printed document) only exists on HTML-renderer runs, so
@@ -562,6 +563,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ result, orig
                                 onClick={() => {
                                   setConfirmingGap(confirmingGap === gap ? null : gap);
                                   setGapNoteInput("");
+                                  setGapNoteConfirmed(false);
                                 }}
                                 className="btn btn-secondary btn-sm text-2xs"
                               >
@@ -570,28 +572,40 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ result, orig
                             )}
                           </div>
                           {confirmingGap === gap && onConfirmGapNote && (
-                            <div className="flex items-center gap-2 mt-1">
-                              <input
-                                value={gapNoteInput}
-                                onChange={(e) => setGapNoteInput(e.target.value)}
-                                placeholder={`Where or how did you use ${gap}? (only if you have this experience)`}
-                                className="input flex-1 text-2xs py-1"
-                                aria-label={`Evidence note for ${gap}`}
-                              />
-                              <button
-                                type="button"
-                                disabled={isRerunning || !gapNoteInput.trim()}
-                                onClick={() => {
-                                  const noteText = gapNoteInput.trim();
-                                  if (!noteText) return;
-                                  setConfirmingGap(null);
-                                  setGapNoteInput("");
-                                  onConfirmGapNote(gap, noteText);
-                                }}
-                                className="btn btn-primary btn-sm text-2xs"
-                              >
-                                Add &amp; re-run
-                              </button>
+                            <div className="mt-1 space-y-1.5">
+                              <div className="flex items-center gap-2">
+                                <input
+                                  value={gapNoteInput}
+                                  onChange={(e) => setGapNoteInput(e.target.value)}
+                                  placeholder={`Where or how did you use ${gap}? (only if you have this experience)`}
+                                  className="input flex-1 text-2xs py-1"
+                                  aria-label={`Evidence note for ${gap}`}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isRerunning || !gapNoteInput.trim() || !gapNoteConfirmed}
+                                  onClick={() => {
+                                    const noteText = gapNoteInput.trim();
+                                    if (!noteText || !gapNoteConfirmed) return;
+                                    setConfirmingGap(null);
+                                    setGapNoteInput("");
+                                    setGapNoteConfirmed(false);
+                                    onConfirmGapNote(gap, noteText);
+                                  }}
+                                  className="btn btn-primary btn-sm text-2xs"
+                                >
+                                  Add &amp; re-run
+                                </button>
+                              </div>
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-warn font-medium cursor-pointer select-none pl-1">
+                                <input
+                                  type="checkbox"
+                                  checked={gapNoteConfirmed}
+                                  onChange={(e) => setGapNoteConfirmed(e.target.checked)}
+                                  disabled={isRerunning}
+                                />
+                                <span>I confirm this is true ({gap})</span>
+                              </label>
                             </div>
                           )}
                         </li>

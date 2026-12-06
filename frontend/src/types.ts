@@ -73,6 +73,32 @@ export interface GapTriageItem {
   reason: string;
 }
 
+export type GapGroup = "tool" | "concept" | "general";
+
+export interface ServerGapItem {
+  label: string;
+  group: GapGroup;
+}
+
+export type NoteLineClass = "experience" | "gap";
+
+export interface ClassifiedNoteLine {
+  index: number;
+  raw: string;
+  defaultClass: NoteLineClass;
+  effectiveClass: NoteLineClass;
+  overridden: boolean;
+  matchedGapTools: string[];
+  requiresTruthConfirmation: boolean;
+}
+
+export interface ReviewDecisions {
+  confirmed_evidence: string[];
+  kept_gaps: string[];
+  declined_gaps: string[];
+  raw_notes?: string;
+}
+
 export interface GapPotentialItem {
   skill: string;
   label: string;

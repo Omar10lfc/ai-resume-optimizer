@@ -33,6 +33,7 @@ import agent  # noqa: E402
 import agent.config  # noqa: E402
 import agent.llms  # noqa: E402
 import agent.nodes.loader  # noqa: E402
+import agent.review_intake as review_intake  # noqa: E402
 import agent.tracing  # noqa: E402
 import server.app as server_app  # noqa: E402
 import server.runners as runners  # noqa: E402
@@ -498,7 +499,7 @@ def test_split_composed_notes_separates_chips_and_typed_evidence():
         "- Direct experience working with MCP servers (FortyGuard Temperature MCP)\n"
         "- Terraform\nAirflow\n"
     )
-    gaps, evidence = runners._split_composed_notes(composed, pristine)
+    gaps, evidence = review_intake.split_composed_notes(composed, pristine)
 
     # GAP channel: chips (kept as annotated) + the removal directive
     assert "Experience with n8n (or similar workflow automation platform)" in gaps
@@ -521,7 +522,7 @@ def test_split_composed_notes_ascii_chip_without_snapshot_routes_to_gap():
     gap chips into user-confirmed claims (the 75/100% incident). Prose and
     '•'-bulleted lines are still typed evidence even without a snapshot."""
     composed = "Built dashboards with Grafana.\n- Experience with n8n\n"
-    gaps, evidence = runners._split_composed_notes(composed, "")
+    gaps, evidence = review_intake.split_composed_notes(composed, "")
     assert gaps == "- Experience with n8n"
     assert evidence == "Built dashboards with Grafana."
 
@@ -547,7 +548,7 @@ def test_split_composed_notes_stale_chips_under_pasted_evidence():
         "- Hands-on work with Claude Code, Cursor, or Codex for building AI agents and demos\n"
         "- Experience working with MCP servers (FortyGuard Temperature MCP)\n"
     )
-    gaps, evidence = runners._split_composed_notes(composed, pristine)
+    gaps, evidence = review_intake.split_composed_notes(composed, pristine)
     assert gaps.count("n8n") == 1 and gaps.count("FortyGuard") == 1
     assert "workflow-automation" in gaps          # stale wording kept verbatim
     assert "here is a project that i built:" in evidence
@@ -576,7 +577,7 @@ def test_split_composed_notes_bare_chip_openers_route_to_gap():
     pristine = ("- Experience with n8n\n"
                 "- Experience working with MCP servers "
                 "(FortyGuard Temperature MCP)\n")
-    gaps, evidence = runners._split_composed_notes(composed, pristine)
+    gaps, evidence = review_intake.split_composed_notes(composed, pristine)
     assert "Experience working with MCP servers" in gaps
     assert "Direct experience with MCP servers" in gaps
     assert evidence == ("Aegis: built a heat-risk agent with FastAPI.\n"
@@ -589,7 +590,7 @@ def test_split_composed_notes_tolerates_chip_annotations_and_blank_lines():
     its LABEL (text before the first colon)."""
     composed = "My project text about CI.\n\n- Docker: ran containers in coursework\n"
     pristine = "- Docker\n"
-    gaps, evidence = runners._split_composed_notes(composed, pristine)
+    gaps, evidence = review_intake.split_composed_notes(composed, pristine)
     assert gaps == "- Docker: ran containers in coursework"
     assert evidence == "My project text about CI."
 
@@ -603,7 +604,7 @@ def test_split_composed_notes_without_pristine_typed_evidence_survives():
     composed = ("Refactored the deploy pipeline on a home lab.\n"
                 "• Ran container basics on a home lab cluster\n"
                 "- Docker\n")
-    gaps, evidence = runners._split_composed_notes(composed, "")
+    gaps, evidence = review_intake.split_composed_notes(composed, "")
     assert gaps == "- Docker"
     assert evidence == ("Refactored the deploy pipeline on a home lab.\n"
                         "• Ran container basics on a home lab cluster")
@@ -612,7 +613,7 @@ def test_split_composed_notes_without_pristine_typed_evidence_survives():
 def test_split_composed_notes_bullet_marker_equivalence():
     """Pristine chips may come with or without '- ' bullets; labels match
     either way (front-end compose always uses '- ')."""
-    gaps, evidence = runners._split_composed_notes(
+    gaps, evidence = review_intake.split_composed_notes(
         "Typed context line.\n- Kubernetes basics",
         "Kubernetes basics\nTerraform")
     assert gaps == "- Kubernetes basics"
@@ -632,7 +633,7 @@ def test_split_composed_notes_preserves_bulleted_numbered_and_plain_evidence():
         "- Experience with n8n\n"
         "- Stale chip topic\n"
     )
-    gaps_b, ev_b = runners._split_composed_notes(composed_bullets, pristine)
+    gaps_b, ev_b = review_intake.split_composed_notes(composed_bullets, pristine)
     assert "- I used k8s at work" in ev_b
     assert "* We deployed FastAPI services in production" in ev_b
     assert "- Built RAG pipelines in Python" in ev_b
@@ -646,7 +647,7 @@ def test_split_composed_notes_preserves_bulleted_numbered_and_plain_evidence():
         "2. Migrated 12 FastAPI endpoints.\n"
         "- Docker\n"
     )
-    gaps_n, ev_n = runners._split_composed_notes(composed_num, pristine)
+    gaps_n, ev_n = review_intake.split_composed_notes(composed_num, pristine)
     assert "1. I used k8s at work" in ev_n
     assert "2. Migrated 12 FastAPI endpoints." in ev_n
     assert gaps_n == "- Docker"
@@ -656,7 +657,7 @@ def test_split_composed_notes_preserves_bulleted_numbered_and_plain_evidence():
         "I used k8s at work for container orchestration.\n"
         "Direct experience with n8n\n"
     )
-    gaps_p, ev_p = runners._split_composed_notes(composed_plain, pristine)
+    gaps_p, ev_p = review_intake.split_composed_notes(composed_plain, pristine)
     assert ev_p == "I used k8s at work for container orchestration."
     assert gaps_p == "Direct experience with n8n"
 
@@ -675,7 +676,7 @@ def test_split_composed_notes_noun_phrase_non_english_and_ui_overrides():
         "[gap] Built internal Python tools\n"
         "- Experience with n8n\n"
     )
-    gaps, ev = runners._split_composed_notes(composed, pristine)
+    gaps, ev = review_intake.split_composed_notes(composed, pristine)
     assert "- 2 years of AWS" in ev
     assert "- 3+ yrs Python and Kubernetes" in ev
     assert "- Déployé des API Python sur AWS" in ev
@@ -730,7 +731,7 @@ def test_split_composed_notes_defaults_short_and_gap_tool_lines_to_gap():
         "[confirmed] - 2 years of Docker",
         "[confirmed] Python",
     ])
-    gaps, ev = runners._split_composed_notes(composed, pristine)
+    gaps, ev = review_intake.split_composed_notes(composed, pristine)
     gap_set = set(gaps.splitlines())
     ev_set = set(ev.splitlines())
 
@@ -1665,7 +1666,7 @@ def test_split_composed_notes_dedupes_exact_gap_lines():
     channel the improver reads as research topics. Identical (normalized)
     gap lines collapse - first occurrence wins - while wording variants
     and distinct chip annotations stay; user evidence is never deduped."""
-    gaps, evidence = runners._split_composed_notes(
+    gaps, evidence = review_intake.split_composed_notes(
         "- Kubernetes\n"
         "- Kubernetes\n"
         "- Docker: used it in coursework\n"

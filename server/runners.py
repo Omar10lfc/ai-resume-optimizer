@@ -30,7 +30,6 @@ snapshot (shipped ATS 56.2 while the shipped resume recomputed to
 
 import functools
 import inspect
-import re
 import time
 import traceback
 from pathlib import Path
@@ -47,6 +46,11 @@ from agent.html_render import DEFAULT_THEME, THEMES
 from agent.llms import groq_key_override
 from agent.posting_guard import summarize_findings
 from agent.provider import RateLimitTracker, TokenUsageTracker
+from agent.review_intake import (
+    parse_gap_items,
+    parse_review_decisions,
+    resolve_review_intake,
+)
 from agent.tracing import (
     candidate_name_hint,
     log_pipeline_feedback,
@@ -349,6 +353,7 @@ def _stream_step1(job_description: str, resume_source: str,
         log_rate_limit_metadata(step1_run_id, rate_limits.totals())
         gap_triage = (snapshot.values or {}).get("gap_triage") or []
         yield {"type": "done", "session": session, "missing_skills": missing,
+               "gap_items": parse_gap_items(missing),
                "gap_triage": gap_triage,
                "token_usage": usage.totals(),
                "task_usage": usage.task_totals(),
@@ -479,261 +484,6 @@ def _extract_results(final_state: dict) -> dict:
     }
 
 
-def _norm_gap_line(s: str) -> str:
-    """Normalization for matching a composed notes line against the step-1
-    scanner chips: strip bullet markers, exotic whitespace/hyphens, case, and repeated whitespace."""
-    t = (s or "").replace("\u00a0", " ").replace("\u2007", " ").replace("\u202f", " ")
-    t = re.sub(r"[\u2010-\u2012\u2212]", "-", t).strip().lower()
-    t = re.sub(r"^[-*+•]\s*", "", t)
-    t = re.sub(r"\s+", " ", t)
-    return t
-
-
-# Gap-chip opener phrasings the scanner's missing-skills list uses (live
-# chips: "Experience with n8n (or similar workflow automation platform)",
-# "Hands-on work with Claude Code, Cursor, or Codex", "Experience working
-# with MCP servers (FortyGuard Temperature MCP)", "Direct experience with
-# MCP servers (...)"). Matched against the NORMALIZED line start, so
-# bullet markers and case do not matter.
-_CHIP_OPENERS = (
-    "experience working with", "direct experience", "hands-on",
-    "hands on", "experience with", "experience in", "experience of",
-    "familiarity with", "familiar with", "working knowledge",
-    "knowledge of", "comfortable with", "proficient in", "proficient with",
-    "proficiency in", "proficiency with", "exposure to", "understanding of",
-    "awareness of",
-)
-
-
-_EVIDENCE_BULLET_FIRST_PERSON_RE = re.compile(
-    r"\b(?:i|i['\u2019]m|i['\u2019]ve|ive|i['\u2019]d|we|we['\u2019]ve|we['\u2019]re|my|our)\b"
-)
-_FRENCH_FIRST_PERSON_RE = re.compile(
-    r"(?:^|[\s'\u2019])(?:je\b|j['\u2019]|nous\b|mon\b|ma\b|mes\b|notre\b|nos\b)"
-)
-_ARABIC_FIRST_PERSON_RE = re.compile(
-    r"(?:^|\s)(?:"
-    r"أنا|نحن|إنني|إني|أنني|إننا|لدي|عندي"
-    r"|استخدمت|بنيت|عملت|قمت|طورت|صممت|نفذت|أدرت|كتبت|شغلت|أنشأت|دمجت|نشرت|اعتمدت|برمجت|هندست|اختبرت|حللت|ربطت"
-    r"|استخدمنا|بنينا|عملنا|قمنا|طورنا|صممنا|نفذنا|أدرنا|كتبنا|شغلنا|أنشأنا|دمجنا|نشرنا"
-    r"|أستخدم|أبني|أطور|أعمل"
-    r")(?=\s|$)"
-)
-
-
-def _is_first_person_sentence(normalized_line: str) -> bool:
-    """True when ``normalized_line`` is a full (>= 3 words) first-person sentence
-    in English, French, or Arabic."""
-    if not normalized_line or _note_word_count(normalized_line) < 3:
-        return False
-    return bool(
-        _EVIDENCE_BULLET_FIRST_PERSON_RE.search(normalized_line)
-        or _FRENCH_FIRST_PERSON_RE.search(normalized_line)
-        or _ARABIC_FIRST_PERSON_RE.search(normalized_line)
-    )
-_EVIDENCE_BULLET_ACTION_RE = re.compile(
-    r"^(?:built|used|implemented|deployed|engineered|led|managed|created|"
-    r"designed|developed|maintained|wrote|migrated|operated|automated|"
-    r"integrated|shipped|configured|administered|ran|refactored|architected|"
-    r"launched|reduced|improved|optimized|trained|tested|analyzed|handled|worked)\b"
-)
-_EVIDENCE_BULLET_DURATION_RE = re.compile(
-    r"^\d+\+?\s*(?:years?|yrs?|months?|mos?|weeks?|wks?|años|ans|jahre|années)\b"
-)
-_EVIDENCE_BULLET_METRIC_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%|\$\d+")
-
-
-_GAP_TOOL_VOCAB = (
-    "n8n", "zapier", "make.com", "claude code", "cursor", "codex", "mcp",
-    "model context protocol", "llamaindex", "or-tools",
-    "docker", "kubernetes", "k8s", "terraform", "ansible", "jenkins", "gitlab",
-    "github actions", "github", "git", "jira", "confluence", "excel", "powerpoint",
-    "linux", "unix", "bash", "shell", "sql", "postgresql", "postgres",
-    "mysql", "mongo", "mongodb", "snowflake", "bigquery", "redshift",
-    "spark", "hadoop", "kafka", "airflow", "dbt", "fivetran", "tableau",
-    "power bi", "powerbi", "looker", "metabase", "superset",
-    "python", "java", "javascript", "typescript", "node", "react", "vue",
-    "angular", "next.js", "django", "flask", "fastapi", "spring", "golang",
-    "rust", "c++", "c#", ".net", "php", "ruby", "scala", "swift", "kotlin",
-    "aws", "azure", "gcp", "lambda", "s3", "ec2", "glue", "athena",
-    "langchain", "langgraph", "openai", "groq", "pytorch", "tensorflow",
-    "keras", "scikit", "sklearn", "pandas", "numpy", "hugging face",
-    "transformers", "ollama", "vllm", "rag", "faiss", "redis",
-    "figma", "sketch", "photoshop", "illustrator",
-    "salesforce", "hubspot", "google analytics", "ga4", "webflow",
-    "cpa", "pmp", "rn license",
-)
-
-
-def _word_bounded_in(term: str, text: str) -> bool:
-    pat = r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])"
-    return bool(re.search(pat, text))
-
-
-def _extract_gap_list_tools(pristine_missing: str) -> set[str]:
-    """Extract literal tool names present in the Step 1 gap list."""
-    tools: set[str] = set()
-    for line in (pristine_missing or "").splitlines():
-        t = _norm_gap_line(line)
-        if not t:
-            continue
-        if t.startswith("do not feature") or t.startswith("don't feature") or t.startswith("dont feature"):
-            continue
-        for vocab in _GAP_TOOL_VOCAB:
-            if _word_bounded_in(vocab, t):
-                tools.add(vocab)
-        head = re.sub(r"\s*\([^)]*\)\s*$", "", t.split(":", 1)[0]).strip()
-        head_words = [w for w in head.split() if w]
-        if 1 <= len(head_words) <= 2 and len(head) >= 2 and not any(head.startswith(op) for op in _CHIP_OPENERS):
-            tools.add(head)
-    return tools
-
-
-def _note_word_count(normalized_line: str) -> int:
-    cleaned = re.sub(r"^(?:\d+[.)]\s*)+", "", normalized_line or "").strip()
-    return len([w for w in cleaned.split() if w])
-
-
-def _looks_like_confirmed_evidence_bullet(normalized_line: str) -> bool:
-    """True when an ASCII-bullet line reads as user-typed experience rather
-    than a scanner/extension gap chip (first-person claim, completed action,
-    duration/quantified noun phrase, or non-English statement)."""
-    if not normalized_line or _note_word_count(normalized_line) <= 2:
-        return False
-    if any(ord(ch) > 127 and ch.isalpha() for ch in normalized_line):
-        return True
-    if _EVIDENCE_BULLET_DURATION_RE.match(normalized_line) or _EVIDENCE_BULLET_METRIC_RE.search(normalized_line):
-        return True
-    return bool(
-        _EVIDENCE_BULLET_FIRST_PERSON_RE.search(normalized_line)
-        or _EVIDENCE_BULLET_ACTION_RE.match(normalized_line)
-    )
-
-
-def _split_composed_notes(notes: str, pristine_missing: str) -> tuple[str, str]:
-    """Splits the composed step-2 notes into (missing_skills, human_notes).
-
-    The frontend composes ONE string (frontend/src/lib/gaps.ts): typed free
-    text first, then kept chip lines ("- Label" / "- Label: note"), then a
-    final "Do NOT feature: X, Y" line. A line belongs to the GAP channel
-    when it matches a line of the step-1 scanner snapshot (kept-chip
-    matching tolerates a trailing ": user note" annotation), or when it is
-    the "Do NOT feature" directive. Everything else is the user's typed
-    evidence and goes to human_notes (live run 868e406d: the chips were
-    stamped into the evidence channel under the pasted project text, which
-    made the model emit them as user-confirmed Aegis bullets).
-
-    Stale-chip hardening (live request 539f7c1d, Nov 8 2026): the composed
-    string can carry chip lines from a PREVIOUS session whose stale wording
-    no longer matches the current scanner snapshot. They then fell into
-    evidence_lines unchanged - the writer read those GAP descriptions
-    ("Experience with n8n", "MCP servers") as user-confirmed evidence and
-    shipped them verbatim into Summary + Technical Skills; the scrubber
-    (which treats user context as evidence) found nothing to remove, ATS
-    matched the JD's own vocabulary at 100%, and the reviewer capped
-    quality at ~38 - the run-868e406d laundering mechanism re-armed by
-    stale data. Any line the extension serialized as an ASCII bullet
-    therefore stays a GAP line ("research topic, never claim") when it
-    does not match the snapshot either: misclassifying a genuine typed
-    note as a gap topic is the safe failure direction (the writer merely
-    omits it), while classifying a gap chip as evidence is fabrication
-    laundering. Real typed evidence in this app uses "•" bullets or prose
-    paragraphs - the pasted Aegis block of the same run proves the
-    distinction.
-
-    Chip-opener hardening (round 7, runs 25ff4ae5 / 1a8125f0, Nov 12
-    2026): the pasted context carried the scanner's MCP gap phrasings
-    BARE (no "- " bullet). Each run's snapshot matched one variant
-    ("Experience working with MCP ..." / "Direct experience with MCP ..."
-    - the scanner words chips slightly differently per run), so that one
-    went to the gap channel and was declined on-record, while the OTHER
-    variant missed the snapshot, carried no ASCII bullet, and fell into
-    the evidence channel as "user-confirmed experience" - the 868e406d
-    laundering shape, dash-free edition. A line OPENING with the scanner's
-    gap phrasing (_CHIP_OPENERS) is a gap topic whatever the snapshot
-    says, same safe-failure direction as the ASCII rule.
-    """
-    chip_keys: set[str] = set()
-    for line in (pristine_missing or "").splitlines():
-        t = _norm_gap_line(line)
-        if not t:
-            continue
-        chip_keys.add(t)
-        # chips the user annotated ("- Docker: ran containers in coursework"):
-        # also accept the label-only match before the first colon
-        label = t.split(":", 1)[0].strip()
-        if label and len(label) >= 3:
-            chip_keys.add(label)
-    gap_tools = _extract_gap_list_tools(pristine_missing)
-
-    gap_lines: list[str] = []
-    evidence_lines: list[str] = []
-    for line in (notes or "").splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        low_s = s.lower()
-        if low_s.startswith("[confirmed]"):
-            inner = s[len("[confirmed]"):].strip()
-            if inner:
-                evidence_lines.append(inner)
-            continue
-        if low_s.startswith("[gap]"):
-            inner = s[len("[gap]"):].strip()
-            if inner:
-                gap_lines.append(inner)
-            continue
-        n = _norm_gap_line(s)
-        if (n.startswith("do not feature") or n.startswith("don't feature")
-                or n.startswith("dont feature")):
-            gap_lines.append(s)
-            continue
-        if n in chip_keys or n.split(":", 1)[0].strip() in chip_keys:
-            gap_lines.append(s)
-            continue
-        if any(n.startswith(op) for op in _CHIP_OPENERS):
-            # Bare or bulleted chip-shaped lines: the scanner's gap phrasing
-            # without a snapshot match. Gap topic, never evidence.
-            gap_lines.append(s)
-            continue
-        if _note_word_count(n) <= 2:
-            gap_lines.append(s)
-            continue
-        if gap_tools and any(_word_bounded_in(tool, n) for tool in gap_tools):
-            if _is_first_person_sentence(n):
-                evidence_lines.append(s)
-            else:
-                gap_lines.append(s)
-            continue
-        if s.startswith("- ") or s.startswith("* "):
-            # Preserve confirmed user-written bullets ("- I used k8s at work",
-            # "- Built RAG pipelines...") while keeping stale bare/topic chips
-            # ("- Docker", "- Kubernetes basics") on the gap channel.
-            if _looks_like_confirmed_evidence_bullet(n):
-                evidence_lines.append(s)
-            else:
-                gap_lines.append(s)
-            continue
-        evidence_lines.append(s)
-
-    # Exact-normalized dedupe of the gap channel (live run 22e943c6, Nov 11
-    # 2026: a retry after a mid-pipeline crash re-carried chip lines the
-    # crashed attempt had already injected into the checkpoint, doubling the
-    # gap channel the improver reads as research topics). First occurrence
-    # wins; only IDENTICAL lines (after _norm_gap_line) collapse - wording
-    # variants are composed client-side (frontend/src/lib/gaps.ts serializes
-    # fresh per submit) and are unknowable server-side.
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for line in gap_lines:
-        key = _norm_gap_line(line)
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(line)
-    return "\n".join(deduped), "\n".join(evidence_lines)
-
-
 def _resolve_theme(resume_theme: str) -> str:
     """Round 14: resolve the look ONCE (validated against the THEMES
     vocabulary) - per-request value wins; empty falls back to the
@@ -751,7 +501,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                   session: str | None, groq_api_key: str | None = None,
                   include_original: bool = False,
                   resume_theme: str = "",
-                  target_pages: int = 0) -> Iterator[dict]:
+                  target_pages: int = 0,
+                  review_decisions: dict | str | object | None = None) -> Iterator[dict]:
     """Step 2: resumes the interrupted session (or starts fresh).
 
     groq_api_key (optional) honors a client-supplied Groq key - see stream_step1.
@@ -793,10 +544,13 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
     # written into state here is always canonical.
     theme = _resolve_theme(resume_theme)
 
+    parsed_decisions = parse_review_decisions(review_decisions)
+    has_decisions = parsed_decisions is not None and not parsed_decisions.is_empty
+
     with groq_key_override(groq_api_key), RateLimitTracker() as rate_limits:
         premask_resume_name(resume_source)
 
-        if not notes or not notes.strip():
+        if (not notes or not notes.strip()) and not has_decisions:
             yield {"type": "warning",
                    "message": "No missing skills / context provided. Running with auto-detected gaps only."}
 
@@ -878,8 +632,11 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             # lines - chips it can treat as research topics and "Do NOT
             # feature" directives - while human_notes receives the typed
             # evidence the improver is allowed to cite.
-            gap_lines, evidence_lines = _split_composed_notes(
-                notes or "", pristine_missing)
+            gap_lines, evidence_lines = resolve_review_intake(
+                decisions=parsed_decisions,
+                notes=notes or "",
+                pristine_missing=pristine_missing,
+            )
             # MR3: the write is ``update_state`` - probe-calibrated Nov 11:
             # providing the notes as graph INPUT re-enters the graph from the
             # entry point (the apply-run re-ran loader+scanner: one extra

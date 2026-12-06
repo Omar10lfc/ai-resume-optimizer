@@ -12,12 +12,18 @@ import { Onboarding } from "./components/Onboarding";
 import { ToastStack } from "./components/ToastStack";
 import { useToasts } from "./lib/useToasts";
 import { isOnboarded } from "./lib/onboarding";
-import { parseGapSkills } from "./lib/gaps";
+import { parseGapSkills, appendConfirmedGapEvidence } from "./lib/gaps";
 import { isExtension, readWebValue, removeStorageValues, writeStorageValue } from "./lib/storage";
 import { ReviewSkeleton, ResultsSkeleton } from "./components/Skeleton";
 import { runStep1, runStep2, checkProviderHealth, type ProviderHealth } from "./api";
 import { classifyError, type ErrorInfo } from "./lib/errors";
-import type { PipelineStage, OptimizationResult, GapTriageItem } from "./types";
+import type {
+  PipelineStage,
+  OptimizationResult,
+  GapTriageItem,
+  ReviewDecisions,
+  ServerGapItem,
+} from "./types";
 import { FileText, X } from "@phosphor-icons/react";
 
 // Note: mirrors theme options validated by the backend (agent/html_render.py).
@@ -74,6 +80,8 @@ export function App() {
   // straight-through path skips the review dialog entirely.
   const [reviewOpen, setReviewOpen] = useState<boolean>(false);
   const [gapTriage, setGapTriage] = useState<GapTriageItem[]>([]);
+  const [gapItems, setGapItems] = useState<ServerGapItem[]>([]);
+  const reviewDecisionsRef = useRef<ReviewDecisions | null>(null);
 
   const [result, setResult] = useState<OptimizationResult | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
@@ -245,6 +253,9 @@ export function App() {
     setSession("");
     setMissingSkills("");
     setUserNotes("");
+    setGapTriage([]);
+    setGapItems([]);
+    reviewDecisionsRef.current = null;
     setReviewOpen(false);
     setResult(null);
     setShowForm(true);
@@ -287,7 +298,9 @@ export function App() {
         setSession(data.session);
         setMissingSkills(data.missing_skills);
         setGapTriage(data.gap_triage ?? []);
-        const gapCount = parseGapSkills(data.missing_skills).length;
+        setGapItems(data.gap_items ?? []);
+        reviewDecisionsRef.current = null;
+        const gapCount = parseGapSkills(data.missing_skills, data.gap_items).length;
         const scannerOutput = data.missing_skills.trim().length > 0;
         if (gapCount === 0 && !scannerOutput) {
           // Nothing to decide AND the scanner reported nothing → no review
@@ -327,7 +340,10 @@ export function App() {
    * zero-gap auto-run fall back to the ref, which always holds the latest
    * typed context.
    */
-  const handleOptimizeStep2 = (notesArg?: string) => {
+  const handleOptimizeStep2 = (notesArg?: string, decisionsArg?: ReviewDecisions | null) => {
+    if (decisionsArg !== undefined) {
+      reviewDecisionsRef.current = decisionsArg;
+    }
     setErrorInfo(null);
     setWarningMessage(null);
     setNodeLog([]);
@@ -339,6 +355,9 @@ export function App() {
 
     const fd = buildFormData();
     fd.append("notes", notesArg ?? userNotesRef.current);
+    if (reviewDecisionsRef.current) {
+      fd.append("review_decisions", JSON.stringify(reviewDecisionsRef.current));
+    }
     // BB1 Phase B (PB3): ask the server to echo the parsed original in the
     // result so the before/after diff also works for uploaded resumes.
     fd.append("include_diff", "original");
@@ -581,7 +600,8 @@ export function App() {
             userNotes={userNotes}
             setUserNotes={setUserNotes}
             gapTriage={gapTriage}
-            onSubmit={(notes) => handleOptimizeStep2(notes)}
+            gapItems={gapItems}
+            onSubmit={(notes, decisions) => handleOptimizeStep2(notes, decisions)}
             isProcessing={stage === "step2_running"}
           />
         )}
@@ -598,11 +618,14 @@ export function App() {
               onConfirmGapNote={(gap, note) => {
                 const trimmed = note.trim();
                 if (!trimmed) return;
-                const appended = [userNotesRef.current, `- ${gap}: ${trimmed}`]
-                  .filter(Boolean)
-                  .join("\n");
-                setUserNotes(appended);
-                handleOptimizeStep2(appended);
+                const { decisions, notes } = appendConfirmedGapEvidence(
+                  reviewDecisionsRef.current,
+                  userNotesRef.current,
+                  gap,
+                  trimmed,
+                );
+                setUserNotes(notes);
+                handleOptimizeStep2(notes, decisions);
               }}
             />
           </div>

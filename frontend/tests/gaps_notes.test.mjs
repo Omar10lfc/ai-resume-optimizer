@@ -1,153 +1,221 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyFreeNoteLines, composeStep2Notes } from "../src/lib/gaps.ts";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  parseGapSkills,
+  applyLineOverrides,
+  fallbackClassifyLines,
+  buildReviewDecisions,
+  appendConfirmedGapEvidence,
+} from "../src/lib/gaps.ts";
 
-test("classifyFreeNoteLines matches backend rules for noun phrases, non-English, and overrides", () => {
-  const freeText = [
-    "- 2 years of AWS",
-    "- Déployé des API Python sur AWS",
-    "خبرة سنتين في بناء تطبيقات بايثون",
-    "- Docker",
-    "- Experience with n8n",
-    "Built RAG pipelines in Python",
-  ].join("\n");
-
-  const classified = classifyFreeNoteLines(freeText, ["Docker", "Experience with n8n"]);
+test("parseGapSkills uses backend gap_items groups directly and falls back cleanly", () => {
+  const serverItems = [
+    { label: "Experience with n8n", group: "tool" },
+    { label: "Distributed systems", group: "concept" },
+    { label: "Client presentations", group: "general" },
+  ];
+  const parsed = parseGapSkills("- Experience with n8n\n- Distributed systems", serverItems);
   assert.deepEqual(
-    classified.map((c) => c.effectiveClass),
-    ["experience", "experience", "experience", "gap", "gap", "experience"],
+    parsed.map((item) => [item.label, item.group]),
+    [
+      ["Experience with n8n", "tool"],
+      ["Distributed systems", "concept"],
+      ["Client presentations", "general"],
+    ],
   );
 
-  // One-click switch: flip line 3 ('- Docker') -> experience and line 5 ('Built RAG...') -> gap
-  const toggled = classifyFreeNoteLines(freeText, ["Docker", "Experience with n8n"], {
-    3: "experience",
-    5: "gap",
-  });
-  assert.equal(toggled[3].effectiveClass, "experience");
-  assert.equal(toggled[3].overridden, true);
-  assert.equal(toggled[5].effectiveClass, "gap");
-  assert.equal(toggled[5].overridden, true);
-
-  // Unlocking '- Docker' (a gap tool) requires truth confirmation ('I confirm this is true')
-  assert.equal(toggled[3].requiresTruthConfirmation, true);
-  assert.equal(toggled[0].requiresTruthConfirmation, false);
-
-  // Without truth confirmation, composeStep2Notes holds '- Docker' back as [gap]
-  const unconfirmedComposed = composeStep2Notes(
-    freeText,
-    [{ id: "g1", label: "Docker", group: "tool" }],
-    [],
-    { 3: "experience", 5: "gap" },
-    {},
+  const fallback = parseGapSkills("Missing Skills:\n- Custom topic\n- custom topic\n");
+  assert.deepEqual(
+    fallback.map((item) => [item.label, item.group]),
+    [["Custom topic", "general"]],
   );
-  assert.ok(unconfirmedComposed.notes.includes("[gap] - Docker"));
-
-  // Once 'I confirm this is true' is checked for index 3, it ships as [confirmed]
-  const composed = composeStep2Notes(
-    freeText,
-    [{ id: "g1", label: "Docker", group: "tool" }],
-    [],
-    { 3: "experience", 5: "gap" },
-    { 3: true },
-  );
-  assert.ok(composed.notes.includes("[confirmed] - Docker"));
-  assert.ok(composed.notes.includes("[gap] Built RAG pipelines in Python"));
 });
 
-test("bare/1-2 word lines default to gap, full first-person sentences (EN/FR/AR) naming gap tools count as experience, and unlocking gap tools requires truth confirmation", async () => {
-  const fs = await import("node:fs");
-  const path = await import("node:path");
-  const chipLabels = [
-    "Experience with n8n (or similar workflow automation platform)",
-    "Docker",
-    "Direct experience working with MCP servers",
+test("applyLineOverrides updates effectiveClass and truth-confirmation gate cleanly", () => {
+  const backendLines = [
+    {
+      index: 0,
+      raw: "- 2 years of AWS",
+      defaultClass: "experience",
+      effectiveClass: "experience",
+      overridden: false,
+      matchedGapTools: [],
+      requiresTruthConfirmation: false,
+    },
+    {
+      index: 1,
+      raw: "- Docker",
+      defaultClass: "gap",
+      effectiveClass: "gap",
+      overridden: false,
+      matchedGapTools: ["docker"],
+      requiresTruthConfirmation: false,
+    },
+    {
+      index: 2,
+      raw: "I explored MCP servers in a sandbox",
+      defaultClass: "experience",
+      effectiveClass: "experience",
+      overridden: false,
+      matchedGapTools: ["mcp"],
+      requiresTruthConfirmation: true,
+    },
   ];
+
+  // Switching '- Docker' -> experience requires truth confirmation because matchedGapTools=['docker'].
+  // Switching 'I explored MCP...' -> gap clears truth confirmation.
+  const toggled = applyLineOverrides(backendLines, { 1: "experience", 2: "gap" });
+  assert.equal(toggled[0].overridden, false);
+  assert.equal(toggled[1].effectiveClass, "experience");
+  assert.equal(toggled[1].overridden, true);
+  assert.equal(toggled[1].requiresTruthConfirmation, true);
+  assert.equal(toggled[2].effectiveClass, "gap");
+  assert.equal(toggled[2].overridden, true);
+  assert.equal(toggled[2].requiresTruthConfirmation, false);
+});
+
+test("fallbackClassifyLines fails closed by defaulting every line to gap", () => {
+  const offline = fallbackClassifyLines("I explored MCP servers\n\n- 2 years of Docker");
+  assert.equal(offline.length, 2);
+  assert.deepEqual(
+    offline.map((l) => [l.index, l.defaultClass, l.effectiveClass, l.requiresTruthConfirmation]),
+    [
+      [0, "gap", "gap", false],
+      [2, "gap", "gap", false],
+    ],
+  );
+});
+
+test("buildReviewDecisions enforces 'I confirm this is true' gate and structures Step 2 payload", () => {
   const freeText = [
-    "Docker",
-    "Python",
-    "Kubernetes basics",
-    "خبرة بايثون",
-    "API Python",
-    "- 2 years",
-    "- 2 years of Docker",
-    "Déployé des conteneurs Docker en production",
-    "خبرة سنتين في أتمتة n8n",
-    "I explored MCP servers in a sandbox",
-    "J'ai déployé des conteneurs Docker en production",
-    "استخدمت n8n في أتمتة سير العمل بالشركة",
+    "I explored MCP servers in a weekend sandbox",
     "- 2 years of AWS",
-    "- Déployé des API Python sur AWS",
-    "خبرة سنتين في بناء واجهات البرمجة",
+    "- Docker",
   ].join("\n");
 
-  const classified = classifyFreeNoteLines(freeText, chipLabels);
-  assert.deepEqual(
-    classified.map((c) => c.effectiveClass),
-    [
-      "gap",        // Docker (bare name)
-      "gap",        // Python (1 word)
-      "gap",        // Kubernetes basics (2 words)
-      "gap",        // خبرة بايثون (2 Arabic words)
-      "gap",        // API Python (2 French words)
-      "gap",        // - 2 years (2 words)
-      "gap",        // - 2 years of Docker (non-first-person naming gap tool Docker)
-      "gap",        // Déployé des conteneurs Docker... (non-first-person French naming Docker)
-      "gap",        // خبرة سنتين في أتمتة n8n (non-first-person Arabic naming n8n)
-      "experience", // I explored MCP servers in a sandbox (EN first-person sentence naming MCP)
-      "experience", // J'ai déployé des conteneurs Docker en production (FR first-person naming Docker)
-      "experience", // استخدمت n8n في أتمتة سير العمل بالشركة (AR first-person naming n8n)
-      "experience", // - 2 years of AWS (noun phrase, AWS not in gap list)
-      "experience", // - Déployé des API Python sur AWS (French, AWS not in gap list)
-      "experience", // خبرة سنتين في بناء واجهات البرمجة (Arabic, not in gap list)
+  const classified = [
+    {
+      index: 0,
+      raw: "I explored MCP servers in a weekend sandbox",
+      defaultClass: "experience",
+      effectiveClass: "experience",
+      overridden: false,
+      matchedGapTools: ["mcp"],
+      requiresTruthConfirmation: true,
+    },
+    {
+      index: 1,
+      raw: "- 2 years of AWS",
+      defaultClass: "experience",
+      effectiveClass: "experience",
+      overridden: false,
+      matchedGapTools: [],
+      requiresTruthConfirmation: false,
+    },
+    {
+      index: 2,
+      raw: "- Docker",
+      defaultClass: "gap",
+      effectiveClass: "gap",
+      overridden: false,
+      matchedGapTools: ["docker"],
+      requiresTruthConfirmation: false,
+    },
+  ];
+
+  const chips = [
+    { id: "g1", label: "Kubernetes", group: "tool", note: "Used in home lab" },
+    { id: "g2", label: "Terraform", group: "tool" },
+  ];
+
+  // Without checking 'I confirm this is true', MCP line is held back as gap!
+  const unconfirmed = buildReviewDecisions(freeText, chips, ["n8n"], classified, {});
+  assert.deepEqual(unconfirmed.decisions, {
+    confirmed_evidence: ["- 2 years of AWS"],
+    kept_gaps: [
+      "I explored MCP servers in a weekend sandbox",
+      "- Docker",
+      "- Kubernetes: Used in home lab",
+      "- Terraform",
     ],
+    declined_gaps: ["n8n"],
+  });
+  assert.ok(unconfirmed.notes.includes("[gap] I explored MCP servers in a weekend sandbox"));
+  assert.ok(unconfirmed.notes.includes("Do NOT feature: n8n."));
+
+  // Once checked, MCP unlocks into confirmed_evidence cleanly.
+  const confirmed = buildReviewDecisions(freeText, chips, ["n8n"], classified, { 0: true });
+  assert.deepEqual(confirmed.decisions.confirmed_evidence, [
+    "I explored MCP servers in a weekend sandbox",
+    "- 2 years of AWS",
+  ]);
+  assert.deepEqual(confirmed.decisions.kept_gaps, [
+    "- Docker",
+    "- Kubernetes: Used in home lab",
+    "- Terraform",
+  ]);
+  assert.ok(!confirmed.notes.includes("[gap] I explored MCP servers in a weekend sandbox"));
+});
+
+test("appendConfirmedGapEvidence routes post-run confirmations to confirmed_evidence and clears prior gap entry", () => {
+  const prev = {
+    confirmed_evidence: ["Built FastAPI service"],
+    kept_gaps: ["- Direct experience working with MCP servers", "- Docker"],
+    declined_gaps: ["Terraform"],
+  };
+
+  const updated = appendConfirmedGapEvidence(
+    prev,
+    "Built FastAPI service\n- Direct experience working with MCP servers\n- Docker",
+    "Direct experience working with MCP servers",
+    "I built an MCP server at work",
   );
 
-  // First-person sentences unlocking gap tools (indices 9, 10, 11) require 'I confirm this is true'
-  for (const idx of [9, 10, 11]) {
-    assert.equal(classified[idx].requiresTruthConfirmation, true);
+  assert.deepEqual(updated.decisions, {
+    confirmed_evidence: [
+      "Built FastAPI service",
+      "Direct experience working with MCP servers: I built an MCP server at work",
+    ],
+    kept_gaps: ["- Docker"],
+    declined_gaps: ["Terraform"],
+  });
+  assert.ok(
+    updated.notes.includes("[confirmed] Direct experience working with MCP servers: I built an MCP server at work"),
+  );
+
+  // Also preserves free-text raw_notes when invoked on a straight-through run (prev === null).
+  const straightThrough = appendConfirmedGapEvidence(
+    null,
+    "Built analytics dashboards.",
+    "Docker",
+    "Containerized FastAPI app",
+  );
+  assert.deepEqual(straightThrough.decisions, {
+    confirmed_evidence: ["Docker: Containerized FastAPI app"],
+    kept_gaps: [],
+    declined_gaps: [],
+    raw_notes: "Built analytics dashboards.",
+  });
+});
+
+test("frontend gaps module has no regex/vocab mirrors and UI retains truth-confirmation checkboxes", () => {
+  const gapsSrc = fs.readFileSync(path.resolve("src/lib/gaps.ts"), "utf-8");
+  for (const forbidden of [
+    "TOOL_KEYWORDS",
+    "CONCEPT_KEYWORDS",
+    "GAP_TOOL_VOCAB",
+    "CHIP_OPENERS",
+    "ARABIC_FIRST_PERSON_RE",
+    "FRENCH_FIRST_PERSON_RE",
+    "EVIDENCE_FIRST_PERSON_RE",
+  ]) {
+    assert.equal(gapsSrc.includes(forbidden), false, `Found removed mirror symbol: ${forbidden}`);
   }
-  // Non-gap-tool experience lines (indices 12, 13, 14) do NOT require gap-tool confirmation
-  for (const idx of [12, 13, 14]) {
-    assert.equal(classified[idx].requiresTruthConfirmation, false);
-  }
 
-  // Without checking 'I confirm this is true', gap-unlocking lines are held back as [gap]
-  const heldBack = composeStep2Notes(
-    freeText,
-    [
-      { id: "g1", label: "Docker", group: "tool" },
-      { id: "g2", label: "Direct experience working with MCP servers", group: "tool" },
-    ],
-    ["Experience with n8n (or similar workflow automation platform)"],
-    { 6: "experience" }, // also toggled '- 2 years of Docker' to experience without truth check
-    {},
-  );
-  assert.ok(heldBack.notes.includes("[gap] I explored MCP servers in a sandbox"));
-  assert.ok(heldBack.notes.includes("[gap] J'ai déployé des conteneurs Docker en production"));
-  assert.ok(heldBack.notes.includes("[gap] استخدمت n8n في أتمتة سير العمل بالشركة"));
-  assert.ok(heldBack.notes.includes("[gap] - 2 years of Docker"));
-
-  // With truth confirmations checked, all four unlock cleanly
-  const unlocked = composeStep2Notes(
-    freeText,
-    [
-      { id: "g1", label: "Docker", group: "tool" },
-      { id: "g2", label: "Direct experience working with MCP servers", group: "tool" },
-    ],
-    ["Experience with n8n (or similar workflow automation platform)"],
-    { 1: "experience", 6: "experience" },
-    { 6: true, 9: true, 10: true, 11: true },
-  );
-  assert.ok(unlocked.notes.includes("[confirmed] Python"));
-  assert.ok(unlocked.notes.includes("[confirmed] - 2 years of Docker"));
-  assert.ok(!unlocked.notes.includes("[gap] I explored MCP servers in a sandbox"));
-  assert.ok(!unlocked.notes.includes("[gap] J'ai déployé des conteneurs Docker en production"));
-  assert.ok(!unlocked.notes.includes("[gap] استخدمت n8n في أتمتة سير العمل بالشركة"));
-
-  // HumanReviewModal renders the 'I confirm this is true' checkbox
-  const modalSrc = fs.readFileSync(
-    path.resolve("src/components/HumanReviewModal.tsx"),
-    "utf-8",
-  );
+  const modalSrc = fs.readFileSync(path.resolve("src/components/HumanReviewModal.tsx"), "utf-8");
+  const dashboardSrc = fs.readFileSync(path.resolve("src/components/ResultsDashboard.tsx"), "utf-8");
   assert.ok(modalSrc.includes("I confirm this is true"));
+  assert.ok(dashboardSrc.includes("I confirm this is true"));
 });

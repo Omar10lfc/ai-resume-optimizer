@@ -10,14 +10,21 @@ import {
 } from "@phosphor-icons/react";
 import {
   parseGapSkills,
-  composeStep2Notes,
-  classifyFreeNoteLines,
+  applyLineOverrides,
+  fallbackClassifyLines,
+  buildReviewDecisions,
   GROUP_ORDER,
   GROUP_LABELS,
   type GapGroup,
   type NoteLineClass,
 } from "../lib/gaps";
-import type { GapTriageItem } from "../types";
+import { classifyReviewNotes } from "../api";
+import type {
+  ClassifiedNoteLine,
+  GapTriageItem,
+  ReviewDecisions,
+  ServerGapItem,
+} from "../types";
 
 /**
  * Step 1 → step 2 checkpoint UI.
@@ -42,7 +49,13 @@ interface HumanReviewModalProps {
   userNotes: string;
   setUserNotes: (val: string) => void;
   gapTriage?: GapTriageItem[];
-  onSubmit: (notes: string) => void;
+  gapItems?: ServerGapItem[];
+  classifyNotes?: (
+    freeText: string,
+    chipLabels: string[],
+    signal?: AbortSignal,
+  ) => Promise<ClassifiedNoteLine[]>;
+  onSubmit: (notes: string, decisions: ReviewDecisions) => void;
   isProcessing: boolean;
 }
 
@@ -59,6 +72,8 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   userNotes,
   setUserNotes,
   gapTriage,
+  gapItems,
+  classifyNotes = classifyReviewNotes,
   onSubmit,
   isProcessing,
 }) => {
@@ -70,21 +85,29 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     return map;
   }, [gapTriage]);
   const [chips, setChips] = useState<EditorChip[]>(() =>
-    parseGapSkills(missingSkills).map((g) => ({ ...g, removed: false }))
+    parseGapSkills(missingSkills, gapItems).map((g) => ({ ...g, removed: false }))
   );
   // Re-parse only when THE LIST ACTUALLY CHANGES (fresh Step 1 run), using the
   // render-phase derived-state idiom React documents for prop-derived lists.
   const [freeNotes, setFreeNotes] = useState(userNotes);
   const [lineOverrides, setLineOverrides] = useState<Record<number, NoteLineClass>>({});
   const [truthConfirmed, setTruthConfirmed] = useState<Record<number, boolean>>({});
+  const [serverClassified, setServerClassified] = useState<ClassifiedNoteLine[]>([]);
+  const [isClassifying, setIsClassifying] = useState(() => Boolean(userNotes.trim()));
+  const [classifyOffline, setClassifyOffline] = useState(false);
   const [lastRemoved, setLastRemoved] = useState<EditorChip | null>(null);
   const [lastRaw, setLastRaw] = useState(missingSkills);
-  if (missingSkills !== lastRaw) {
+  const [lastGapItems, setLastGapItems] = useState(gapItems);
+  if (missingSkills !== lastRaw || gapItems !== lastGapItems) {
     setLastRaw(missingSkills);
-    setChips(parseGapSkills(missingSkills).map((g) => ({ ...g, removed: false })));
+    setLastGapItems(gapItems);
+    setChips(parseGapSkills(missingSkills, gapItems).map((g) => ({ ...g, removed: false })));
     setFreeNotes(userNotes); // fresh run: adopt whatever App holds (reset ⇒ "")
     setLineOverrides({});
     setTruthConfirmed({});
+    setServerClassified([]);
+    setIsClassifying(Boolean(userNotes.trim()));
+    setClassifyOffline(false);
     setLastRemoved(null);
   }
 
@@ -155,15 +178,56 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     setNoteValue("");
   }, [noteId, noteValue]);
 
-  const classifiedFreeLines = useMemo(
-    () =>
-      classifyFreeNoteLines(
-        freeNotes,
-        chips.map((c) => c.label),
-        lineOverrides
-      ),
-    [freeNotes, chips, lineOverrides]
+  const chipLabelsKey = useMemo(
+    () => JSON.stringify(chips.map((c) => c.label)),
+    [chips]
   );
+
+  useEffect(() => {
+    if (!freeNotes.trim()) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const labels: string[] = JSON.parse(chipLabelsKey);
+      void classifyNotes(freeNotes, labels, controller.signal)
+        .then((lines) => {
+          if (controller.signal.aborted) return;
+          setServerClassified(lines);
+          setClassifyOffline(false);
+          setIsClassifying(false);
+        })
+        .catch((err: unknown) => {
+          if (
+            controller.signal.aborted ||
+            (err instanceof DOMException && err.name === "AbortError")
+          ) {
+            return;
+          }
+          setServerClassified(fallbackClassifyLines(freeNotes));
+          setClassifyOffline(true);
+          setIsClassifying(false);
+        });
+    }, 150);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [freeNotes, chipLabelsKey, classifyNotes]);
+
+  const effectiveServerLines = useMemo(
+    () => (freeNotes.trim() ? serverClassified : []),
+    [freeNotes, serverClassified]
+  );
+
+  const classifiedFreeLines = useMemo(
+    () => applyLineOverrides(effectiveServerLines, lineOverrides),
+    [effectiveServerLines, lineOverrides]
+  );
+
+  const classifyingNow = Boolean(freeNotes.trim()) && isClassifying;
 
   const toggleLineClass = useCallback((index: number, current: NoteLineClass) => {
     const next: NoteLineClass = current === "experience" ? "gap" : "experience";
@@ -176,20 +240,20 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   );
 
   const handleSubmit = () => {
-    if (hasUnconfirmedGapUnlock) return;
+    if (hasUnconfirmedGapUnlock || classifyingNow) return;
     const kept = chips.filter((c) => !c.removed);
     const removedLabels = chips.filter((c) => c.removed).map((c) => c.label);
-    const { notes: composed } = composeStep2Notes(
+    const { notes: composed, decisions } = buildReviewDecisions(
       freeNotes,
       kept,
       removedLabels,
-      lineOverrides,
+      classifiedFreeLines,
       truthConfirmed
     );
-    // Sync state (for retries/reload persistence) AND pass the string through
-    // directly — the submit must never depend on the not-yet-committed state.
+    // Sync state (for retries/reload persistence) AND pass structured decisions
+    // + readable notes directly — submit must never depend on committed state.
     setUserNotes(composed);
-    onSubmit(composed);
+    onSubmit(composed, decisions);
   };
 
   const chipKeyboard = (chip: EditorChip) => (e: React.KeyboardEvent) => {
@@ -423,14 +487,33 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
           rows={4}
           value={freeNotes}
           onChange={(e) => {
-            setFreeNotes(e.target.value);
+            const val = e.target.value;
+            setFreeNotes(val);
             setLineOverrides({});
             setTruthConfirmed({});
+            if (!val.trim()) {
+              setServerClassified([]);
+              setClassifyOffline(false);
+              setIsClassifying(false);
+            } else {
+              setIsClassifying(true);
+            }
           }}
           placeholder="Projects, courses, or hands-on context for the gaps above..."
           disabled={isProcessing}
           className="input font-mono resize-none"
         />
+
+        {classifyingNow && (
+          <p className="mt-2 text-2xs text-ink-3 font-mono" role="status">
+            Classifying note lines...
+          </p>
+        )}
+        {classifyOffline && freeNotes.trim() !== "" && (
+          <p className="mt-2 text-2xs text-warn" role="status">
+            Backend classifier unreachable — lines default to Gap (click any line below to switch).
+          </p>
+        )}
 
         {classifiedFreeLines.length > 0 && (
           <div className="mt-2.5 p-2.5 rounded-md2 bg-inset border border-line space-y-1.5" aria-label="Note line classification">
@@ -500,7 +583,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
         <button
           type="button"
           onClick={handleSubmit}
-          disabled={isProcessing || hasUnconfirmedGapUnlock}
+          disabled={isProcessing || hasUnconfirmedGapUnlock || classifyingNow}
           className="btn btn-primary w-full sm:w-auto"
         >
           {isProcessing ? (

@@ -2,8 +2,10 @@ import { isExtension } from "./lib/storage";
 import type {
   ApplicationDetail,
   ApplicationSummary,
+  ClassifiedNoteLine,
   GapTriageItem,
   OptimizationResult,
+  ServerGapItem,
 } from "./types";
 interface StreamCallbacks<T> {
   onStatus: (message: string, node?: string) => void;
@@ -301,9 +303,39 @@ async function consumeSSE<T>(
   }
 }
 
+export async function classifyReviewNotes(
+  freeText: string,
+  chipLabels: string[],
+  signal?: AbortSignal
+): Promise<ClassifiedNoteLine[]> {
+  const { baseUrl, headers } = await getRequestConfig();
+  const res = await fetch(`${baseUrl}/api/v1/review/classify`, {
+    method: "POST",
+    headers: {
+      ...headers,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      free_text: freeText,
+      chip_labels: chipLabels,
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(`Classification failed with status ${res.status}`);
+  }
+  const data = (await res.json()) as { lines?: ClassifiedNoteLine[] };
+  return data.lines ?? [];
+}
+
 export async function runStep1(
   formData: FormData,
-  callbacks: StreamCallbacks<{ session: string; missing_skills: string; gap_triage?: GapTriageItem[] }>
+  callbacks: StreamCallbacks<{
+    session: string;
+    missing_skills: string;
+    gap_triage?: GapTriageItem[];
+    gap_items?: ServerGapItem[];
+  }>
 ) {
   try {
     const { baseUrl, headers } = await getRequestConfig();

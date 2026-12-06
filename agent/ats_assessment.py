@@ -40,19 +40,11 @@ from .tool_claims import (
     classify_gap_triage,
     matching_tools,
 )
+from .review_intake import CHIP_OPENERS
 
 LOW_FIT_ATS_THRESHOLD: float = 15.0
 
 _LOCAL_PATH_OR_URL_RE = re.compile(r"^(?:https?://|[a-zA-Z]:\\|/)")
-
-_GAP_CHIP_OPENERS = (
-    "experience working with", "direct experience", "hands-on",
-    "hands on", "experience with", "experience in", "experience of",
-    "familiarity with", "familiar with", "working knowledge",
-    "knowledge of", "comfortable with", "proficient in", "proficient with",
-    "proficiency in", "proficiency with", "exposure to", "understanding of",
-    "awareness of",
-)
 
 
 @dataclass(frozen=True)
@@ -141,7 +133,7 @@ def _gap_short_label(gap: str, matched_kws: list[str]) -> str:
 
     stripped = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
     low = stripped.lower()
-    for opener in _GAP_CHIP_OPENERS:
+    for opener in CHIP_OPENERS:
         if low.startswith(opener + " "):
             stripped = stripped[len(opener):].strip()
             break

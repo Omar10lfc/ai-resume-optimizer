@@ -37,6 +37,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 from starlette.status import (HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND,
                               HTTP_413_CONTENT_TOO_LARGE,
@@ -46,6 +47,7 @@ from agent import config as agent_config
 from agent import logging_config
 from agent.llms import _groq_models_status
 from agent.nodes.pdf_exporter import export_documents
+from agent.review_intake import classify_note_lines, parse_review_decisions
 from server import profile_store, run_store, runners
 
 # ---------------------------------------------------------------------------
@@ -98,6 +100,12 @@ AUTH_CREDENTIALS = _load_auth()
 
 # Header carrying a client's own Groq key (browser-extension BYOK support).
 _CLIENT_GROQ_KEY_HEADER = "X-Groq-Api-Key"
+
+
+class _ClassifyNotesRequest(BaseModel):
+    free_text: str = ""
+    chip_labels: list[str] = Field(default_factory=list)
+    overrides: dict[str, str] = Field(default_factory=dict)
 
 
 def _client_groq_key(request: Request) -> str | None:
@@ -398,12 +406,38 @@ def create_app() -> FastAPI:
             _wrapped_pipeline(gen, temp),
             media_type="text/event-stream", headers=_SSE_HEADERS)
 
+    @app.post("/api/v1/review/classify")
+    def classify_review(payload: _ClassifyNotesRequest) -> dict:
+        if len(payload.free_text or "") > agent_config.MAX_NOTES_CHARS:
+            raise HTTPException(
+                HTTP_413_CONTENT_TOO_LARGE,
+                f"Notes exceed the {agent_config.MAX_NOTES_CHARS} character limit.",
+            )
+        if len(payload.chip_labels) > 200:
+            raise HTTPException(
+                HTTP_400_BAD_REQUEST,
+                "chip_labels exceeds the 200 item limit.",
+            )
+        parsed_overrides: dict[int, str] = {}
+        for k, v in (payload.overrides or {}).items():
+            try:
+                parsed_overrides[int(k)] = v
+            except (TypeError, ValueError):
+                continue
+        lines = classify_note_lines(
+            payload.free_text,
+            payload.chip_labels,
+            parsed_overrides or None,
+        )
+        return {"lines": [line.to_dict() for line in lines]}
+
     @app.post("/api/v1/step2")
     def step2(request: Request,
               job_description: str = Form(...),
               resume_text: str = Form(""),
               resume_file: UploadFile | None = File(None),
               notes: str = Form(""),
+              review_decisions: str = Form(""),
               session: str = Form(""),
               resume_theme: str = Form(""),
               target_pages: int = Form(0),
@@ -420,10 +454,29 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 HTTP_413_CONTENT_TOO_LARGE,
                 f"Notes exceed the {agent_config.MAX_NOTES_CHARS} character limit.")
+        if len(review_decisions or "") > agent_config.MAX_NOTES_CHARS * 2:
+            raise HTTPException(
+                HTTP_413_CONTENT_TOO_LARGE,
+                "review_decisions payload exceeds character limit.",
+            )
+        try:
+            parsed_decisions = (
+                parse_review_decisions(review_decisions)
+                if (review_decisions or "").strip()
+                else None
+            )
+        except ValueError as exc:
+            raise HTTPException(HTTP_400_BAD_REQUEST, str(exc)) from None
         session = _safeguard_session(session)
+        step2_params = inspect.signature(runners.stream_step2).parameters
+        accepts_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in step2_params.values()
+        )
         stream_kwargs = {}
-        if "target_pages" in inspect.signature(runners.stream_step2).parameters:
+        if "target_pages" in step2_params or accepts_varkw:
             stream_kwargs["target_pages"] = target_pages
+        if "review_decisions" in step2_params or accepts_varkw:
+            stream_kwargs["review_decisions"] = parsed_decisions
         gen = runners.stream_step2(job_description,
                                    runners.resolve_resume_source(resume_path, resume_text),
                                    notes, session, groq_api_key=_client_groq_key(request),

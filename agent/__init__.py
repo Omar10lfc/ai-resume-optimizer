@@ -25,6 +25,12 @@ _EXPORT_GROUPS = {
         "AtsAssessment", "LOW_FIT_ATS_THRESHOLD",
         "assess_ats", "project_ats_metrics", "evaluate_polish_gate",
     ),
+    ".review_intake": (
+        "ReviewDecisions", "ClassifiedNoteLine",
+        "CANONICAL_TOOL_VOCAB", "CHIP_OPENERS",
+        "parse_gap_items", "classify_note_lines", "split_composed_notes",
+        "parse_review_decisions", "resolve_review_intake",
+    ),
     ".match": ("compute_requirement_match_table",),
     ".bullet_impact": ("compute_bullet_impact", "grade_bullet"),
     ".bullet_sources": ("compute_bullet_sources",),
@@ -82,7 +88,7 @@ _LAZY_EXPORTS = {
 }
 
 _SUBMODULES = frozenset({
-    "state", "helpers", "ats", "ats_assessment", "match", "bullet_impact", "bullet_sources",
+    "state", "helpers", "ats", "ats_assessment", "review_intake", "match", "bullet_impact", "bullet_sources",
     "url_fetch", "latex_render", "resume_parser", "html_render", "config",
     "tracing", "llms", "nodes", "provider", "resume_units", "graphs",
     "tool_claims", "pdf_verify", "trim", "db_utils",
@@ -111,6 +117,10 @@ __all__ = [
     # Deep ATS assessment & polish-gate module
     "AtsAssessment", "LOW_FIT_ATS_THRESHOLD", "assess_ats", "project_ats_metrics",
     "evaluate_polish_gate",
+    # Deep review-intake & single-source note classification module
+    "ReviewDecisions", "ClassifiedNoteLine", "CANONICAL_TOOL_VOCAB", "CHIP_OPENERS",
+    "parse_gap_items", "classify_note_lines", "split_composed_notes",
+    "parse_review_decisions", "resolve_review_intake",
     # MR2 requirement match table
     "compute_requirement_match_table",
     "compute_bullet_impact",
