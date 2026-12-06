@@ -32,9 +32,8 @@ def test_any_tool_use_failed_treated_as_refusal_retries_once_then_falls_back_to_
     repo = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(repo / "scripts"))
     from corpus_data import SYNTHETIC_RESUMES, TECH_JDS
-    from agent import llms as agent_llms
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, _is_schema_refused, use_gateway
     from agent.nodes.reviewer import reviewer_node
-    from agent.provider import _is_schema_refused
 
     exc = _generic_tool_use_failed_exc()
     assert _is_schema_refused(exc) is True
@@ -64,18 +63,16 @@ def test_any_tool_use_failed_treated_as_refusal_retries_once_then_falls_back_to_
                 content='{"score": 42, "feedback": "Add quantified outcomes to the two sparse bullets.", "sections": ["Experience"]}'
             )
 
-    monkeypatch.setattr(agent_llms, "reviewer_model", lambda: Primary120B())
-    monkeypatch.setattr(agent_llms, "llm_fast", Fast20B())
-
-    out = reviewer_node({
-        "resume_text": SYNTHETIC_RESUMES["08_sparse_bullets"],
-        "optimized_resume": SYNTHETIC_RESUMES["08_sparse_bullets"],
-        "job_text": TECH_JDS["jd_mid_mlops_agent"],
-        "human_notes": "",
-        "declined_requests": [],
-        "guardrail_warnings": [],
-        "scrub_removals": [],
-    })
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(reviewer=Primary120B(), fast=Fast20B()))):
+        out = reviewer_node({
+            "resume_text": SYNTHETIC_RESUMES["08_sparse_bullets"],
+            "optimized_resume": SYNTHETIC_RESUMES["08_sparse_bullets"],
+            "job_text": TECH_JDS["jd_mid_mlops_agent"],
+            "human_notes": "",
+            "declined_requests": [],
+            "guardrail_warnings": [],
+            "scrub_removals": [],
+        })
     assert events == ["primary_tool", "primary_prompt_retry", "fast_fallback"]
     assert out["review_failed"] is False
     assert out["reviewer_model"] == "openai/gpt-oss-20b"

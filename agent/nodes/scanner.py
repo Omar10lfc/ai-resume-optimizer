@@ -1,6 +1,6 @@
 """NODE 1: Scanner - analyzes gaps between resume and job."""
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
-from .. import llms as _llms
+from ..llm_gateway import default_gateway
 from ..helpers import _safe_print, _safe_truncate, _tame_unicode_bullets
 from ..tool_claims import classify_gap_triage
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -23,14 +23,18 @@ def scanner_node(state: AgentState):
 
     Return ONLY a bulleted list of the missing skills.
     """
-    response = _llms.llm_strict.invoke([
-        SystemMessage(content=SYSTEM_GUARDRAIL),
-        HumanMessage(content=prompt),
-    ])
+    response = default_gateway().invoke_text(
+        "strict",
+        [
+            SystemMessage(content=SYSTEM_GUARDRAIL),
+            HumanMessage(content=prompt),
+        ],
+        label="scanner",
+    )
     # Tame web-sourced Unicode before the text reaches any consumer: gap
     # chips, ATS text spans, and notes all assume plain ASCII separators.
     # Live-run evidence (Nov 6 2026): "Claude\u202fCode" / "Hands\u2011on".
-    missing = _tame_unicode_bullets(str(response.content))
+    missing = _tame_unicode_bullets(response.text)
     gap_triage = classify_gap_triage(
         missing,
         state.get("resume_text") or "",

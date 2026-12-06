@@ -11,9 +11,14 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 
 import agent.config as cfg
-import agent.llms as llms_mod
+from agent.llm_gateway import (
+    FakeProviderAdapter,
+    LLMGateway,
+    LiveProviderAdapter,
+    TokenUsageTracker,
+    use_gateway,
+)
 from agent.nodes import polisher as polisher_mod
-from agent.provider import TokenUsageTracker
 
 
 _PARENT_SPAN_VAR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -44,12 +49,10 @@ class _RecordingChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
-def test_polisher_threadpool_propagates_contextvars_and_tokens(monkeypatch):
+def test_polisher_threadpool_propagates_contextvars_and_tokens():
     """Multi-section polisher ThreadPoolExecutor must copy contextvars into
     each worker so LangSmith parent spans and TokenUsageTracker propagate."""
     fake = _RecordingChatModel()
-    monkeypatch.setattr(llms_mod, "llm_creative", fake)
-
     tracker = TokenUsageTracker()
     state = {
         "resume_text": (
@@ -70,17 +73,18 @@ def test_polisher_threadpool_propagates_contextvars_and_tokens(monkeypatch):
         "iteration": 1,
     }
 
-    token = _PARENT_SPAN_VAR.set("parent-trace-xyz")
-    try:
-        RunnableLambda(polisher_mod.polisher_node).invoke(
-            state,
-            config={
-                "callbacks": [tracker],
-                "metadata": {"langgraph_node": "polisher"},
-            },
-        )
-    finally:
-        _PARENT_SPAN_VAR.reset(token)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=fake))):
+        token = _PARENT_SPAN_VAR.set("parent-trace-xyz")
+        try:
+            RunnableLambda(polisher_mod.polisher_node).invoke(
+                state,
+                config={
+                    "callbacks": [tracker],
+                    "metadata": {"langgraph_node": "polisher"},
+                },
+            )
+        finally:
+            _PARENT_SPAN_VAR.reset(token)
 
     assert len(fake.seen_spans) == 2
     assert fake.seen_spans == ["parent-trace-xyz", "parent-trace-xyz"]
@@ -110,7 +114,6 @@ def test_polisher_reasoning_effort_defaults_to_empty_and_is_env_overridable(monk
 def test_polisher_logs_per_section_timing_to_trace_metadata(monkeypatch):
     """Issue 4B: polisher records per-section elapsed timings in state and active trace metadata."""
     fake = _RecordingChatModel()
-    monkeypatch.setattr(llms_mod, "llm_creative", fake)
 
     captured_meta: list[dict] = []
 
@@ -139,7 +142,8 @@ def test_polisher_logs_per_section_timing_to_trace_metadata(monkeypatch):
         "feedback_sections": ["Professional Summary", "Experience"],
         "iteration": 1,
     }
-    out = polisher_mod.polisher_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=fake))):
+        out = polisher_mod.polisher_node(state)
     timings = out.get("polisher_timings")
     assert isinstance(timings, dict)
     assert set(timings.keys()) == {"Professional Summary", "Experience"}
@@ -166,7 +170,8 @@ def test_reviewer_timeout_and_fast_fallback(monkeypatch):
         monkeypatch.delenv("REVIEWER_TIMEOUT_SECONDS", raising=False)
         importlib.reload(cfg)
     assert cfg.REVIEWER_TIMEOUT_SECONDS < cfg.LLM_TIMEOUT_SECONDS
-    assert hasattr(llms_mod, "reviewer_model")
+    rev_chain = LiveProviderAdapter().get_model("reviewer")
+    assert getattr(rev_chain.runnable, "request_timeout", None) == cfg.REVIEWER_TIMEOUT_SECONDS
 
     strict_calls = []
     fast_calls = []
@@ -191,18 +196,16 @@ def test_reviewer_timeout_and_fast_fallback(monkeypatch):
                     )
             return _S()
 
-    monkeypatch.setattr(llms_mod, "llm_strict", TimedOutStrict())
-    monkeypatch.setattr(llms_mod, "llm_fast", FastFallback())
-
-    out = reviewer_node({
-        "resume_text": "# Alex Chen\n## Experience\n- Built Python APIs.\n",
-        "optimized_resume": "# Alex Chen\n## Experience\n- Built Python APIs.\n",
-        "job_text": "## Requirements\n- Python APIs\n",
-        "human_notes": "",
-        "declined_requests": [],
-        "guardrail_warnings": [],
-        "scrub_removals": [],
-    })
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(strict=TimedOutStrict(), fast=FastFallback()))):
+        out = reviewer_node({
+            "resume_text": "# Alex Chen\n## Experience\n- Built Python APIs.\n",
+            "optimized_resume": "# Alex Chen\n## Experience\n- Built Python APIs.\n",
+            "job_text": "## Requirements\n- Python APIs\n",
+            "human_notes": "",
+            "declined_requests": [],
+            "guardrail_warnings": [],
+            "scrub_removals": [],
+        })
     assert len(strict_calls) == 1
     assert len(fast_calls) == 1
     assert out["review_failed"] is False
@@ -243,18 +246,16 @@ def test_reviewer_records_model_in_trace_metadata_and_result_payload(monkeypatch
                     return ReviewOutput(score=81, feedback="Tighten bullets.", sections=["Experience"])
             return _S()
 
-    monkeypatch.setattr(llms_mod, "llm_strict", _NamedStrict())
-    monkeypatch.setattr(llms_mod, "llm_fast", _NamedFast())
-
-    out = reviewer_node({
-        "resume_text": "# Alex\n## Experience\n- Built APIs.\n",
-        "optimized_resume": "# Alex\n## Experience\n- Built APIs.\n",
-        "job_text": "## Requirements\n- APIs\n",
-        "human_notes": "",
-        "declined_requests": [],
-        "guardrail_warnings": [],
-        "scrub_removals": [],
-    })
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(strict=_NamedStrict(), fast=_NamedFast()))):
+        out = reviewer_node({
+            "resume_text": "# Alex\n## Experience\n- Built APIs.\n",
+            "optimized_resume": "# Alex\n## Experience\n- Built APIs.\n",
+            "job_text": "## Requirements\n- APIs\n",
+            "human_notes": "",
+            "declined_requests": [],
+            "guardrail_warnings": [],
+            "scrub_removals": [],
+        })
     assert out["reviewer_model"] == "fast-fallback-model"
     assert out["reviewer_method"] == "fast_fallback"
     assert out["reviewer_fallback_used"] is True
@@ -316,7 +317,7 @@ def test_polish_skipped_when_every_remaining_gap_is_needs_user_input():
     assert should_polish_low_q is True
 
 
-def test_reviewer_tool_refusal_retries_primary_120b_before_fast_fallback(monkeypatch):
+def test_reviewer_tool_refusal_retries_primary_120b_before_fast_fallback():
     """Item 6: on Groq tool_use_failed refusal, retry once on the same 120b
     primary model (prompt-schema) before falling back to llm_fast."""
     from langchain_core.messages import AIMessage
@@ -345,18 +346,17 @@ def test_reviewer_tool_refusal_retries_primary_120b_before_fast_fallback(monkeyp
             fast_calls.append(messages)
             return AIMessage(content='{"score": 70, "feedback": "Fallback.", "sections": []}')
 
-    monkeypatch.setattr(llms_mod, "llm_strict", RefusingPrimary120B())
-    monkeypatch.setattr(llms_mod, "llm_fast", NeverCalledFast())
-
-    out = reviewer_node({
-        "resume_text": "# Alex\n## Experience\n- Built Python APIs.\n",
-        "optimized_resume": "# Alex\n## Experience\n- Built Python APIs.\n",
-        "job_text": "## Requirements\n- Python APIs\n",
-        "human_notes": "",
-        "declined_requests": [],
-        "guardrail_warnings": [],
-        "scrub_removals": [],
-    })
+    adapter = FakeProviderAdapter(strict=RefusingPrimary120B(), fast=NeverCalledFast())
+    with use_gateway(LLMGateway(adapter=adapter)):
+        out = reviewer_node({
+            "resume_text": "# Alex\n## Experience\n- Built Python APIs.\n",
+            "optimized_resume": "# Alex\n## Experience\n- Built Python APIs.\n",
+            "job_text": "## Requirements\n- Python APIs\n",
+            "human_notes": "",
+            "declined_requests": [],
+            "guardrail_warnings": [],
+            "scrub_removals": [],
+        })
     assert len(primary_plain_calls) == 1
     assert len(fast_calls) == 0
     assert out["reviewer_model"] == "openai/gpt-oss-120b"
@@ -365,7 +365,7 @@ def test_reviewer_tool_refusal_retries_primary_120b_before_fast_fallback(monkeyp
     assert out["llm_quality_score"] == 86
 
 
-def test_reviewer_tool_refusal_falls_back_to_llm_fast_after_primary_retry_fails(monkeypatch):
+def test_reviewer_tool_refusal_falls_back_to_llm_fast_after_primary_retry_fails():
     """If the same-model prompt-schema retry on 120b fails, THEN fall back to llm_fast."""
     from langchain_core.messages import AIMessage
     from agent.nodes.reviewer import reviewer_node
@@ -393,18 +393,17 @@ def test_reviewer_tool_refusal_falls_back_to_llm_fast_after_primary_retry_fails(
             order.append("20b_plain")
             return AIMessage(content='{"score": 78, "feedback": "Add metrics.", "sections": ["Experience"]}')
 
-    monkeypatch.setattr(llms_mod, "llm_strict", DoubleFailingPrimary120B())
-    monkeypatch.setattr(llms_mod, "llm_fast", WorkingFast20B())
-
-    out = reviewer_node({
-        "resume_text": "# Alex\n## Experience\n- Built Python APIs.\n",
-        "optimized_resume": "# Alex\n## Experience\n- Built Python APIs.\n",
-        "job_text": "## Requirements\n- Python APIs\n",
-        "human_notes": "",
-        "declined_requests": [],
-        "guardrail_warnings": [],
-        "scrub_removals": [],
-    })
+    adapter = FakeProviderAdapter(strict=DoubleFailingPrimary120B(), fast=WorkingFast20B())
+    with use_gateway(LLMGateway(adapter=adapter)):
+        out = reviewer_node({
+            "resume_text": "# Alex\n## Experience\n- Built Python APIs.\n",
+            "optimized_resume": "# Alex\n## Experience\n- Built Python APIs.\n",
+            "job_text": "## Requirements\n- Python APIs\n",
+            "human_notes": "",
+            "declined_requests": [],
+            "guardrail_warnings": [],
+            "scrub_removals": [],
+        })
     assert order == ["120b_tool", "120b_plain", "20b_plain"]
     assert out["reviewer_model"] == "openai/gpt-oss-20b"
     assert out["reviewer_method"] == "json_schema_fallback"

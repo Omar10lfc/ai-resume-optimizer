@@ -1,14 +1,13 @@
 """NODE 4: ATS Check - deterministic keyword match + semantic verification + composite score."""
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted, SemanticReview
-from .. import llms as _llms
 from ..config import ATS_SCORE_WEIGHT, BEST_OF_REVIEWER_MARGIN, LLM_SCORE_WEIGHT
 from ..ats import compute_ats_match
 from ..ats_assessment import assess_ats, evaluate_polish_gate
 from ..helpers import _safe_print, _safe_truncate
+from ..llm_gateway import default_gateway
 from ..resume_normalization import normalize_markdown_links
 from ..bullet_impact import compute_bullet_impact
 from ..bullet_sources import compute_bullet_sources
-from ..provider import invoke_structured_with_repair
 from langchain_core.messages import HumanMessage, SystemMessage
 
 # Bump when the semantic-verification prompt or policy changes materially.
@@ -41,11 +40,15 @@ def _semantic_verify_missing(resume_text: str, missing_keywords: list[str],
         # ATS semantic check). One repair attempt showing the model its own
         # answer + the schema before degrading to "keep keywords as
         # missing" - the safe failure direction.
-        review, _ = invoke_structured_with_repair(
-            _llms.llm_fast, SemanticReview, [
+        review = default_gateway().invoke_structured(
+            "fast",
+            SemanticReview,
+            [
                 SystemMessage(content=SYSTEM_GUARDRAIL),
                 HumanMessage(content=prompt),
-            ], label="ats-semantic")
+            ],
+            label="ats-semantic",
+        ).value
         expressed = {v.keyword.strip().lower() for v in review.verdicts
                      if not v.genuinely_missing}
         _safe_print(f"-> Semantic matches: {len(expressed)} expressed")  # Item 10: keyword text not logged

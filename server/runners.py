@@ -43,9 +43,8 @@ from agent import config as agent_config
 from agent.ats_assessment import project_ats_metrics
 from agent.helpers import _safe_truncate
 from agent.html_render import DEFAULT_THEME, THEMES
-from agent.llms import groq_key_override
+from agent.llm_gateway import RateLimitTracker, TokenUsageTracker, groq_key_override
 from agent.posting_guard import summarize_findings
-from agent.provider import RateLimitTracker, TokenUsageTracker
 from agent.review_intake import (
     parse_gap_items,
     parse_review_decisions,

@@ -21,8 +21,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 from corpus_data import FINANCE_JDS, TECH_JDS, load_corpus_resumes  # noqa: E402
 from agent import config as cfg  # noqa: E402
-from agent import llms as _llms  # noqa: E402
-from agent.nodes.reviewer import _resolve_model_name, reviewer_node  # noqa: E402
+from agent.llm_gateway import default_gateway, resolve_model_name  # noqa: E402
+from agent.nodes.reviewer import reviewer_node  # noqa: E402
 from agent.nodes.scanner import scanner_node  # noqa: E402
 
 
@@ -31,7 +31,9 @@ def main() -> None:
         raise RuntimeError("Valid GROQ_API_KEY required to run LLM baseline.")
 
     resumes = load_corpus_resumes()
-    scanner_model_name = _resolve_model_name(_llms.llm_strict, default=_llms._PRIMARY_MODEL)
+    scanner_model_name = resolve_model_name(
+        default_gateway().get_model("strict"), default=cfg._PRIMARY_MODEL
+    )
     rows = []
 
     for r_name, md in resumes.items():

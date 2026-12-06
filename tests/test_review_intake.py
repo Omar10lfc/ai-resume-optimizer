@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage  # noqa: E402
 import agent  # noqa: E402
 import agent.ats_assessment  # noqa: E402
 import agent.config  # noqa: E402
-import agent.llms  # noqa: E402
+from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway  # noqa: E402
 import agent.review_intake as review_intake  # noqa: E402
 import agent.tool_claims as tool_claims  # noqa: E402
 import agent.tracing  # noqa: E402
@@ -102,11 +102,15 @@ class _FakeFastLLM:
 
 @pytest.fixture
 def fake_llms(monkeypatch):
-    monkeypatch.setattr(agent.llms, "llm_strict", _FakeStrictLLM())
-    monkeypatch.setattr(agent.llms, "llm_creative", _FakeCreativeLLM())
-    monkeypatch.setattr(agent.llms, "llm_fast", _FakeFastLLM())
     monkeypatch.setattr(agent.tracing, "_KNOWN_NAMES", [])
     monkeypatch.setattr(agent.tracing, "_NAME_MASKS", None)
+    adapter = FakeProviderAdapter(
+        strict=_FakeStrictLLM(),
+        creative=_FakeCreativeLLM(),
+        fast=_FakeFastLLM(),
+    )
+    with use_gateway(LLMGateway(adapter=adapter)):
+        yield adapter
 
 
 @pytest.fixture

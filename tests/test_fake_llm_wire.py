@@ -39,7 +39,11 @@ from langchain_groq import ChatGroq  # noqa: E402
 
 import agent  # noqa: E402
 import agent.config  # noqa: E402
-import agent.llms  # noqa: E402
+from agent.llm_gateway import (  # noqa: E402
+    FakeProviderAdapter,
+    LLMGateway,
+    use_gateway,
+)
 from agent.nodes.improver import CONTEXT_WEAVE_PROMPT_VERSION  # noqa: E402
 import server.app as server_app  # noqa: E402
 import server.runners as runners  # noqa: E402
@@ -103,22 +107,21 @@ def fake_groq():
 
 
 @pytest.fixture
-def wire_llms(fake_groq, monkeypatch):
-    """REAL ChatGroq chains rebuilt against the fake server (base_url seam).
-
-    Same injection point as test_server's fake_llms fixture; no pipeline code
-    must know whether a chain is real or fake.
-    """
+def wire_llms(fake_groq):
+    """REAL ChatGroq chains rebuilt against the fake server (base_url seam)."""
 
     def _chain(temperature: float) -> ChatGroq:
         return ChatGroq(model=FAKE_MODEL, temperature=temperature,
                         groq_api_key="gsk_fake_wire_key", max_retries=0,
                         base_url=fake_groq.base_url)
 
-    monkeypatch.setattr(agent.llms, "llm_strict", _chain(0))
-    monkeypatch.setattr(agent.llms, "llm_creative", _chain(0.3))
-    monkeypatch.setattr(agent.llms, "llm_fast", _chain(0.3))
-    return fake_groq
+    adapter = FakeProviderAdapter(
+        strict=_chain(0),
+        creative=_chain(0.3),
+        fast=_chain(0.3),
+    )
+    with use_gateway(LLMGateway(adapter=adapter)):
+        yield fake_groq
 
 
 @pytest.fixture

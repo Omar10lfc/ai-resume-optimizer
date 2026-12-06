@@ -21,7 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent  # noqa: E402
 import agent.config  # noqa: E402
-import agent.llms  # noqa: E402
+from agent import llm_gateway  # noqa: E402
+from agent.llm_gateway import (  # noqa: E402
+    FakeProviderAdapter,
+    LLMGateway,
+    LiveProviderAdapter,
+    use_gateway,
+)
 import agent.tracing  # noqa: E402
 import agent.url_fetch  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
@@ -498,10 +504,14 @@ class FakeFastLLM:
 
 
 @pytest.fixture
-def fake_llms(monkeypatch):
-    monkeypatch.setattr(agent.llms, "llm_strict", FakeStrictLLM())
-    monkeypatch.setattr(agent.llms, "llm_creative", FakeCreativeLLM())
-    monkeypatch.setattr(agent.llms, "llm_fast", FakeFastLLM())
+def fake_llms():
+    adapter = FakeProviderAdapter(
+        strict=FakeStrictLLM(),
+        creative=FakeCreativeLLM(),
+        fast=FakeFastLLM(),
+    )
+    with use_gateway(LLMGateway(adapter=adapter)):
+        yield adapter
 
 
 def _base_inputs():
@@ -573,7 +583,7 @@ def test_optimizer_reviewer_failure_skips_retry(fake_llms, monkeypatch):
                     raise RuntimeError("structured output unavailable")
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", BrokenReviewer())
+    fake_llms.set("strict", BrokenReviewer())
     result = _TEST_FULL_APP.invoke(_base_inputs())
     assert result["review_failed"] is True
     assert result["iteration"] == 1
@@ -625,12 +635,12 @@ def _run_with_drafts(drafts, monkeypatch, reviewer_score=60, feedback="Add metri
                                               sections=list(sections))
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FixedReviewer())
     seq = SeqCreativeLLM(drafts)
-    monkeypatch.setattr(agent.llms, "llm_creative", seq)
     inputs = _base_inputs()
     inputs["original_resume"] = "Python developer experienced with Docker and Kubernetes."
-    return _TEST_FULL_APP.invoke(inputs), seq
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(
+            strict=FixedReviewer(), creative=seq, fast=FakeFastLLM()))):
+        return _TEST_FULL_APP.invoke(inputs), seq
 
 
 def test_iteration_two_can_never_regress_below_draft_one(fake_llms, monkeypatch):
@@ -1027,8 +1037,8 @@ def test_improver_scrubs_and_reports_via_guardrail_warnings(monkeypatch):
                                      "- Cut latency by 40%.\n"
                                      "- Cut manual ingestion effort by 55%.")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", InventingLLM())
-    out = improver_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=InventingLLM()))):
+        out = improver_node(state)
     assert out["iteration"] == 1
     joined = "; ".join(out["guardrail_warnings"])
     # the fabricated Kubernetes echo bullet and the 55% claim are REMOVED
@@ -1060,8 +1070,8 @@ def test_improver_never_ships_fully_scrubbed_empty_draft(monkeypatch):
             return AIMessage(content="# Omar\n## Experience\n"
                                      "- Cut manual ingestion effort by 55%.")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", FullyFabricatedLLM())
-    out = improver_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=FullyFabricatedLLM()))):
+        out = improver_node(state)
     assert out["optimized_resume"].strip()
     assert any("40%" in w or "55%" in w or "kept draft" in w
                for w in out["guardrail_warnings"])
@@ -1092,8 +1102,8 @@ def test_improver_decline_protocol_records_and_strips(monkeypatch):
                                      "DECLINED: Experience with n8n\n"
                                      "DECLINED: 3x throughput claims\n")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", DecliningLLM())
-    out = improver_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=DecliningLLM()))):
+        out = improver_node(state)
     assert "DECLINED" not in out["optimized_resume"]
     assert "40%" in out["optimized_resume"]
     assert out["declined_requests"] == ["Experience with n8n", "3x throughput claims"]
@@ -1259,9 +1269,9 @@ def test_improver_writer_outage_falls_back_to_source_verbatim(monkeypatch):
         def with_structured_output(self, schema):
             raise RuntimeError("provider outage")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", BrokenCreative())
-    out = improver_node(_improver_state(
-        "Jane Roe\nPython developer with cloud exposure."))
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=BrokenCreative()))):
+        out = improver_node(_improver_state(
+            "Jane Roe\nPython developer with cloud exposure."))
     assert out["iteration"] == 1
     assert out["optimized_resume"].strip() == \
         "Jane Roe\nPython developer with cloud exposure."
@@ -1280,13 +1290,13 @@ def test_improver_unknown_unit_ids_are_dropped_and_noted(monkeypatch):
         def invoke(self, messages):
             return AIMessage(content="## Awards\nMade-up award")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", UnknownIdLLM())
-    # MARKED source: the converter then emits id "Awards" for the fake's
-    # markdown. (A heading-less source would whole-document it into one
-    # Resume replacement, which the hallucination filter then empties -
-    # that defense-in-depth belt has this assembly drop as its suspenders.)
-    out = improver_node(_improver_state(
-        "# Jane\n## Experience\nBuilt pipelines, cutting latency by 40%."))
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=UnknownIdLLM()))):
+        # MARKED source: the converter then emits id "Awards" for the fake's
+        # markdown. (A heading-less source would whole-document it into one
+        # Resume replacement, which the hallucination filter then empties -
+        # that defense-in-depth belt has this assembly drop as its suspenders.)
+        out = improver_node(_improver_state(
+            "# Jane\n## Experience\nBuilt pipelines, cutting latency by 40%."))
     final = out["optimized_resume"]
     assert "## Experience\nBuilt pipelines, cutting latency by 40%." in final
     assert "Made-up award" not in final and "Awards" not in final
@@ -1314,9 +1324,9 @@ def test_improver_structured_declined_list_feeds_the_channel(monkeypatch):
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_creative", StructuredDecliner())
-    out = improver_node(_improver_state(
-        "# Jane\n## Experience\nBuilt pipelines, cutting latency by 40%."))
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=StructuredDecliner()))):
+        out = improver_node(_improver_state(
+            "# Jane\n## Experience\nBuilt pipelines, cutting latency by 40%."))
     assert out["declined_requests"] == ["Experience with n8n"]
     assert "n8n" not in out["optimized_resume"]
     assert "40%" in out["optimized_resume"]
@@ -1879,15 +1889,15 @@ def test_full_rewrite_normalizes_broken_source_before_the_writer(monkeypatch):
                     return agent.ImproverOutput(sections=[], declined=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_creative", SkippingLLM())
     state = {"resume_text": _BROKEN_SOURCE_SHAPES, "optimized_resume": "",
              "human_notes": "", "job_text": "Python engineer with Docker.",
              "missing_skills": "", "feedback": "", "iteration": 0,
              "scrub_removals": [], "unevidenced_metrics": [],
              "declined_requests": []}
-    out = agent.nodes.improver._full_rewrite(
-        state, node_label="improver", version_key="improver",
-        version=agent.nodes.improver.IMPROVER_PROMPT_VERSION)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=SkippingLLM()))):
+        out = agent.nodes.improver._full_rewrite(
+            state, node_label="improver", version_key="improver",
+            version=agent.nodes.improver.IMPROVER_PROMPT_VERSION)
     opt = out["optimized_resume"]
     # the cleaned canonical title row (all three user labels) ships
     assert ("**Alexandria Port** [Live Demo](https://lnkd.in/x) "
@@ -2349,9 +2359,9 @@ def test_context_weave_adopts_when_terms_land_in_the_draft(monkeypatch):
                                    "body": _WEAVE_WOVEN_PROJECTS}])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_creative", WeaveLLM())
-    out = agent.nodes.improver._postprocess_draft(_weave_state(),
-                                                  _WEAVE_DRAFT, 1)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=WeaveLLM()))):
+        out = agent.nodes.improver._postprocess_draft(_weave_state(),
+                                                      _WEAVE_DRAFT, 1)
     body = out["optimized_resume"]
     assert "Aegis" in body and "FastAPI" in body and "LangGraph" in body
     assert "user context woven via targeted pass" in out["guardrail_warnings"]
@@ -2377,9 +2387,9 @@ def test_context_weave_not_adopted_keeps_draft_and_warning(monkeypatch):
                     return agent.ImproverOutput(sections=[], declined=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_creative", EchoLLM())
-    out = agent.nodes.improver._postprocess_draft(_weave_state(),
-                                                  _WEAVE_DRAFT, 1)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=EchoLLM()))):
+        out = agent.nodes.improver._postprocess_draft(_weave_state(),
+                                                      _WEAVE_DRAFT, 1)
     assert out["optimized_resume"].rstrip("\n") == _WEAVE_DRAFT.rstrip("\n")
     warns = out["guardrail_warnings"]
     assert any("user-context term not in the final resume: Aegis" in w
@@ -2399,9 +2409,9 @@ def test_context_weave_runs_at_most_once_per_run(monkeypatch):
         def with_structured_output(self, schema):
             raise AssertionError("the weave must not run twice in one run")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", MustNotRunLLM())
-    out = agent.nodes.improver._postprocess_draft(
-        _weave_state(context_weave_attempted=True), _WEAVE_DRAFT, 2)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=MustNotRunLLM()))):
+        out = agent.nodes.improver._postprocess_draft(
+            _weave_state(context_weave_attempted=True), _WEAVE_DRAFT, 2)
     assert out["optimized_resume"].rstrip("\n") == _WEAVE_DRAFT.rstrip("\n")
     assert any("user-context term not in the final resume: Aegis" in w
                for w in out["guardrail_warnings"])
@@ -2421,9 +2431,9 @@ def test_context_weave_unavailable_degrades_to_detection_only(monkeypatch):
         def with_structured_output(self, schema):
             raise RuntimeError("ladder down")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", DownLLM())
-    out = agent.nodes.improver._postprocess_draft(_weave_state(),
-                                                  _WEAVE_DRAFT, 1)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=DownLLM()))):
+        out = agent.nodes.improver._postprocess_draft(_weave_state(),
+                                                      _WEAVE_DRAFT, 1)
     assert out["optimized_resume"].rstrip("\n") == _WEAVE_DRAFT.rstrip("\n")
     warns = out["guardrail_warnings"]
     assert any("user-context term not in the final resume: Aegis" in w
@@ -2449,16 +2459,16 @@ def test_full_rewrite_writer_down_skips_the_context_weave(monkeypatch):
                     raise RuntimeError("writer down")
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_creative", DownWriterLLM())
     state = {"resume_text": _WEAVE_SOURCE, "optimized_resume": "",
              "human_notes": _WEAVE_NOTES,
              "job_text": "Python engineer with Docker experience.",
              "missing_skills": "", "feedback": "", "iteration": 0,
              "scrub_removals": [], "unevidenced_metrics": [],
              "declined_requests": []}
-    out = agent.nodes.improver._full_rewrite(
-        state, node_label="improver", version_key="improver",
-        version=agent.nodes.improver.IMPROVER_PROMPT_VERSION)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=DownWriterLLM()))):
+        out = agent.nodes.improver._full_rewrite(
+            state, node_label="improver", version_key="improver",
+            version=agent.nodes.improver.IMPROVER_PROMPT_VERSION)
     assert any("writer unavailable" in w for w in out["guardrail_warnings"])
     assert out["optimized_resume"].rstrip("\n") == _WEAVE_SOURCE.rstrip("\n")
     # the dropped context is still surfaced - detection-only
@@ -2493,16 +2503,16 @@ def test_full_rewrite_merges_the_context_weave_stamp(monkeypatch):
                     return agent.ImproverOutput(sections=[], declined=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_creative", ModeKeyedLLM())
     state = {"resume_text": _WEAVE_SOURCE, "optimized_resume": "",
              "human_notes": _WEAVE_NOTES,
              "job_text": "Python engineer with Docker experience.",
              "missing_skills": "", "feedback": "", "iteration": 0,
              "scrub_removals": [], "unevidenced_metrics": [],
              "declined_requests": []}
-    out = agent.nodes.improver._full_rewrite(
-        state, node_label="improver", version_key="improver",
-        version=agent.nodes.improver.IMPROVER_PROMPT_VERSION)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(creative=ModeKeyedLLM()))):
+        out = agent.nodes.improver._full_rewrite(
+            state, node_label="improver", version_key="improver",
+            version=agent.nodes.improver.IMPROVER_PROMPT_VERSION)
     assert out["context_weave_attempted"] is True
     assert out["prompt_versions"] == {
         "improver": agent.nodes.improver.IMPROVER_PROMPT_VERSION,
@@ -2520,9 +2530,14 @@ def test_scanner_output_is_tamed_for_consumers(monkeypatch):
         def invoke(self, messages):
             return AIMessage(content="- Claude\u202fCode workflows\r\n- Hands\u2011on Kubernetes")
 
-    monkeypatch.setattr(agent.llms, "llm_strict", ExoticScannerLLM())
-    result = agent.agent_app.invoke(_base_inputs(),
-                                    config={"configurable": {"thread_id": "tame-scan"}})
+    adapter = FakeProviderAdapter(
+        strict=ExoticScannerLLM(),
+        creative=FakeCreativeLLM(),
+        fast=FakeFastLLM(),
+    )
+    with use_gateway(LLMGateway(adapter=adapter)):
+        result = agent.agent_app.invoke(_base_inputs(),
+                                        config={"configurable": {"thread_id": "tame-scan"}})
     ms = result["missing_skills"]
     assert "- Claude Code workflows" in ms
     assert "- Hands-on Kubernetes" in ms
@@ -2541,7 +2556,7 @@ def test_semantic_verification_reclassifies_expressed_keywords(fake_llms, monkey
                     ])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_fast", SemanticFastLLM())
+    fake_llms.set("fast", SemanticFastLLM())
     jd = "Engineer with Kubernetes and Docker experience."
     resume = "Used Docker and managed container clusters daily."
     plain = agent.compute_ats_match(jd, resume)
@@ -2818,12 +2833,15 @@ def test_scanner_failure_propagates(monkeypatch):
                     return agent.ReviewOutput(score=85, feedback="ok")
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FailingScannerLLM())
-    monkeypatch.setattr(agent.llms, "llm_creative", FakeCreativeLLM2())
-    monkeypatch.setattr(agent.llms, "llm_fast", FakeFastLLM2())
+    adapter = FakeProviderAdapter(
+        strict=FailingScannerLLM(),
+        creative=FakeCreativeLLM2(),
+        fast=FakeFastLLM2(),
+    )
     config = {"configurable": {"thread_id": "test-scanner-fail"}}
-    with pytest.raises(RuntimeError, match="provider down"):
-        agent.agent_app.invoke(_base_inputs(), config=config)
+    with use_gateway(LLMGateway(adapter=adapter)):
+        with pytest.raises(RuntimeError, match="provider down"):
+            agent.agent_app.invoke(_base_inputs(), config=config)
 
 
 # ==========================================
@@ -2895,7 +2913,7 @@ def test_reviewer_retry_recovers_from_transient_failure(fake_llms, monkeypatch):
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FlakyReviewer())
+    fake_llms.set("strict", FlakyReviewer())
     result = _TEST_FULL_APP.invoke(_base_inputs())
     assert result["review_failed"] is False
     assert result["llm_quality_score"] == 85
@@ -2915,7 +2933,7 @@ def test_reviewer_retry_gives_up_after_two_attempts(fake_llms, monkeypatch):
                     raise RuntimeError("structured output unavailable")
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", AlwaysBroken())
+    fake_llms.set("strict", AlwaysBroken())
     result = _TEST_FULL_APP.invoke(_base_inputs())
     assert result["review_failed"] is True
     assert probe["llm_calls"] == 2  # exactly one retry, never more
@@ -2993,7 +3011,7 @@ def test_salvage_parses_score_from_failed_generation(fake_llms, monkeypatch):
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FoldedReviewer())
+    fake_llms.set("strict", FoldedReviewer())
     # Pin the loop cap so `calls` counts reviewer invocations of ONE iteration
     # (the default MAX_ITERATIONS=2 runs the reviewer once per pass and the
     # intent of this test is the salvage shortcut, not the loop length).
@@ -3032,7 +3050,7 @@ def test_salvage_skipped_when_generation_unparseable(fake_llms, monkeypatch):
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FoldedReviewer())
+    fake_llms.set("strict", FoldedReviewer())
     result = _TEST_FULL_APP.invoke(_base_inputs())
     assert result["review_failed"] is True
     assert probe["calls"] == 2
@@ -3249,7 +3267,7 @@ def test_extract_rung_rejects_json_that_fails_the_schema():
 def test_schema_refused_markers_stay_tight():
     """A match reroutes attempt 2 away from the tool binding, so the marker
     list must not match ordinary parse/transient failures."""
-    from agent.provider import _is_schema_refused
+    from agent.llm_gateway import _is_schema_refused
 
     assert _is_schema_refused(RuntimeError(
         "Error 400: Tool choice is required, but model did not call a tool"))
@@ -3428,7 +3446,7 @@ def test_repair_recovers_structured_review_with_sections(fake_llms, monkeypatch)
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FoldThenRepair())
+    fake_llms.set("strict", FoldThenRepair())
     monkeypatch.setattr(agent.graphs, "MAX_ITERATIONS", 1)
     result = _TEST_FULL_APP.invoke(_base_inputs())
     assert result["review_failed"] is False
@@ -3460,10 +3478,10 @@ def test_ats_semantic_repair_recovers_verdicts(monkeypatch):
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_fast", FoldThenRepair())
     from agent.nodes.ats_check import _semantic_verify_missing
-    expressed = _semantic_verify_missing(
-        "Jane Roe built docker images", ["docker", "kubernetes"])
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=FoldThenRepair()))):
+        expressed = _semantic_verify_missing(
+            "Jane Roe built docker images", ["docker", "kubernetes"])
     assert expressed == {"docker"}
     assert len(calls) == 2
 
@@ -3482,9 +3500,9 @@ def test_ats_semantic_degrades_after_ladder_exhausted(monkeypatch):
 
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_fast", AlwaysFolded())
     from agent.nodes.ats_check import _semantic_verify_missing
-    expressed = _semantic_verify_missing("resume text", ["docker"])
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=AlwaysFolded()))):
+        expressed = _semantic_verify_missing("resume text", ["docker"])
     assert expressed == set()
     assert len(calls) == 2
 
@@ -3933,149 +3951,110 @@ def test_full_graph_accepts_docx_resume(fake_llms, tmp_path):
 
 def test_check_provider_health_missing_key(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    ok, message = agent.llms.check_provider_health()
+    ok, message = llm_gateway.check_provider_health()
     assert ok is False
     assert "GROQ_API_KEY is not set" in message
 
 
 def test_check_provider_health_placeholder_key(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "your_groq_key_here")
-    ok, message = agent.llms.check_provider_health()
+    ok, message = llm_gateway.check_provider_health()
     assert ok is False
 
 
 def test_check_provider_health_delegates_to_models_status(monkeypatch):
-    called = {}
-    monkeypatch.setattr(agent.llms, "_groq_models_status",
-                        lambda key, t: (True, f"API reachable ({key[:3]}...)"))
+    seen = {}
+
+    def fake_get(url, headers, timeout):
+        seen["url"] = url
+        seen["headers"] = headers
+        return (200, {"data": []})
+
     monkeypatch.setenv("GROQ_API_KEY", "gsk_live_123")
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(http_get=fake_get).check_health()
     assert ok is True
+    assert seen["headers"]["Authorization"] == "Bearer gsk_live_123"
     assert "API reachable" in message
 
 
-def test_groq_models_status_auth_error(monkeypatch):
-    import urllib.error
-
-    def fake_urlopen(request, timeout=None):
-        raise urllib.error.HTTPError("https://api.groq.com/openai/v1/models", 401,
-                                     "Unauthorized", None, None)
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    ok, message = agent.llms._groq_models_status("gsk_bad")
+def test_groq_models_status_auth_error():
+    ok, message = llm_gateway.check_models_status(
+        "gsk_bad",
+        http_get=lambda url, headers, timeout: (401, None),
+    )
     assert ok is False
     assert "401" in message
 
 
-def test_groq_models_status_rate_limit_counts_as_ok(monkeypatch):
-    import urllib.error
-
-    def fake_urlopen(request, timeout=None):
-        raise urllib.error.HTTPError("https://api.groq.com/openai/v1/models", 429,
-                                     "Too Many Requests", None, None)
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    ok, message = agent.llms._groq_models_status("gsk_ok")
+def test_groq_models_status_rate_limit_counts_as_ok():
+    ok, message = llm_gateway.check_models_status(
+        "gsk_ok",
+        http_get=lambda url, headers, timeout: (429, None),
+    )
     assert ok is True
     assert "429" in message
 
 
-def test_groq_models_status_unreachable_soft_fails(monkeypatch):
-    from urllib.error import URLError
+def test_groq_models_status_unreachable_soft_fails():
+    def fake_get(url, headers, timeout):
+        raise OSError("dns failure")
 
-    def fake_urlopen(request, timeout=None):
-        raise URLError("dns failure")
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    ok, message = agent.llms._groq_models_status("gsk_ok")
+    ok, message = llm_gateway.check_models_status("gsk_ok", http_get=fake_get)
     assert ok is False
     assert "Could not reach the Groq API" in message
 
 
-def test_groq_models_status_success_reports_models(monkeypatch):
-    import json
-
-    class FakeResponse:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def read(self):
-            return json.dumps({"data": [
-                {"id": agent.llms._PRIMARY_MODEL},
-                {"id": agent.llms._FALLBACK_MODEL},
-                {"id": agent.llms._EMERGENCY_MODEL},
-            ]}).encode()
-
-    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout=None: FakeResponse())
-    ok, message = agent.llms._groq_models_status("gsk_ok")
+def test_groq_models_status_success_reports_models():
+    payload = {"data": [
+        {"id": agent.config._PRIMARY_MODEL},
+        {"id": agent.config._FALLBACK_MODEL},
+        {"id": agent.config._EMERGENCY_MODEL},
+    ]}
+    ok, message = llm_gateway.check_models_status(
+        "gsk_ok",
+        http_get=lambda url, headers, timeout: (200, payload),
+    )
     assert ok is True
     assert "API reachable" in message
     assert "missing from this account's catalog" not in message
 
 
-def test_groq_models_status_flags_missing_catalog_tiers(monkeypatch):
+def test_groq_models_status_flags_missing_catalog_tiers():
     """A 200 lacking any configured tier (here: all three) names each with its env override."""
-    import json
-
-    class FakeResponse:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def read(self):
-            return json.dumps({"data": [{"id": "llama-3.1-8b-instant"}]}).encode()
-
-    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout=None: FakeResponse())
-    ok, message = agent.llms._groq_models_status("gsk_ok")
+    payload = {"data": [{"id": "llama-3.1-8b-instant"}]}
+    ok, message = llm_gateway.check_models_status(
+        "gsk_ok",
+        http_get=lambda url, headers, timeout: (200, payload),
+    )
     assert ok is True
-    assert agent.llms._PRIMARY_MODEL in message
-    assert agent.llms._FALLBACK_MODEL in message
-    assert agent.llms._EMERGENCY_MODEL in message
+    assert agent.config._PRIMARY_MODEL in message
+    assert agent.config._FALLBACK_MODEL in message
+    assert agent.config._EMERGENCY_MODEL in message
     assert "missing from this account's catalog" in message
     assert "PRIMARY_MODEL" in message
     assert "EMERGENCY_MODEL" in message
 
 
-def test_groq_models_status_missing_emergency_only_warns(monkeypatch):
+def test_groq_models_status_missing_emergency_only_warns():
     """Regression (Nov 10 2026 404 incident): only the emergency tier missing.
 
     The catalog holds the primary and fallback models but the emergency default
     was decommissioned - the warning must name it at startup instead of letting
     a run 404 after falling through two tiers.
     """
-    import json
-
-    class FakeResponse:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def read(self):
-            return json.dumps({"data": [
-                {"id": agent.llms._PRIMARY_MODEL},
-                {"id": agent.llms._FALLBACK_MODEL},
-            ]}).encode()
-
-    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout=None: FakeResponse())
-    ok, message = agent.llms._groq_models_status("gsk_ok")
+    payload = {"data": [
+        {"id": agent.config._PRIMARY_MODEL},
+        {"id": agent.config._FALLBACK_MODEL},
+    ]}
+    ok, message = llm_gateway.check_models_status(
+        "gsk_ok",
+        http_get=lambda url, headers, timeout: (200, payload),
+    )
     assert ok is True
     assert "missing from this account's catalog" in message
-    assert agent.llms._EMERGENCY_MODEL in message
+    assert agent.config._EMERGENCY_MODEL in message
     assert "EMERGENCY_MODEL" in message
-    assert agent.llms._PRIMARY_MODEL not in message
+    assert agent.config._PRIMARY_MODEL not in message
 
 
 # ==========================================
@@ -4084,31 +4063,28 @@ def test_groq_models_status_missing_emergency_only_warns(monkeypatch):
 # groq | openai | anthropic | openai-compatible)
 # ==========================================
 
-def test_models_endpoint_official_and_custom(monkeypatch):
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
-    assert agent.llms._models_endpoint() == ("https://api.groq.com/openai/v1/models", True)
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "http://localhost:11434/v1/")
-    url, is_groq = agent.llms._models_endpoint()
+def test_models_endpoint_official_and_custom():
+    assert llm_gateway._models_endpoint(base_url="") == ("https://api.groq.com/openai/v1/models", True)
+    url, is_groq = llm_gateway._models_endpoint(base_url="http://localhost:11434/v1/")
     assert url == "http://localhost:11434/v1/models"
     assert is_groq is False
 
 
-def test_provider_kwargs_official_groq(monkeypatch):
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
-    kwargs = agent.llms._provider_kwargs("groq", "m1", 0.2, reasoning_effort="low",
-                                         api_key="k")
+def test_provider_kwargs_official_groq():
+    kwargs = llm_gateway._provider_kwargs(
+        "groq", "m1", 0.2, reasoning_effort="low", api_key="k", base_url=""
+    )
     assert kwargs["model"] == "m1"
     assert kwargs["temperature"] == 0.2
     assert kwargs["max_retries"] == 2
-    assert kwargs["request_timeout"] == agent.llms.LLM_TIMEOUT_SECONDS
+    assert kwargs["request_timeout"] == agent.config.LLM_TIMEOUT_SECONDS
     assert kwargs["reasoning_effort"] == "low"
     assert kwargs["groq_api_key"] == "k"
     assert "base_url" not in kwargs
 
 
-def test_provider_kwargs_never_injects_none_key_or_reasoning(monkeypatch):
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
-    kwargs = agent.llms._provider_kwargs("groq", "m", 0.0)
+def test_provider_kwargs_never_injects_none_key_or_reasoning():
+    kwargs = llm_gateway._provider_kwargs("groq", "m", 0.0, base_url="")
     # api_key=None must never override the env-var default factory (every
     # provider's key field is only ADDED when truthy)
     assert "groq_api_key" not in kwargs
@@ -4116,12 +4092,13 @@ def test_provider_kwargs_never_injects_none_key_or_reasoning(monkeypatch):
     assert "reasoning_effort" not in kwargs
 
 
-def test_provider_kwargs_custom_endpoint(monkeypatch):
+def test_provider_kwargs_custom_endpoint():
     """Any OpenAI-compatible base rides the MR4-proven ChatGroq seam; the
     Groq-specific reasoning_effort is omitted (custom endpoints may reject
     unknown params)."""
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "http://localhost:1234/v1")
-    kwargs = agent.llms._provider_kwargs("groq", "m2", 0.2, reasoning_effort="low")
+    kwargs = llm_gateway._provider_kwargs(
+        "groq", "m2", 0.2, reasoning_effort="low", base_url="http://localhost:1234/v1"
+    )
     assert kwargs["base_url"] == "http://localhost:1234/v1"
     assert "reasoning_effort" not in kwargs
 
@@ -4131,26 +4108,27 @@ def test_provider_kwargs_custom_endpoint(monkeypatch):
 # groq | openai | anthropic | openai-compatible
 # ==========================================
 
-def test_provider_kwargs_openai_and_anthropic_fields(monkeypatch):
+def test_provider_kwargs_openai_and_anthropic_fields():
     """Per-provider kwarg wiring: OpenAI rides request_timeout +
     openai_api_key and never receives reasoning_effort (Groq-GPT-OSS
     vocabulary). Anthropic needs an explicit max_tokens (langchain-anthropic
     leaves it None and the API then truncates) and its own timeout field
     name (default_request_timeout - request_timeout is dumped into
     model_kwargs with a warning)."""
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
-    kwargs = agent.llms._provider_kwargs("openai", "gpt-4.1-mini", 0.0,
-                                         reasoning_effort="low", api_key="k")
+    kwargs = llm_gateway._provider_kwargs(
+        "openai", "gpt-4.1-mini", 0.0, reasoning_effort="low", api_key="k", base_url=""
+    )
     assert kwargs["openai_api_key"] == "k"
     assert "reasoning_effort" not in kwargs
-    assert kwargs["request_timeout"] == agent.llms.LLM_TIMEOUT_SECONDS
+    assert kwargs["request_timeout"] == agent.config.LLM_TIMEOUT_SECONDS
     assert "max_tokens" not in kwargs
 
-    kwargs = agent.llms._provider_kwargs("anthropic", "claude-sonnet-4-5", 0.0,
-                                         reasoning_effort="low", api_key="k")
+    kwargs = llm_gateway._provider_kwargs(
+        "anthropic", "claude-sonnet-4-5", 0.0, reasoning_effort="low", api_key="k", base_url=""
+    )
     assert kwargs["anthropic_api_key"] == "k"
     assert "reasoning_effort" not in kwargs
-    assert kwargs["default_request_timeout"] == agent.llms.LLM_TIMEOUT_SECONDS
+    assert kwargs["default_request_timeout"] == agent.config.LLM_TIMEOUT_SECONDS
     assert kwargs["max_tokens"] == agent.config.LLM_MAX_TOKENS
 
 
@@ -4162,18 +4140,18 @@ def test_build_chat_model_provider_isinstance_matrix():
     from langchain_groq import ChatGroq
     from langchain_openai import ChatOpenAI
 
-    m = agent.llms._build_chat_model("openai", "gpt-4.1-mini", 0.0, api_key="x")
+    m = llm_gateway._build_chat_model("openai", "gpt-4.1-mini", 0.0, api_key="x")
     assert isinstance(m, ChatOpenAI)
-    m = agent.llms._build_chat_model("anthropic", "claude-sonnet-4-5", 0.0,
-                                     api_key="x")
+    m = llm_gateway._build_chat_model("anthropic", "claude-sonnet-4-5", 0.0,
+                                      api_key="x")
     assert isinstance(m, ChatAnthropic)
     assert m.max_tokens == agent.config.LLM_MAX_TOKENS
-    m = agent.llms._build_chat_model("openai-compatible", "gpt-oss:20b", 0.0,
-                                     api_key="x")
+    m = llm_gateway._build_chat_model("openai-compatible", "gpt-oss:20b", 0.0,
+                                      api_key="x")
     assert isinstance(m, ChatGroq)
 
 
-def test_create_llm_tiers_stay_within_provider(monkeypatch):
+def test_create_llm_tiers_stay_within_provider():
     """Round 15 contract: the 3-tier ladder degrades WITHIN one vendor - a
     fallback is a weaker model of the SAME provider, never a silent
     cross-vendor hop. (conftest pins LLM_PROVIDER=groq for the suite; the
@@ -4184,49 +4162,49 @@ def test_create_llm_tiers_stay_within_provider(monkeypatch):
     def _model_name(model):
         return getattr(model, "model_name", None) or getattr(model, "model", "")
 
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "openai")
-    chain = agent.llms._create_llm(temperature=0.0, api_key="k")
+    openai_adapter = LiveProviderAdapter(provider="openai")
+    chain = openai_adapter._create_chain(temperature=0.0, api_key="k")
     tiers = [chain.runnable, *chain.fallbacks]
     assert all(isinstance(m, ChatOpenAI) for m in tiers)
-    assert [_model_name(m) for m in tiers] == [agent.llms._PRIMARY_MODEL,
-                                               agent.llms._FALLBACK_MODEL,
-                                               agent.llms._EMERGENCY_MODEL]
-    fast = agent.llms._create_llm_fast(temperature=0.3, api_key="k")
+    assert [_model_name(m) for m in tiers] == [agent.config._PRIMARY_MODEL,
+                                               agent.config._FALLBACK_MODEL,
+                                               agent.config._EMERGENCY_MODEL]
+    fast = openai_adapter._create_fast_chain(temperature=0.3, api_key="k")
     assert isinstance(fast.runnable, ChatOpenAI)
     assert all(isinstance(f, ChatOpenAI) for f in fast.fallbacks)
 
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "anthropic")
-    chain = agent.llms._create_llm(temperature=0.0, api_key="k")
+    anth_adapter = LiveProviderAdapter(provider="anthropic")
+    chain = anth_adapter._create_chain(temperature=0.0, api_key="k")
     tiers = [chain.runnable, *chain.fallbacks]
     assert all(isinstance(m, ChatAnthropic) for m in tiers)
-    assert [_model_name(m) for m in tiers] == [agent.llms._PRIMARY_MODEL,
-                                               agent.llms._FALLBACK_MODEL,
-                                               agent.llms._EMERGENCY_MODEL]
+    assert [_model_name(m) for m in tiers] == [agent.config._PRIMARY_MODEL,
+                                               agent.config._FALLBACK_MODEL,
+                                               agent.config._EMERGENCY_MODEL]
 
 
 def test_retryable_exceptions_per_provider_module():
     """with_fallbacks retries each vendor's own rate-limit / internal /
     connection / timeout classes; an unknown provider inherits the Groq
     table rather than the catch-all Exception default."""
-    groq_tuple = agent.llms._retryable_exceptions("groq")
+    groq_tuple = llm_gateway._retryable_exceptions("groq")
     assert groq_tuple[0].__module__ == "groq"
-    assert agent.llms._retryable_exceptions("unknown-x") is groq_tuple
-    assert agent.llms._retryable_exceptions("openai")[0].__module__ == "openai"
-    assert agent.llms._retryable_exceptions("anthropic")[0].__module__ == "anthropic"
+    assert llm_gateway._retryable_exceptions("unknown-x") is groq_tuple
+    assert llm_gateway._retryable_exceptions("openai")[0].__module__ == "openai"
+    assert llm_gateway._retryable_exceptions("anthropic")[0].__module__ == "anthropic"
 
 
-def test_models_endpoint_per_provider(monkeypatch):
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
-    assert agent.llms._models_endpoint("openai") == ("https://api.openai.com/v1/models", False)
-    assert agent.llms._models_endpoint("anthropic") == ("https://api.anthropic.com/v1/models", False)
-    assert agent.llms._models_endpoint("groq") == ("https://api.groq.com/openai/v1/models", True)
+def test_models_endpoint_per_provider():
+    assert llm_gateway._models_endpoint("openai", base_url="") == ("https://api.openai.com/v1/models", False)
+    assert llm_gateway._models_endpoint("anthropic", base_url="") == ("https://api.anthropic.com/v1/models", False)
+    assert llm_gateway._models_endpoint("groq", base_url="") == ("https://api.groq.com/openai/v1/models", True)
     # provider=None rides LLM_PROVIDER (pinned to groq by conftest)
-    assert agent.llms._models_endpoint() == ("https://api.groq.com/openai/v1/models", True)
+    assert llm_gateway._models_endpoint(base_url="") == ("https://api.groq.com/openai/v1/models", True)
     # a custom LLM_BASE_URL wins for EVERY provider and skips the
     # Groq-catalog tier-gap warning
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "http://localhost:1234/v1")
     for provider in ("groq", "openai", "anthropic", "openai-compatible"):
-        url, is_groq = agent.llms._models_endpoint(provider)
+        url, is_groq = llm_gateway._models_endpoint(
+            provider, base_url="http://localhost:1234/v1"
+        )
         assert url == "http://localhost:1234/v1/models"
         assert is_groq is False
 
@@ -4235,16 +4213,16 @@ def test_models_headers_per_provider():
     """Auth headers: Bearer for the OpenAI-wire families,
     x-api-key + anthropic-version for Anthropic; an empty key sends no
     auth header at all (local Ollama)."""
-    h = agent.llms._models_headers("anthropic", "k-ant")
+    h = llm_gateway._models_headers("anthropic", "k-ant")
     assert h["x-api-key"] == "k-ant"
     assert h["anthropic-version"] == "2023-06-01"
     assert "Authorization" not in h
-    h = agent.llms._models_headers("openai", "k-o")
+    h = llm_gateway._models_headers("openai", "k-o")
     assert h["Authorization"] == "Bearer k-o"
-    h = agent.llms._models_headers("groq", "k-g")
+    h = llm_gateway._models_headers("groq", "k-g")
     assert h["Authorization"] == "Bearer k-g"
     for provider in ("groq", "openai", "anthropic", "openai-compatible"):
-        h = agent.llms._models_headers(provider, "")
+        h = llm_gateway._models_headers(provider, "")
         assert "Authorization" not in h
         assert "x-api-key" not in h
 
@@ -4253,25 +4231,21 @@ def test_check_provider_health_missing_key_names_right_console(monkeypatch):
     """GROQ_API_KEY is the UNIVERSAL key slot (historical name); the
     missing-key guidance names the right console per provider."""
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "groq")
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(provider="groq", base_url="").check_health()
     assert ok is False and "console.groq.com" in message
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "openai")
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(provider="openai", base_url="").check_health()
     assert ok is False and "platform.openai.com" in message
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "anthropic")
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(provider="anthropic", base_url="").check_health()
     assert ok is False and "console.anthropic.com" in message
 
 
 def test_check_provider_health_openai_compatible_requires_base_url(monkeypatch):
     """openai-compatible has no magic default: without LLM_BASE_URL the
     health check fails naming a concrete local endpoint."""
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "openai-compatible")
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(
+        provider="openai-compatible", base_url=""
+    ).check_health()
     assert ok is False
     assert "LLM_BASE_URL" in message
     assert "localhost:11434" in message
@@ -4281,70 +4255,55 @@ def test_provider_package_ok_surfaces_pip_install(monkeypatch):
     """A missing provider package fails with the pip install command in the
     health check BEFORE the first run, instead of a bare ImportError
     mid-pipeline."""
-    monkeypatch.setitem(agent.llms._PROVIDER_PACKAGES, "openai",
+    monkeypatch.setitem(llm_gateway._PROVIDER_PACKAGES, "openai",
                         "bogus-package-xyz")
-    ok, message = agent.llms._provider_package_ok("openai")
+    ok, message = llm_gateway._provider_package_ok("openai")
     assert ok is False
     assert "pip install bogus-package-xyz" in message
-    monkeypatch.setattr(agent.llms, "LLM_PROVIDER", "openai")
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "")
     monkeypatch.setenv("GROQ_API_KEY", "k-real")
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(provider="openai", base_url="").check_health()
     assert ok is False
     assert "bogus-package-xyz" in message
 
 
-def test_build_chat_model_missing_package_actionable(monkeypatch):
+def test_build_chat_model_missing_package_actionable():
     """A missing provider package surfaces as an actionable RuntimeError
     naming the pip install, not a bare ImportError mid-pipeline."""
     def _boom(*args, **kwargs):
         raise ImportError("No module named 'langchain_bogus'")
 
-    monkeypatch.setattr(agent.llms, "init_chat_model", _boom)
     with pytest.raises(RuntimeError, match=r"pip install langchain-groq"):
-        agent.llms._build_chat_model("groq", "m", 0.0, api_key="x")
+        llm_gateway._build_chat_model("groq", "m", 0.0, api_key="x", init_fn=_boom)
 
 
 def test_check_provider_health_custom_endpoint_needs_no_key(monkeypatch):
     """A local Ollama/LM Studio endpoint needs no GROQ_API_KEY (config.py
     relaxed its import-time check the same way); the delegated status call
     receives the empty key (no Authorization header)."""
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "http://localhost:11434/v1")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     seen = {}
 
-    def fake_status(key, timeout_seconds=8.0):
-        seen["key"] = key
-        return True, "API reachable (1 models)."
+    def fake_get(url, headers, timeout):
+        seen["url"] = url
+        seen["headers"] = headers
+        return (200, {"data": [{"id": "local-model"}]})
 
-    monkeypatch.setattr(agent.llms, "_groq_models_status", fake_status)
-    ok, message = agent.llms.check_provider_health()
+    ok, message = LiveProviderAdapter(
+        base_url="http://localhost:11434/v1", http_get=fake_get
+    ).check_health()
     assert ok is True
-    assert seen["key"] == ""
+    assert "Authorization" not in seen["headers"]
 
 
-def test_groq_models_status_custom_endpoint_skips_tier_gap_warning(monkeypatch):
+def test_groq_models_status_custom_endpoint_skips_tier_gap_warning():
     """Tier names are Groq-catalog vocabulary: with a custom LLM_BASE_URL the
     missing-tier warning must NOT fire even when the catalog lacks every
     configured model."""
-    import json
-
-    class FakeResponse:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def read(self):
-            return json.dumps({"data": [{"id": "local-model"}]}).encode()
-
-    monkeypatch.setattr(agent.llms, "LLM_BASE_URL", "http://localhost:1234/v1")
-    monkeypatch.setattr("urllib.request.urlopen",
-                        lambda request, timeout=None: FakeResponse())
-    ok, message = agent.llms._groq_models_status("")
+    ok, message = llm_gateway.check_models_status(
+        "",
+        base_url="http://localhost:1234/v1",
+        http_get=lambda url, headers, timeout: (200, {"data": [{"id": "local-model"}]}),
+    )
     assert ok is True
     assert "API reachable" in message
     assert "missing from this account's catalog" not in message
@@ -4357,7 +4316,7 @@ def test_create_llm_fast_fallback_carries_api_key():
     client but silently dropped back onto the server's own key on emergency.
     """
     byo_key = "gsk_byo_client_key"
-    chain = agent.llms._create_llm_fast(temperature=0.3, api_key=byo_key)
+    chain = LiveProviderAdapter()._create_fast_chain(temperature=0.3, api_key=byo_key)
 
     def _secret(model):
         key = getattr(model, "groq_api_key", None)
@@ -4366,11 +4325,11 @@ def test_create_llm_fast_fallback_carries_api_key():
     fallbacks = getattr(chain, "fallbacks", [])
     assert fallbacks, "expected an emergency fallback attached to the fast chain"
 
-    fast, fallback = chain, fallbacks[-1]
+    fast, fallback = getattr(chain, "runnable", chain), fallbacks[-1]
     assert _secret(fast) == byo_key
     assert _secret(fallback) == byo_key
     fallback_model = getattr(fallback, "model_name", None) or getattr(fallback, "model", "")
-    assert fallback_model == agent.llms._EMERGENCY_MODEL
+    assert fallback_model == agent.config._EMERGENCY_MODEL
 
 
 # ==========================================
@@ -4565,9 +4524,9 @@ def test_graph_writes_bullet_source_rows(fake_llms, monkeypatch):
                                               sections=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FixedReviewer())
+    fake_llms.set("strict", FixedReviewer())
     seq = SeqCreativeLLM([good, worse])
-    monkeypatch.setattr(agent.llms, "llm_creative", seq)
+    fake_llms.set("creative", seq)
     inputs = _base_inputs()
     inputs["original_resume"] = original
     result = _TEST_FULL_APP.invoke(inputs)
@@ -4607,9 +4566,9 @@ def test_graph_binds_provenance_for_file_uploads(fake_llms, monkeypatch, tmp_pat
                                               sections=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FixedReviewer())
+    fake_llms.set("strict", FixedReviewer())
     seq = SeqCreativeLLM([good, worse])
-    monkeypatch.setattr(agent.llms, "llm_creative", seq)
+    fake_llms.set("creative", seq)
     upload = tmp_path / "resume_upload.pdf"
     upload.write_bytes(b"%PDF-fake")
     monkeypatch.setattr("agent.nodes.loader._load_resume_pdf",
@@ -4670,9 +4629,9 @@ def test_graph_binds_provenance_for_raw_caps_uploads(fake_llms, monkeypatch,
                                               sections=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", FixedReviewer())
+    fake_llms.set("strict", FixedReviewer())
     seq = SeqCreativeLLM([good, worse])
-    monkeypatch.setattr(agent.llms, "llm_creative", seq)
+    fake_llms.set("creative", seq)
     upload = tmp_path / "resume_upload.pdf"
     upload.write_bytes(b"%PDF-fake")
     monkeypatch.setattr("agent.nodes.loader._load_resume_pdf",
@@ -4729,7 +4688,6 @@ def test_reviewer_grades_flattened_text_with_anchors(monkeypatch):
                     return agent.ReviewOutput(score=80, feedback="Tighten bullets.")
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", CapturingReviewer())
     from agent.nodes.reviewer import reviewer_node
     state = {
         "optimized_resume": (
@@ -4742,7 +4700,8 @@ def test_reviewer_grades_flattened_text_with_anchors(monkeypatch):
                         "- Processed 10K events/sec with sub-second latency\n"),
         "job_text": "Senior platform engineer with Kafka and Go experience.",
     }
-    out = reviewer_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(strict=CapturingReviewer()))):
+        out = reviewer_node(state)
     assert out["llm_quality_score"] == 80
     prompt = captured[0]
     assert "## Projects" not in prompt          # markup must not reach the reviewer

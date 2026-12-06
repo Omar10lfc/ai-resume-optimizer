@@ -11,8 +11,7 @@ def test_rate_limit_tracker_counts_429s_and_backoff_in_trace_metadata(monkeypatc
     """HTTP 429 responses and SDK retry-backoff sleep time are counted per run
     and stamped into the root run's trace metadata."""
     from agent import tracing as agent_tracing
-    from agent.llms import _instrument_rate_limit_hooks
-    from agent.provider import RateLimitTracker
+    from agent.llm_gateway import RateLimitTracker, instrument_rate_limit_hooks
 
     attempts = {"n": 0}
 
@@ -48,7 +47,7 @@ def test_rate_limit_tracker_counts_429s_and_backoff_in_trace_metadata(monkeypatc
         max_retries=3,
         http_client=http_client,
     )
-    _instrument_rate_limit_hooks(model)
+    instrument_rate_limit_hooks(model)
 
     from langchain_core.callbacks import BaseCallbackHandler
 
@@ -109,32 +108,38 @@ def test_rate_limit_tracker_counts_429s_and_backoff_in_trace_metadata(monkeypatc
     assert meta2["retry_backoff_seconds"] >= 0.08
 
 
-def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok(monkeypatch):
+def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok():
     """Follow-up Item 3: interview_prep routes to INTERVIEW_PREP_MODEL (distinct
     from llm_fast / cover_letter) so the fan-out burst after reviewer #2 does
     not hit a single model's rate-limit bucket."""
     from langchain_core.messages import AIMessage
     import agent.config as agent_config
-    import agent.llms as agent_llms
+    from agent.llm_gateway import (
+        FakeProviderAdapter,
+        LLMGateway,
+        LiveProviderAdapter,
+        use_gateway,
+    )
     from agent.nodes.interview_prep import interview_prep_node
 
-    prep_chain = agent_llms.interview_prep_model()
-    fast_chain = agent_llms._DEFAULT_CHAINS[2]
+    live_gw = LLMGateway(adapter=LiveProviderAdapter())
+    prep_chain = live_gw.get_model("interview_prep")
+    fast_chain = live_gw.get_model("fast")
 
     prep_primary = getattr(prep_chain.runnable, "model_name", None) or getattr(prep_chain.runnable, "model", "")
     fast_primary = getattr(fast_chain.runnable, "model_name", None) or getattr(fast_chain.runnable, "model", "")
     assert prep_primary == agent_config.INTERVIEW_PREP_MODEL
     assert prep_primary != fast_primary
 
-    # BYO key must propagate to both primary and fallback tiers of interview_prep_model()
-    with agent_llms.groq_key_override("gsk_byo_prep_key"):
-        scoped = agent_llms.interview_prep_model()
+    # BYO key must propagate to both primary and fallback tiers of interview_prep profile
+    with live_gw.key_override("gsk_byo_prep_key"):
+        scoped = live_gw.get_model("interview_prep")
         primary_key = scoped.runnable.groq_api_key.get_secret_value()
         fallback_key = scoped.fallbacks[0].groq_api_key.get_secret_value()
         assert primary_key == "gsk_byo_prep_key"
         assert fallback_key == "gsk_byo_prep_key"
 
-    # interview_prep_node invokes interview_prep_model() rather than hitting llm_fast
+    # interview_prep_node invokes interview_prep profile rather than hitting fast
     called = {"prep": 0, "fast": 0}
 
     class DummyPrep:
@@ -145,15 +150,14 @@ def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok(mo
     class BoomFast:
         def invoke(self, _msgs):
             called["fast"] += 1
-            raise AssertionError("interview_prep_node should not invoke llm_fast")
+            raise AssertionError("interview_prep_node should not invoke fast")
 
-    monkeypatch.setattr(agent_llms, "interview_prep_model", lambda: DummyPrep())
-    monkeypatch.setattr(agent_llms, "llm_fast", BoomFast())
-    res = interview_prep_node({
-        "job_text": "Python engineer",
-        "optimized_resume": "Jane Doe - Python engineer",
-        "missing_skills": "None",
-    })
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(interview_prep=DummyPrep(), fast=BoomFast()))):
+        res = interview_prep_node({
+            "job_text": "Python engineer",
+            "optimized_resume": "Jane Doe - Python engineer",
+            "missing_skills": "None",
+        })
     assert called["prep"] == 1
     assert called["fast"] == 0
     assert "Top 7 Likely Interview Questions" in res["interview_questions"]
@@ -164,7 +168,7 @@ def test_rate_limit_tracker_survives_cross_context_generator_yields():
     a fresh contextvars.Context; exiting RateLimitTracker in a different Context
     than __enter__ must never raise ValueError."""
     import contextvars
-    from agent.provider import RateLimitTracker, record_rate_limit_429
+    from agent.llm_gateway import RateLimitTracker, record_rate_limit_429
 
     def stream_gen():
         with RateLimitTracker() as rl:
@@ -189,8 +193,7 @@ def test_proactive_token_limiter_waits_on_retry_after_and_caps_concurrency_under
     requests when their combined estimated tokens would exceed the TPM budget."""
     import threading
     import time
-    from agent.llms import _instrument_rate_limit_hooks
-    from agent.provider import ProactiveTokenLimiter
+    from agent.llm_gateway import ProactiveTokenLimiter, instrument_rate_limit_hooks
 
     # 1. Retry-After wait check via fake clock
     fake_now = {"t": 100.0}
@@ -268,7 +271,7 @@ def test_proactive_token_limiter_waits_on_retry_after_and_caps_concurrency_under
         max_retries=0,
         http_client=http_client,
     )
-    _instrument_rate_limit_hooks(model, token_limiter=live_limiter)
+    instrument_rate_limit_hooks(model, token_limiter=live_limiter)
 
     big_text = "x" * 2400  # ~600 prompt + 350 overhead = ~950 est tokens (> half of 1500 budget)
     results: list[str] = []

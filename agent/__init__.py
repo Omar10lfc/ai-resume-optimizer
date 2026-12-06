@@ -77,9 +77,17 @@ _EXPORT_GROUPS = {
         "TRACE_CALLBACKS", "log_feedback", "log_pipeline_feedback",
         "register_known_name", "candidate_name_hint", "_redact_pii",
     ),
-    ".llms": (
-        "llm_strict", "llm_creative", "llm_fast", "_RETRYABLE_EXCEPTIONS",
-        "check_provider_health", "_groq_models_status",
+    ".llm_gateway": (
+        "LLMGateway", "LiveProviderAdapter", "FakeProviderAdapter",
+        "ProviderAdapter", "TextCallResult", "StructuredCallResult",
+        "TokenBreakdown", "default_gateway", "use_gateway",
+        "groq_key_override", "active_groq_key",
+        "check_provider_health", "check_models_status",
+        "resolve_model_name", "extract_call_token_usage",
+        "instrument_rate_limit_hooks", "_RETRYABLE_EXCEPTIONS",
+        "TokenUsageTracker", "RateLimitTracker", "ProactiveTokenLimiter",
+        "GLOBAL_TOKEN_LIMITER", "extract_failed_generation",
+        "extract_structured_candidate", "invoke_structured_with_repair",
     ),
     ".nodes": (
         "loader_node", "scanner_node", "improver_node", "polisher_node",
@@ -87,10 +95,6 @@ _EXPORT_GROUPS = {
         "interview_prep_node", "pdf_exporter_node",
     ),
     ".nodes.reviewer": ("_salvage_review_output",),
-    ".provider": (
-        "TokenUsageTracker", "extract_failed_generation",
-        "extract_structured_candidate", "invoke_structured_with_repair",
-    ),
     ".resume_units": (
         "ImproverOutput", "ImproverSection", "ResumeUnits", "SourceUnit",
         "assemble_resume_units", "improver_output_from_markdown",
@@ -108,7 +112,7 @@ _LAZY_EXPORTS = {
 _SUBMODULES = frozenset({
     "state", "helpers", "resume_integrity", "resume_normalization", "ats", "ats_assessment", "review_intake", "match", "bullet_impact", "bullet_sources",
     "url_fetch", "latex_render", "resume_parser", "html_render", "document_export", "config",
-    "tracing", "llms", "nodes", "provider", "resume_units", "graphs",
+    "tracing", "llm_gateway", "nodes", "resume_units", "graphs",
     "tool_claims", "pdf_verify", "trim", "db_utils", "fallback_pdf",
 })
 
@@ -161,9 +165,16 @@ __all__ = [
     "register_known_name", "candidate_name_hint", "_redact_pii",
     # Reviewer salvage
     "_salvage_review_output",
-    # LLMs
-    "llm_strict", "llm_creative", "llm_fast", "_RETRYABLE_EXCEPTIONS",
-    "check_provider_health", "_groq_models_status",
+    # LLM gateway & telemetry
+    "LLMGateway", "LiveProviderAdapter", "FakeProviderAdapter", "ProviderAdapter",
+    "TextCallResult", "StructuredCallResult", "TokenBreakdown",
+    "default_gateway", "use_gateway", "groq_key_override", "active_groq_key",
+    "check_provider_health", "check_models_status",
+    "resolve_model_name", "extract_call_token_usage",
+    "instrument_rate_limit_hooks", "_RETRYABLE_EXCEPTIONS",
+    "TokenUsageTracker", "RateLimitTracker", "ProactiveTokenLimiter",
+    "GLOBAL_TOKEN_LIMITER", "extract_failed_generation",
+    "extract_structured_candidate", "invoke_structured_with_repair",
     # Nodes
     "loader_node", "scanner_node", "improver_node", "polisher_node",
     "reviewer_node", "ats_check_node", "cover_letter_node",

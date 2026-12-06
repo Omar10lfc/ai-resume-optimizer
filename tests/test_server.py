@@ -31,7 +31,13 @@ from langchain_core.messages import AIMessage  # noqa: E402
 
 import agent  # noqa: E402
 import agent.config  # noqa: E402
-import agent.llms  # noqa: E402
+from agent.llm_gateway import (  # noqa: E402
+    FakeProviderAdapter,
+    LLMGateway,
+    LiveProviderAdapter,
+    active_groq_key,
+    use_gateway,
+)
 import agent.nodes.loader  # noqa: E402
 import agent.review_intake as review_intake  # noqa: E402
 import agent.tracing  # noqa: E402
@@ -103,10 +109,14 @@ class FakeFastLLM:
 
 
 @pytest.fixture
-def fake_llms(monkeypatch):
-    monkeypatch.setattr(agent.llms, "llm_strict", FakeStrictLLM())
-    monkeypatch.setattr(agent.llms, "llm_creative", FakeCreativeLLM())
-    monkeypatch.setattr(agent.llms, "llm_fast", FakeFastLLM())
+def fake_llms():
+    adapter = FakeProviderAdapter(
+        strict=FakeStrictLLM(),
+        creative=FakeCreativeLLM(),
+        fast=FakeFastLLM(),
+    )
+    with use_gateway(LLMGateway(adapter=adapter)):
+        yield adapter
 
 
 @pytest.fixture
@@ -168,12 +178,12 @@ def test_health_reports_url_import_allowlist(client, monkeypatch):
 
 
 def test_health_reflects_startup_check_when_lifespan_ran(monkeypatch):
-    monkeypatch.setattr(agent.llms, "check_provider_health",
-                        lambda: (False, "groq is down"))
     monkeypatch.setattr(server_app.agent_config, "ALLOWED_JOB_URL_DOMAINS",
                         set())
-    with TestClient(server_app.app) as c:
-        body = c.get("/api/v1/health").json()
+    adapter = FakeProviderAdapter(health_fn=lambda: (False, "groq is down"))
+    with use_gateway(LLMGateway(adapter=adapter)):
+        with TestClient(server_app.app) as c:
+            body = c.get("/api/v1/health").json()
     assert body == {
         "ok": False,
         "message": "groq is down",
@@ -837,7 +847,7 @@ def test_step2_writer_outage_falls_back_to_source_verbatim(client, fake_llms,
             # the integrity warning after the fallback ships the source.
             raise RuntimeError("provider outage")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", BrokenImproverLLM())
+    fake_llms.set("creative", BrokenImproverLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": "notes"})
@@ -861,7 +871,7 @@ def test_step2_emits_integrity_warning_before_result(client, fake_llms, monkeypa
             return AIMessage(content="## Skills\nPython, Docker\n## Experience\n"
                                      "Built ML pipelines. Cut manual data-ingestion effort by 40%.")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", InventingCreativeLLM())
+    fake_llms.set("creative", InventingCreativeLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": "- Built ML pipelines with Docker"})
@@ -893,7 +903,7 @@ def test_step2_result_payload_carries_integrity_and_versions(client, fake_llms, 
                                      "Built ML pipelines. Cut manual data-ingestion effort by 40%.\n\n"
                                      "DECLINED: Experience with n8n")
 
-    monkeypatch.setattr(agent.llms, "llm_creative", InventingDecliningLLM())
+    fake_llms.set("creative", InventingDecliningLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": "I used k8s at work"})
@@ -942,7 +952,7 @@ def test_cover_letter_fabricated_metrics_are_flagged(client, fake_llms,
                 "client and increased user engagement by 45%.\n\n"
                 "Sincerely, Jane Roe"))
 
-    monkeypatch.setattr(agent.llms, "llm_fast", FabricatingLetterLLM())
+    fake_llms.set("fast", FabricatingLetterLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": "- Built ML pipelines with Docker"})
@@ -979,7 +989,7 @@ def test_cover_letter_unevidenced_tools_shipped_and_warned(client, fake_llms,
                 "demos for internal teams. I would bring that rigor to your role.\n\n"
                 "Sincerely, Jane Roe"))
 
-    monkeypatch.setattr(agent.llms, "llm_fast", ToolClaimingLetterLLM())
+    fake_llms.set("fast", ToolClaimingLetterLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": ""})
@@ -1006,7 +1016,7 @@ def test_cover_letter_evidenced_metrics_pass_clean(client, fake_llms,
                 "bring the same rigor to your team.\n\n"
                 "Sincerely, Jane Roe"))
 
-    monkeypatch.setattr(agent.llms, "llm_fast", EvidencedLetterLLM())
+    fake_llms.set("fast", EvidencedLetterLLM())
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": "I reduced manual processing time by 70% at work"})
@@ -1170,49 +1180,58 @@ BYO_KEY = "gsk_client_supplied_for_tests"
 
 
 class _FakeChain:
+    def with_fallbacks(self, fallbacks, **kwargs):
+        return self
+
     def invoke(self, messages):  # duck-typed delegate for Easy stubbing
         return "invoked"
 
 
-def test_groq_key_override_rebinds_and_restores(monkeypatch):
+def test_groq_key_override_rebinds_and_restores():
     recorded: list[tuple[str, str | None]] = []
 
-    def fake_create_llm(temperature, reasoning_effort=None, api_key=None):
-        recorded.append(("llm", api_key))
+    def fake_model_factory(*, provider, model, temperature, reasoning_effort=None,
+                           api_key=None, timeout_seconds=None, max_retries=None,
+                           base_url=""):
+        recorded.append((model, api_key))
         return _FakeChain()
 
-    def fake_create_llm_fast(temperature, api_key=None):
-        recorded.append(("fast", api_key))
-        return _FakeChain()
+    adapter = LiveProviderAdapter(model_factory=fake_model_factory)
+    gw = LLMGateway(adapter=adapter)
 
-    monkeypatch.setattr(agent.llms, "_create_llm", fake_create_llm)
-    monkeypatch.setattr(agent.llms, "_create_llm_fast", fake_create_llm_fast)
-    monkeypatch.setattr(agent.llms, "_OVERRIDDEN_CHAINS", {})
-    monkeypatch.setattr(agent.llms, "_ACTIVE_GROQ_KEY", None)
+    assert gw.active_api_key() is None
+    with gw.key_override(BYO_KEY):
+        assert gw.active_api_key() == BYO_KEY
 
-    assert agent.llms.active_groq_key() is None
-    with agent.llms.groq_key_override(BYO_KEY):
-        assert agent.llms.active_groq_key() == BYO_KEY
+        # First lookup lazily builds and caches the 3-tier strict chain
+        assert gw.get_model("strict").invoke([]) == "invoked"
+        assert len(recorded) == 3
+        assert all(key == BYO_KEY for _, key in recorded)
+        assert any(k[0] == BYO_KEY and k[3] == "strict" for k in adapter._cache)
 
-        # First attribute resolution builds ALL three scoped chains for the key
-        assert agent.llms.llm_strict.invoke([]) == "invoked"
-        assert [(kind, key) for kind, key in recorded] == \
-            [("llm", BYO_KEY), ("llm", BYO_KEY), ("fast", BYO_KEY)]
-        assert BYO_KEY in agent.llms._OVERRIDDEN_CHAINS
-
-        # Subsequent resolutions reuse the cached chains without rebuilding
-        assert agent.llms.llm_fast.invoke([]) == "invoked"
+        # Subsequent lookups reuse the cached strict chain without rebuilding
+        assert gw.get_model("strict").invoke([]) == "invoked"
         assert len(recorded) == 3
 
-    with pytest.raises(RuntimeError):
-        with agent.llms.groq_key_override("gsk_nested_key"):
-            raise RuntimeError("boom")
-    assert agent.llms.active_groq_key() is None
+        # Fast builds lazily on first demand (2 tiers), then caches too
+        assert gw.get_model("fast").invoke([]) == "invoked"
+        assert len(recorded) == 5
+        assert all(key == BYO_KEY for _, key in recorded)
+        assert gw.get_model("fast").invoke([]) == "invoked"
+        assert len(recorded) == 5
+
+        with pytest.raises(RuntimeError):
+            with gw.key_override("gsk_nested_key"):
+                assert gw.active_api_key() == "gsk_nested_key"
+                raise RuntimeError("boom")
+        assert gw.active_api_key() == BYO_KEY
+
+    assert gw.active_api_key() is None
 
 
 def test_stream_step1_clears_groq_key_after_run(fake_llms, clean_name_register):
     events = list(runners.stream_step1(JD, RESUME_TEXT, None, groq_api_key=BYO_KEY))
-    assert agent.llms.active_groq_key() is None
+    assert active_groq_key() is None
     assert events[-1]["type"] == "done"
 
 
@@ -1292,11 +1311,12 @@ def test_health_with_user_key_validates_that_key(client, monkeypatch):
         seen["key"] = key
         return True, "API reachable (99 models)."
 
-    monkeypatch.setattr(server_app, "_groq_models_status", fake_status)
+    adapter = FakeProviderAdapter(models_status_fn=fake_status)
     monkeypatch.setattr(server_app.agent_config, "ALLOWED_JOB_URL_DOMAINS",
                         set())
-    body = client.get("/api/v1/health",
-                      headers={server_app._CLIENT_GROQ_KEY_HEADER: BYO_KEY}).json()
+    with use_gateway(LLMGateway(adapter=adapter)):
+        body = client.get("/api/v1/health",
+                          headers={server_app._CLIENT_GROQ_KEY_HEADER: BYO_KEY}).json()
     assert seen["key"] == BYO_KEY
     assert body == {
         "ok": True,
@@ -1611,27 +1631,29 @@ def test_step2_recovery_after_real_midnode_crash_redoes_model_segment(
             return Structured()
 
     crashy = CrashyCreative()
-    monkeypatch.setattr(agent.llms, "llm_strict", StrictWithSections())
-    monkeypatch.setattr(agent.llms, "llm_creative", crashy)
-    monkeypatch.setattr(agent.llms, "llm_fast", FakeFastLLM())
+    adapter = FakeProviderAdapter(
+        strict=StrictWithSections(),
+        creative=crashy,
+        fast=FakeFastLLM(),
+    )
+    with use_gateway(LLMGateway(adapter=adapter)):
+        r1 = client.post("/api/v1/step1",
+                         data={"job_description": JD, "resume_text": RESUME_TEXT})
+        session = parse_sse(r1.text)[-1][1]["session"]
+        config = {"configurable": {"thread_id": session}}
 
-    r1 = client.post("/api/v1/step1",
-                     data={"job_description": JD, "resume_text": RESUME_TEXT})
-    session = parse_sse(r1.text)[-1][1]["session"]
-    config = {"configurable": {"thread_id": session}}
+        # attempt 1 dies mid-polisher (creative invoke #4)
+        r2 = client.post("/api/v1/step2",
+                         data={"job_description": JD, "resume_text": RESUME_TEXT,
+                               "notes": "I used k8s at work", "session": session})
+        assert parse_sse(r2.text)[-1][0] == "error"
+        # the crash left an INTERRUPTED task - not a fabricated snapshot
+        assert agent.agent_app.get_state(config).next == ("polisher",)
 
-    # attempt 1 dies mid-polisher (creative invoke #4)
-    r2 = client.post("/api/v1/step2",
-                     data={"job_description": JD, "resume_text": RESUME_TEXT,
-                           "notes": "I used k8s at work", "session": session})
-    assert parse_sse(r2.text)[-1][0] == "error"
-    # the crash left an INTERRUPTED task - not a fabricated snapshot
-    assert agent.agent_app.get_state(config).next == ("polisher",)
-
-    r3 = client.post("/api/v1/step2",
-                     data={"job_description": JD, "resume_text": RESUME_TEXT,
-                           "notes": "I used k8s at work", "session": session})
-    events = parse_sse(r3.text)
+        r3 = client.post("/api/v1/step2",
+                         data={"job_description": JD, "resume_text": RESUME_TEXT,
+                               "notes": "I used k8s at work", "session": session})
+        events = parse_sse(r3.text)
     assert [kind for kind, _ in events][-1] == "result"
     warnings = [e for kind, e in events if kind == "warning"]
     assert any("Recovered an interrupted run" in w["message"] for w in warnings)

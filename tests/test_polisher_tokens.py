@@ -8,7 +8,7 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
     """Polisher extracts prompt_tokens, completion_tokens, and reasoning_tokens
     per section call, prints them, returns polisher_token_usage in state, and
     stamps polisher_section_tokens into LangSmith run metadata."""
-    from agent import llms as agent_llms
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway
     from agent.nodes import polisher as polisher_mod
 
     captured_meta: dict = {}
@@ -46,28 +46,27 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                 },
             )
 
-    monkeypatch.setattr(agent_llms, "polisher_model", lambda: FakePolisherLLM())
-
-    draft = (
-        "# Jane Doe\n"
-        "jane@example.com\n\n"
-        "## Professional Summary\n"
-        "Python engineer.\n\n"
-        "## Experience\n"
-        "**ML Engineer** | Lab | 2024 - 2025\n"
-        "- Built Python services cutting latency by 47%.\n"
-    )
-    with caplog.at_level(logging.INFO):
-        out = polisher_mod.polisher_node({
-            "resume_text": draft,
-            "optimized_resume": draft,
-            "job_text": "Python PyTorch engineer",
-            "human_notes": "",
-            "missing_skills": "",
-            "feedback": "Sharpen summary and experience verbs.",
-            "feedback_sections": ["Professional Summary", "Experience"],
-            "iteration": 1,
-        })
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(polisher=FakePolisherLLM()))):
+        draft = (
+            "# Jane Doe\n"
+            "jane@example.com\n\n"
+            "## Professional Summary\n"
+            "Python engineer.\n\n"
+            "## Experience\n"
+            "**ML Engineer** | Lab | 2024 - 2025\n"
+            "- Built Python services cutting latency by 47%.\n"
+        )
+        with caplog.at_level(logging.INFO):
+            out = polisher_mod.polisher_node({
+                "resume_text": draft,
+                "optimized_resume": draft,
+                "job_text": "Python PyTorch engineer",
+                "human_notes": "",
+                "missing_skills": "",
+                "feedback": "Sharpen summary and experience verbs.",
+                "feedback_sections": ["Professional Summary", "Experience"],
+                "iteration": 1,
+            })
 
     assert "polisher_token_usage" in out
     assert out["polisher_token_usage"] == {

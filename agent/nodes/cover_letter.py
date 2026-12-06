@@ -1,6 +1,6 @@
 """NODE 5: Cover Letter - generates tailored cover letter."""
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
-from .. import llms as _llms
+from ..llm_gateway import default_gateway
 from ..ats import _job_brief
 from ..helpers import (_safe_print, _safe_truncate, _strip_code_fences,
                        _tame_unicode_bullets)
@@ -58,11 +58,15 @@ def _repair_cover_paragraphs(
             no closing sign-off, no bullet points, no markdown).
             """
             try:
-                ans = _llms.llm_fast.invoke([
-                    SystemMessage(content=SYSTEM_GUARDRAIL),
-                    HumanMessage(content=repair_prompt),
-                ])
-                cand = _tame_unicode_bullets(_strip_code_fences(str(ans.content))).strip()
+                ans = default_gateway().invoke_text(
+                    "fast",
+                    [
+                        SystemMessage(content=SYSTEM_GUARDRAIL),
+                        HumanMessage(content=repair_prompt),
+                    ],
+                    label="cover-letter-repair",
+                )
+                cand = _tame_unicode_bullets(_strip_code_fences(ans.text)).strip()
                 cand_low = cand.lower()
                 if (
                     cand
@@ -146,11 +150,15 @@ def cover_letter_node(state: AgentState):
     Return ONLY the cover letter text as plain prose, starting with the
     greeting line ("Dear Hiring Manager," unless a real contact name is known).{denied_block}
     """
-    response = _llms.llm_fast.invoke([
-        SystemMessage(content=SYSTEM_GUARDRAIL),
-        HumanMessage(content=prompt),
-    ])
-    raw_letter = _tame_unicode_bullets(_strip_code_fences(response.content))
+    response = default_gateway().invoke_text(
+        "fast",
+        [
+            SystemMessage(content=SYSTEM_GUARDRAIL),
+            HumanMessage(content=prompt),
+        ],
+        label="cover-letter",
+    )
+    raw_letter = _tame_unicode_bullets(_strip_code_fences(response.text))
     letter, removals = remove_sentences_naming_tools(
         raw_letter, denied, stage="cover letter")
     removed_tools = sorted({t for r in removals for t in r.terms})

@@ -20,12 +20,11 @@ Two modes:
   still caps regressions.
 """
 import contextvars
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..ats import compute_ats_match
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
-from .. import llms as _llms
+from ..llm_gateway import default_gateway
 from ..helpers import _safe_print, _safe_truncate, _strip_code_fences
 from ..resume_normalization import (
     canonical_feedback_section,
@@ -48,42 +47,6 @@ POLISHER_TARGET_VERSION = "polisher-target@2"
 # Hard cap keeps the worst-case pass bound: a reviewer that lists five
 # sections on one pass costs five small calls, capped here.
 _MAX_TARGETS_PER_PASS = 3
-
-def _extract_call_token_usage(answer) -> dict[str, int]:
-    """Extract prompt, completion, and reasoning token counts from an AIMessage."""
-    resp_meta = getattr(answer, "response_metadata", None) or {}
-    tu = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
-    usage_meta = getattr(answer, "usage_metadata", None) or {}
-
-    prompt_tok = 0
-    comp_tok = 0
-    reas_tok = 0
-
-    if isinstance(tu, dict):
-        prompt_tok = int(tu.get("prompt_tokens", 0) or 0)
-        comp_tok = int(tu.get("completion_tokens", 0) or 0)
-        details = tu.get("completion_tokens_details")
-        if isinstance(details, dict):
-            reas_tok = int(details.get("reasoning_tokens", 0) or 0)
-
-    if isinstance(usage_meta, dict):
-        if not prompt_tok:
-            prompt_tok = int(usage_meta.get("input_tokens", 0) or 0)
-        if not comp_tok:
-            comp_tok = int(usage_meta.get("output_tokens", 0) or 0)
-        if not reas_tok:
-            out_details = usage_meta.get("output_token_details")
-            if isinstance(out_details, dict):
-                reas_tok = int(
-                    out_details.get("reasoning", out_details.get("reasoning_tokens", 0)) or 0
-                )
-
-    return {
-        "prompt_tokens": prompt_tok,
-        "completion_tokens": comp_tok,
-        "reasoning_tokens": reas_tok,
-    }
-
 
 def _record_polisher_trace_metadata(
     timings: dict[str, float],
@@ -306,7 +269,6 @@ def polisher_node(state: AgentState):
 
     def _rewrite_one(target: tuple[str, str, str]) -> tuple[str, str, str, str, float, dict[str, int]]:
         canon, header_line, section_body = target
-        t0 = time.perf_counter()
         matched_kws: list[str] = []
         if job_text.strip():
             sec_match = compute_ats_match(job_text, f"{header_line}\n{section_body}")
@@ -314,16 +276,17 @@ def polisher_node(state: AgentState):
                 r["keyword"] for r in (sec_match.get("keywords") or [])
                 if r.get("found")
             ]
-        model = _llms.polisher_model() if hasattr(_llms, "polisher_model") else _llms.llm_creative
-        answer = model.invoke([
-            SystemMessage(content=SYSTEM_GUARDRAIL),
-            HumanMessage(content=_build_section_prompt(
-                state, header_line, section_body, rest, feedback,
-                matched_keywords=matched_kws)),
-        ])
-        elapsed_s = round(time.perf_counter() - t0, 3)
-        tok_usage = _extract_call_token_usage(answer)
-        return canon, header_line, section_body, str(answer.content), elapsed_s, tok_usage
+        res = default_gateway().invoke_text(
+            "polisher",
+            [
+                SystemMessage(content=SYSTEM_GUARDRAIL),
+                HumanMessage(content=_build_section_prompt(
+                    state, header_line, section_body, rest, feedback,
+                    matched_keywords=matched_kws)),
+            ],
+            label="polisher",
+        )
+        return canon, header_line, section_body, res.text, res.latency_s, res.tokens.to_dict()
 
     rewrites: dict[str, str] = {}
     if len(targets) == 1:

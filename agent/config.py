@@ -269,13 +269,3 @@ def start_background_cleanup(
     thread = threading.Thread(target=_cleanup_worker, name="DiskCleanupDaemon", daemon=True)
     thread.start()
     return thread
-
-
-if not os.environ.get("GROQ_API_KEY") and not LLM_BASE_URL:
-    raise EnvironmentError(
-        "GROQ_API_KEY is not set. "
-        "Please set it in your .env file or as an environment variable.\n"
-        "Get a free key at: https://console.groq.com/keys\n"
-        "(Or set LLM_BASE_URL to an OpenAI-compatible endpoint that needs no key,"
-        " e.g. a local Ollama/LM Studio server.)"
-    )

@@ -10,11 +10,10 @@ section-targeted mode on top.
 from typing import Optional
 
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
-from .. import llms as _llms
+from ..llm_gateway import default_gateway, extract_failed_generation
 from ..helpers import _safe_print, accumulate_unique
 from ..resume_integrity import apply_resume_integrity
 from ..resume_normalization import normalize_markdown_links
-from ..provider import invoke_structured_with_repair, extract_failed_generation
 from ..resume_units import (ImproverOutput, RESUME_UNIT_ID,
                             assemble_resume_units,
                             improver_output_from_markdown,
@@ -292,9 +291,9 @@ def _context_weave_pass(state: AgentState, draft: str, terms: list[str]
         HumanMessage(content=_build_context_weave_prompt(state, units, terms)),
     ]
     try:
-        answer, _method = invoke_structured_with_repair(
-            _llms.llm_creative, ImproverOutput, messages,
-            salvage=_make_improver_salvage(units), label="context-weave")
+        answer = default_gateway().invoke_structured(
+            "creative", ImproverOutput, messages,
+            salvage=_make_improver_salvage(units), label="context-weave").value
     except Exception as exc:
         _safe_print(f"   [context-weave] structured pass unavailable "
                     f"({exc}) - keeping the detection-only warning")
@@ -395,9 +394,9 @@ def _full_rewrite(state: AgentState, *, node_label: str, version_key: str,
     structured_declined: list[str] = []
     allow_weave = True
     try:
-        answer, _method = invoke_structured_with_repair(
-            _llms.llm_creative, ImproverOutput, messages,
-            salvage=_make_improver_salvage(units), label=node_label)
+        answer = default_gateway().invoke_structured(
+            "creative", ImproverOutput, messages,
+            salvage=_make_improver_salvage(units), label=node_label).value
         _assembled, assembly_warnings, structured_declined = \
             assemble_resume_units(units, answer)
         assembled = _assembled

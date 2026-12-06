@@ -1,6 +1,6 @@
 """NODE 6: Interview Prep - generates targeted interview questions."""
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
-from .. import llms as _llms
+from ..llm_gateway import default_gateway
 from ..ats import _job_brief
 from ..helpers import _safe_print, _strip_code_fences
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -57,16 +57,15 @@ def interview_prep_node(state: AgentState):
     (no ``` blocks).
     """
 
-    prep_llm = (
-        _llms.interview_prep_model()
-        if hasattr(_llms, "interview_prep_model")
-        else _llms.llm_fast
+    response = default_gateway().invoke_text(
+        "interview_prep",
+        [
+            SystemMessage(content=SYSTEM_GUARDRAIL),
+            HumanMessage(content=prompt),
+        ],
+        label="interview-prep",
     )
-    response = prep_llm.invoke([
-        SystemMessage(content=SYSTEM_GUARDRAIL),
-        HumanMessage(content=prompt),
-    ])
     _safe_print(f"   Generated interview prep content")
 
-    return {"interview_questions": _strip_code_fences(response.content),
+    return {"interview_questions": _strip_code_fences(response.text),
             "prompt_versions": {"interview-prep": INTERVIEW_PREP_PROMPT_VERSION}}

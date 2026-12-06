@@ -96,7 +96,7 @@ def test_reviewer_node_sanitizes_feedback_and_logs_warning(monkeypatch):
                         sections=["Professional Summary", "Projects"])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", CapturingReviewer())
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway
     from agent.nodes.reviewer import reviewer_node
 
     state = {
@@ -107,7 +107,9 @@ def test_reviewer_node_sanitizes_feedback_and_logs_warning(monkeypatch):
         "human_notes": "",
     }
     snapshot = copy.deepcopy(state)
-    out = reviewer_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(strict=CapturingReviewer()))):
+        out = reviewer_node(state)
+        assert reviewer_node(state)["feedback"] == out["feedback"]
     assert state == snapshot  # no mutation
     assert "n8n" not in out["feedback"].lower()
     assert "n8n-like" not in out["feedback"].lower()
@@ -115,11 +117,9 @@ def test_reviewer_node_sanitizes_feedback_and_logs_warning(monkeypatch):
     assert any("reviewer feedback" in w and "n8n" in w
                for w in out["guardrail_warnings"])
     assert any("n8n" in w for w in out["scrub_removals"])
-    # Deterministic on identical inputs.
-    assert reviewer_node(state)["feedback"] == out["feedback"]
 
 
-def test_reviewer_keeps_feedback_when_tool_is_evidenced(monkeypatch):
+def test_reviewer_keeps_feedback_when_tool_is_evidenced():
     class CapturingReviewer:
         def with_structured_output(self, schema):
             class Structured:
@@ -128,7 +128,7 @@ def test_reviewer_keeps_feedback_when_tool_is_evidenced(monkeypatch):
                                               sections=[])
             return Structured()
 
-    monkeypatch.setattr(agent.llms, "llm_strict", CapturingReviewer())
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway
     from agent.nodes.reviewer import reviewer_node
     state = {
         "optimized_resume": "# Alex Candidate\n## Projects\n- Built agents\n",
@@ -137,7 +137,8 @@ def test_reviewer_keeps_feedback_when_tool_is_evidenced(monkeypatch):
         "declined_requests": DECLINED,
         "human_notes": "",
     }
-    out = reviewer_node(state)
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(strict=CapturingReviewer()))):
+        out = reviewer_node(state)
     assert out["feedback"] == BAD_FEEDBACK
     assert out["guardrail_warnings"] == []
 
@@ -163,20 +164,20 @@ LETTER = (
 )
 
 
-def _fake_letter(monkeypatch, text):
+def _fake_letter_gw(text):
     from langchain_core.messages import AIMessage
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway
 
     class FakeFast:
         def invoke(self, messages):
             return AIMessage(content=text)
 
-    monkeypatch.setattr(agent.llms, "llm_fast", FakeFast())
+    return use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=FakeFast())))
 
 
-def test_cover_letter_removes_tool_sentences_and_keeps_paragraphs(monkeypatch):
+def test_cover_letter_removes_tool_sentences_and_keeps_paragraphs():
     from agent.nodes.cover_letter import cover_letter_node
 
-    _fake_letter(monkeypatch, LETTER)
     state = {
         "optimized_resume": "# Alex Candidate\n## Experience\n- Built agents\n",
         "resume_text": RESUME + "\n- Cut support time by 32%\n",
@@ -186,7 +187,9 @@ def test_cover_letter_removes_tool_sentences_and_keeps_paragraphs(monkeypatch):
         "guardrail_warnings": [],
     }
     snapshot = __import__("copy").deepcopy(state)
-    out = cover_letter_node(state)
+    with _fake_letter_gw(LETTER):
+        out = cover_letter_node(state)
+        assert cover_letter_node(state)["cover_letter"] == out["cover_letter"]
     assert state == snapshot
     letter = out["cover_letter"]
     assert "n8n" not in letter.lower()
@@ -194,8 +197,6 @@ def test_cover_letter_removes_tool_sentences_and_keeps_paragraphs(monkeypatch):
     assert "Codex" not in letter and "MCP" not in letter
     assert "cut support time by 32%" in letter  # evidenced content stays
     assert "Dear Hiring Manager," in letter and "Sincerely," in letter
-    # 4 non-empty paragraphs: greeting, two body paragraphs, closing
-    # ("Sincerely," and the name are two lines of the same closing block).
     assert len([p for p in letter.split("\n\n") if p.strip()]) == 4
     assert "  " not in letter
     removed = out["cover_letter_unevidenced_tools"]
@@ -204,13 +205,11 @@ def test_cover_letter_removes_tool_sentences_and_keeps_paragraphs(monkeypatch):
                for w in out["guardrail_warnings"])
     assert all("cover letter" in w for w in out["guardrail_warnings"])
     assert out["prompt_versions"]["cover-letter"].startswith("cover-letter@")
-    assert cover_letter_node(state)["cover_letter"] == letter  # deterministic
 
 
-def test_cover_letter_keeps_evidenced_tool_claim(monkeypatch):
+def test_cover_letter_keeps_evidenced_tool_claim():
     from agent.nodes.cover_letter import cover_letter_node
 
-    _fake_letter(monkeypatch, LETTER)
     state = {
         "optimized_resume": "# Alex Candidate\n## Experience\n- Built agents\n",
         "resume_text": RESUME + "\n- Used n8n for internal automations\n",
@@ -219,23 +218,24 @@ def test_cover_letter_keeps_evidenced_tool_claim(monkeypatch):
         "declined_requests": DECLINED,
         "guardrail_warnings": [],
     }
-    out = cover_letter_node(state)
+    with _fake_letter_gw(LETTER):
+        out = cover_letter_node(state)
     assert "n8n-style automation" in out["cover_letter"]
     assert "n8n" not in out["cover_letter_unevidenced_tools"]
     assert "Cursor" in out["cover_letter_unevidenced_tools"]
 
 
-def test_cleaned_cover_letter_stays_one_page(monkeypatch, tmp_path):
+def test_cleaned_cover_letter_stays_one_page(tmp_path):
     from agent.fallback_pdf import _html_to_pdf
     from agent.nodes.cover_letter import cover_letter_node
     from pypdf import PdfReader
 
-    _fake_letter(monkeypatch, LETTER)
-    letter = cover_letter_node({
-        "optimized_resume": "# Alex Candidate\n## Experience\n- Built agents\n",
-        "resume_text": RESUME, "human_notes": "", "job_text": JD,
-        "declined_requests": DECLINED, "guardrail_warnings": [],
-    })["cover_letter"]
+    with _fake_letter_gw(LETTER):
+        letter = cover_letter_node({
+            "optimized_resume": "# Alex Candidate\n## Experience\n- Built agents\n",
+            "resume_text": RESUME, "human_notes": "", "job_text": JD,
+            "declined_requests": DECLINED, "guardrail_warnings": [],
+        })["cover_letter"]
     path = _html_to_pdf(letter, "Cover_Letter.pdf", "Cover Letter", tmp_path)
     assert path
     assert len(PdfReader(path).pages) == 1
@@ -268,9 +268,10 @@ def test_bare_zero_percent_filtered_in_metric_checks():
     assert find_unevidenced_metric_claims("Achieved 0% unplanned downtime.", "Zero unplanned downtime.") == []
 
 
-def test_cover_letter_upfront_denied_prompt_and_paragraph_repair(monkeypatch):
+def test_cover_letter_upfront_denied_prompt_and_paragraph_repair():
     """Cover letter prompt injects denied tools upfront; leaks trigger repair & telemetry."""
     from langchain_core.messages import AIMessage
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway
     from agent.nodes.cover_letter import cover_letter_node
 
     prompts_seen = []
@@ -294,15 +295,15 @@ def test_cover_letter_upfront_denied_prompt_and_paragraph_repair(monkeypatch):
                 content="Engineered Python internal tooling automation that streamlines operations and improves engineering velocity."
             )
 
-    monkeypatch.setattr(agent.llms, "llm_fast", CapturingFast())
-    out = cover_letter_node({
-        "optimized_resume": "# Alex\n## Experience\n- Python automation\n",
-        "resume_text": RESUME + "\n- Cut support time by 32%\n",
-        "human_notes": "",
-        "job_text": JD,
-        "declined_requests": ["Cursor", "n8n"],
-        "guardrail_warnings": [],
-    })
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=CapturingFast()))):
+        out = cover_letter_node({
+            "optimized_resume": "# Alex\n## Experience\n- Python automation\n",
+            "resume_text": RESUME + "\n- Cut support time by 32%\n",
+            "human_notes": "",
+            "job_text": JD,
+            "declined_requests": ["Cursor", "n8n"],
+            "guardrail_warnings": [],
+        })
     assert "FORBIDDEN / UNEVIDENCED TOOLS" in prompts_seen[0]
     assert "Cursor" in prompts_seen[0]
     assert out["prompt_prevention_failures"][0]["stage"] == "cover_letter"
@@ -311,7 +312,7 @@ def test_cover_letter_upfront_denied_prompt_and_paragraph_repair(monkeypatch):
     assert "Engineered Python internal tooling automation" in out["cover_letter"]
 
 
-def test_cover_letter_normalizes_u202f_and_u2011(monkeypatch, tmp_path):
+def test_cover_letter_normalizes_u202f_and_u2011(tmp_path):
     """Issue 5b: U+202F and U+2011 in generated cover letter text are normalized in text & PDF."""
     import pdfplumber
     from agent.fallback_pdf import _html_to_pdf
@@ -322,15 +323,15 @@ def test_cover_letter_normalizes_u202f_and_u2011(monkeypatch, tmp_path):
         "Delivered hands\u2011on FastAPI pipelines across 12\u202fservices for real\u2011time scoring.\n\n"
         "Sincerely,\nAlex"
     )
-    _fake_letter(monkeypatch, letter_with_exotic)
-    out = cover_letter_node({
-        "optimized_resume": "# Alex\n## Experience\n- Built FastAPI pipelines\n",
-        "resume_text": RESUME,
-        "human_notes": "",
-        "job_text": JD,
-        "declined_requests": [],
-        "guardrail_warnings": [],
-    })
+    with _fake_letter_gw(letter_with_exotic):
+        out = cover_letter_node({
+            "optimized_resume": "# Alex\n## Experience\n- Built FastAPI pipelines\n",
+            "resume_text": RESUME,
+            "human_notes": "",
+            "job_text": JD,
+            "declined_requests": [],
+            "guardrail_warnings": [],
+        })
     assert "\u202f" not in out["cover_letter"]
     assert "\u2011" not in out["cover_letter"]
     assert "hands-on" in out["cover_letter"]

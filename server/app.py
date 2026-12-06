@@ -45,7 +45,7 @@ from starlette.status import (HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND,
 
 from agent import config as agent_config
 from agent import logging_config
-from agent.llms import _groq_models_status
+from agent.llm_gateway import check_models_status, check_provider_health
 from agent.document_export import export_documents
 from agent.review_intake import classify_note_lines, parse_review_decisions
 from server import profile_store, run_store, runners
@@ -338,7 +338,6 @@ async def lifespan(app: FastAPI):
     # call (zero generation tokens).
     health = None
     if os.environ.get("SKIP_STARTUP_HEALTHCHECK", "").lower() != "1":
-        from agent.llms import check_provider_health
         ok, message = check_provider_health()
         print(f"[Health] Groq: {'OK' if ok else 'PROBLEM'} - {message}")
         if not ok:
@@ -379,7 +378,7 @@ def create_app() -> FastAPI:
         # call, zero generation tokens).
         user_key = _client_groq_key(request)
         if user_key:
-            ok, message = _groq_models_status(user_key)
+            ok, message = check_models_status(user_key)
             return _health_with_url_import({"ok": ok, "message": message})
         health = getattr(request.app.state, "health", None)
         if health is None:

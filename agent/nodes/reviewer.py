@@ -2,8 +2,7 @@
 import re
 
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted, ReviewOutput
-from .. import llms as _llms
-from ..provider import invoke_structured_with_repair, extract_failed_generation
+from ..llm_gateway import default_gateway, extract_failed_generation
 from ..helpers import _safe_print, _safe_truncate, _strip_markdown_for_review
 from ..tool_claims import (build_denied_tools, sanitize_feedback)
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -95,29 +94,6 @@ def _salvage_review_output(exc: BaseException) -> ReviewOutput | None:
     if score is None:
         return None
     return ReviewOutput(score=score, feedback=_parse_salvaged_feedback(text))
-
-
-def _resolve_model_name(chain, *, default: str = "") -> str:
-    """Resolve the underlying model identifier from a chat model / fallback chain."""
-    cur = chain
-    seen: set[int] = set()
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if hasattr(cur, "_current") and callable(cur._current):
-            cur = cur._current()
-            continue
-        name = getattr(cur, "model_name", None) or getattr(cur, "model", None)
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-        if hasattr(cur, "runnable"):
-            cur = cur.runnable
-        elif hasattr(cur, "first"):
-            cur = cur.first
-        elif hasattr(cur, "bound"):
-            cur = cur.bound
-        else:
-            break
-    return default
 
 
 def _record_reviewer_trace_metadata(model_name: str, method: str, fallback_used: bool) -> None:
@@ -228,22 +204,19 @@ def reviewer_node(state: AgentState):
         HumanMessage(content=prompt),
     ]
 
-    reviewer_llm = (_llms.reviewer_model()
-                    if hasattr(_llms, "reviewer_model") else _llms.llm_strict)
     try:
-        result, method = invoke_structured_with_repair(
-            reviewer_llm, ReviewOutput, messages,
-            salvage=_salvage_review_output, label="reviewer",
-            fallback_llm=_llms.llm_fast)
-        fallback_used = method in {"fast_fallback", "json_schema_fallback"}
-        default_name = (
-            getattr(_llms, "_FALLBACK_MODEL", "") if fallback_used
-            else getattr(_llms, "_PRIMARY_MODEL", "")
+        call = default_gateway().invoke_structured(
+            "reviewer",
+            ReviewOutput,
+            messages,
+            salvage=_salvage_review_output,
+            label="reviewer",
+            fallback_profile="fast",
         )
-        used_model = _resolve_model_name(
-            _llms.llm_fast if fallback_used else reviewer_llm,
-            default=default_name,
-        )
+        result = call.value
+        method = call.method
+        used_model = call.model
+        fallback_used = call.fallback_used
         _record_reviewer_trace_metadata(used_model, method, fallback_used)
         feedback, removals = sanitize_feedback(result.feedback, denied,
                                                stage="reviewer feedback")
