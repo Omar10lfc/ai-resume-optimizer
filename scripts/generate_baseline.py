@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
 from corpus_data import FINANCE_JDS, TECH_JDS, audit_pdf_geometry, load_corpus_resumes  # noqa: E402
-from agent.ats import compute_ats_match  # noqa: E402
+from agent.ats_assessment import assess_ats  # noqa: E402
 from agent.bullet_impact import compute_bullet_impact  # noqa: E402
 from agent.html_render import HAVE_BROWSER, html_to_pdf, render_density_tiers, render_resume_html  # noqa: E402
 from agent.latex_render import (  # noqa: E402
@@ -26,10 +26,8 @@ from agent.latex_render import (  # noqa: E402
     render_compact_tiers,
     render_resume_tex,
 )
-from agent.match import compute_requirement_match_table  # noqa: E402
 from agent.pdf_verify import verify_pdf  # noqa: E402
 from agent.tool_claims import build_denied_tools  # noqa: E402
-from server.runners import _extract_results  # noqa: E402
 
 
 def _collect_geometry_timings(resumes: dict[str, str]) -> list[dict]:
@@ -110,28 +108,23 @@ def main() -> None:
         bi = compute_bullet_impact(md)
         for jd_name, jd_text in jds.items():
             t0 = time.perf_counter()
-            ats = compute_ats_match(jd_text, md)
-            req = compute_requirement_match_table(jd_text, md)
             denied = sorted(build_denied_tools(md, job_text=jd_text))
             gap_triage = llm_triage_map.get((r_name, jd_name), [])
-            extracted = _extract_results({
-                "job_text": jd_text,
-                "resume_text": md,
-                "optimized_resume": md,
-                "human_notes": "",
-                "score": 50,
-                "ats_percentage": ats["percentage"],
-                "ats_keywords": ats["keywords"],
-                "requirement_matches": req,
-                "gap_triage": gap_triage,
-            })
-            ceiling = extracted["ats_ceiling"]
-            potential = extracted["ats_potential"]
-            gap_potentials = extracted.get("gap_potentials") or []
-            low_fit_warning = bool(extracted.get("low_fit_warning"))
+            assessment = assess_ats(
+                jd_text,
+                md,
+                source_resume=md,
+                human_notes="",
+                gap_triage=gap_triage,
+            )
+            req = assessment.requirement_matches
+            ceiling = assessment.ats_ceiling
+            potential = assessment.ats_potential
+            gap_potentials = assessment.gap_potentials
+            low_fit_warning = assessment.low_fit_warning
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
             missing_keywords = [
-                kw["keyword"] for kw in ats.get("keywords", []) if not kw.get("found")
+                kw["keyword"] for kw in assessment.ats_keywords if not kw.get("found")
             ]
             gap_requirements = [
                 {
@@ -146,13 +139,13 @@ def main() -> None:
                 "resume": r_name,
                 "jd": jd_name,
                 "fit_tier": "high" if "high" in jd_name else ("mid" if "mid" in jd_name else "poor"),
-                "ats_percentage": ats["percentage"],
+                "ats_percentage": assessment.ats_percentage,
                 "ats_ceiling": ceiling,
                 "ats_potential": potential,
                 "gap_potentials": gap_potentials,
                 "low_fit_warning": low_fit_warning,
-                "keywords_found": sum(1 for kw in ats.get("keywords", []) if kw.get("found")),
-                "keywords_total": len(ats.get("keywords", [])),
+                "keywords_found": assessment.ats_match_count,
+                "keywords_total": assessment.ats_total,
                 "missing_keywords": missing_keywords,
                 "requirement_counts": {
                     "covered": sum(1 for r in req if r["status"] == "covered"),

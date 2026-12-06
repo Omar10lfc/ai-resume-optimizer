@@ -274,7 +274,7 @@ def test_reviewer_records_model_in_trace_metadata_and_result_payload(monkeypatch
 
 def test_polish_skipped_when_every_remaining_gap_is_needs_user_input():
     """Issue 4D: skip polish when presentation quality passes and every remaining gap requires user input."""
-    from agent.helpers import evaluate_polish_gate
+    from agent.ats_assessment import evaluate_polish_gate
 
     state = {
         "review_failed": False,

@@ -21,6 +21,10 @@ _EXPORT_GROUPS = {
         "compute_ats_match", "apply_semantic_matches", "_job_brief",
         "_boundary_contains", "freq_ok",
     ),
+    ".ats_assessment": (
+        "AtsAssessment", "LOW_FIT_ATS_THRESHOLD",
+        "assess_ats", "project_ats_metrics", "evaluate_polish_gate",
+    ),
     ".match": ("compute_requirement_match_table",),
     ".bullet_impact": ("compute_bullet_impact", "grade_bullet"),
     ".bullet_sources": ("compute_bullet_sources",),
@@ -78,7 +82,7 @@ _LAZY_EXPORTS = {
 }
 
 _SUBMODULES = frozenset({
-    "state", "helpers", "ats", "match", "bullet_impact", "bullet_sources",
+    "state", "helpers", "ats", "ats_assessment", "match", "bullet_impact", "bullet_sources",
     "url_fetch", "latex_render", "resume_parser", "html_render", "config",
     "tracing", "llms", "nodes", "provider", "resume_units", "graphs",
     "tool_claims", "pdf_verify", "trim", "db_utils",
@@ -104,6 +108,9 @@ __all__ = [
     # ATS engine
     "_extract_keywords", "_simple_stem", "compute_ats_match", "apply_semantic_matches", "_job_brief",
     "_boundary_contains", "freq_ok",
+    # Deep ATS assessment & polish-gate module
+    "AtsAssessment", "LOW_FIT_ATS_THRESHOLD", "assess_ats", "project_ats_metrics",
+    "evaluate_polish_gate",
     # MR2 requirement match table
     "compute_requirement_match_table",
     "compute_bullet_impact",

@@ -15,17 +15,8 @@ from .nodes import (
     ats_check_node, cover_letter_node, interview_prep_node,
     pdf_exporter_node,
 )
-from .helpers import _safe_print, ensure_db_migrations, evaluate_polish_gate as _evaluate_polish_gate
-
-
-def evaluate_polish_gate(state: AgentState) -> tuple[bool, str]:
-    return _evaluate_polish_gate(
-        state,
-        score_threshold=SCORE_THRESHOLD,
-        max_iterations=MAX_ITERATIONS,
-        polish_skip_ats_threshold=POLISH_SKIP_ATS_THRESHOLD,
-        polish_skip_quality_threshold=POLISH_SKIP_QUALITY_THRESHOLD,
-    )
+from .ats_assessment import evaluate_polish_gate as _evaluate_polish_gate
+from .helpers import _safe_print, ensure_db_migrations
 
 
 def should_continue(state: AgentState) -> str | list[str]:
@@ -35,7 +26,13 @@ def should_continue(state: AgentState) -> str | list[str]:
     Retry iterations route to 'polisher' because 'improver' carries the
     human-review interrupt_before checkpoint.
     """
-    should_polish, reason = evaluate_polish_gate(state)
+    should_polish, reason = _evaluate_polish_gate(
+        state,
+        score_threshold=SCORE_THRESHOLD,
+        max_iterations=MAX_ITERATIONS,
+        polish_skip_ats_threshold=POLISH_SKIP_ATS_THRESHOLD,
+        polish_skip_quality_threshold=POLISH_SKIP_QUALITY_THRESHOLD,
+    )
     _safe_print(reason)
     if should_polish:
         return "polisher"

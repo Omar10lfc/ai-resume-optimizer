@@ -61,6 +61,7 @@ skills-lock.json
 # Internal scratch plans & diagram utility
 IMPLEMENTATION_PLAN.md
 DOSSIER_COMPARISON.md
+ARCHITECTURE_IMPACT_CANDIDATE1.md
 make_diagram.py
 session-*.md
 draft/*

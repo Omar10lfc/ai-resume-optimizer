@@ -2,9 +2,9 @@
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted, SemanticReview
 from .. import llms as _llms
 from ..config import ATS_SCORE_WEIGHT, BEST_OF_REVIEWER_MARGIN, LLM_SCORE_WEIGHT
-from ..ats import compute_ats_match, apply_semantic_matches
-from ..helpers import _safe_print, _safe_truncate, evaluate_polish_gate, normalize_markdown_links
-from ..match import compute_requirement_match_table
+from ..ats import compute_ats_match
+from ..ats_assessment import assess_ats, evaluate_polish_gate
+from ..helpers import _safe_print, _safe_truncate, normalize_markdown_links
 from ..bullet_impact import compute_bullet_impact
 from ..bullet_sources import compute_bullet_sources
 from ..provider import invoke_structured_with_repair
@@ -57,24 +57,41 @@ def _semantic_verify_missing(resume_text: str, missing_keywords: list[str],
 def ats_check_node(state: AgentState):
     _safe_print(f"\n--- NODE 4: ATS KEYWORD CHECK ---")
 
-    result = compute_ats_match(state['job_text'], state['optimized_resume'])
+    base_result = compute_ats_match(state['job_text'], state['optimized_resume'])
 
-    missing_kws = [r["keyword"] for r in result["keywords"] if not r["found"]]
+    missing_kws = [r["keyword"] for r in base_result["keywords"] if not r["found"]]
     semantic = _semantic_verify_missing(state['optimized_resume'], missing_kws)
-    if semantic:
-        result = apply_semantic_matches(result, semantic)
 
-    # MR2: deterministic requirement table for THIS draft (reuses this pass's
-    # semantic reclassification set; no extra LLM call). The best-of guard
-    # snapshots the winner's table, so a regresssed polish pass keeps the
-    # table that describes the resume that actually ships.
-    requirement_table = compute_requirement_match_table(
+    raw_source = (state.get('resume_text') or '').strip()
+    if not raw_source:
+        orig_cand = (state.get('original_resume') or '').strip()
+        if orig_cand and not (
+            orig_cand.startswith("http://")
+            or orig_cand.startswith("https://")
+            or orig_cand.startswith("/")
+            or (len(orig_cand) > 2 and orig_cand[1:3] == ":\\")
+        ):
+            raw_source = orig_cand
+
+    assessment = assess_ats(
         state['job_text'],
         state['optimized_resume'],
-        semantic,
+        source_resume=raw_source,
         human_notes=state.get('human_notes', ''),
-        declined_requests=state.get('declined_requests') or (),
+        gap_triage=state.get('gap_triage') or [],
+        missing_skills=state.get('missing_skills') or '',
+        declined_requests=state.get('declined_requests') or [],
+        semantic_matches=semantic,
+        precomputed_ats=base_result,
     )
+    result = {
+        "percentage": assessment.ats_percentage,
+        "match_count": assessment.ats_match_count,
+        "total": assessment.ats_total,
+        "formatted": assessment.ats_formatted,
+        "keywords": assessment.ats_keywords,
+    }
+    requirement_table = assessment.requirement_matches
 
     # Round 13 (roadmap 12): the Google XYZ bullet-impact audit for THIS
     # draft - deterministic, zero LLM calls (the Fit-table precedent).
@@ -128,11 +145,7 @@ def ats_check_node(state: AgentState):
     # 4. If deterministic signals tie (ATS% equal, 0 matched keywords lost),
     #    require a minimum reviewer margin (+BEST_OF_REVIEWER_MARGIN, default 5)
     #    to win on reviewer score alone.
-    curr_matched = sorted({
-        r["keyword"].strip().lower()
-        for r in (result.get("keywords") or [])
-        if r.get("found") and r.get("keyword")
-    })
+    curr_matched = assessment.matched_keywords
     best = dict(state.get("best_result") or {})
     best_score = int(best.get("score", -1))
     adopt_current = best_score < 0
@@ -228,20 +241,32 @@ def ats_check_node(state: AgentState):
             "reviewer_method": state.get("reviewer_method") or "",
             "reviewer_fallback_used": bool(state.get("reviewer_fallback_used")),
             "matched_keywords": curr_matched,
-            "ats_keywords": list(result.get("keywords") or []),
+            "ats_keywords": list(assessment.ats_keywords),
             "requirement_matches": requirement_table,
+            "unfilled_gaps": list(assessment.unfilled_gaps),
+            "ats_ceiling": assessment.ats_ceiling,
+            "ats_potential": assessment.ats_potential,
+            "gap_potentials": list(assessment.gap_potentials),
+            "low_fit_warning": assessment.low_fit_warning,
+            "ats_assessment_computed": True,
             "bullet_impact": bullet_table,
             "bullet_sources": source_table,
         }
         _safe_print(f"-> Best-of Guard: {decision_reason}")
         out = {
-            "ats_result": result["formatted"],
-            "ats_percentage": result["percentage"],
-            "ats_keywords": list(result.get("keywords") or []),
+            "ats_result": assessment.ats_formatted,
+            "ats_percentage": assessment.ats_percentage,
+            "ats_keywords": list(assessment.ats_keywords),
             "score": composite,
             "score_label": score_label,
             "review_failed": curr_review_failed,
             "llm_quality_score": llm_quality,
+            "unfilled_gaps": list(assessment.unfilled_gaps),
+            "ats_ceiling": assessment.ats_ceiling,
+            "ats_potential": assessment.ats_potential,
+            "gap_potentials": list(assessment.gap_potentials),
+            "low_fit_warning": assessment.low_fit_warning,
+            "ats_assessment_computed": True,
             "best_result": best,
             "best_of_decision": decision_reason,
             "requirement_matches": requirement_table,
@@ -262,6 +287,12 @@ def ats_check_node(state: AgentState):
         "review_failed": bool(best.get("review_failed", False)),
         "optimized_resume": best["optimized_resume"],
         "llm_quality_score": best["llm_quality_score"],
+        "unfilled_gaps": list(best.get("unfilled_gaps") or assessment.unfilled_gaps),
+        "ats_ceiling": best.get("ats_ceiling", assessment.ats_ceiling),
+        "ats_potential": best.get("ats_potential", assessment.ats_potential),
+        "gap_potentials": list(best.get("gap_potentials") or assessment.gap_potentials),
+        "low_fit_warning": bool(best.get("low_fit_warning", assessment.low_fit_warning)),
+        "ats_assessment_computed": bool(best.get("ats_assessment_computed", False)),
         "reviewer_model": best.get("reviewer_model") or state.get("reviewer_model") or "",
         "reviewer_method": best.get("reviewer_method") or state.get("reviewer_method") or "",
         "reviewer_fallback_used": bool(best.get("reviewer_fallback_used", state.get("reviewer_fallback_used"))),

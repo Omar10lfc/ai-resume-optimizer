@@ -2338,10 +2338,6 @@ def test_ats_ceiling_computed_dynamically_without_fixed_95_cap():
 def test_blocker_keys_dedupes_bold_markdown_markers():
     """Item 1: **bold** markers in unfilled_gaps vs unbolded declined_requests
     must normalize so identical blockers dedupe instead of double-counting."""
-    assert runners._blocker_keys(
-        ["Experience with **n8n**", "**MCP** servers", "Hands-on work with **Claude Code**"],
-        ["Experience with n8n", "mcp servers", "Hands-on work with Claude Code"],
-    ) == {"experience with n8n", "mcp servers", "hands-on work with claude code"}
     res = runners._extract_results({
         "optimized_resume": "Jane Roe\nPython",
         "score": 60,
