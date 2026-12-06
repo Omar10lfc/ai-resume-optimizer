@@ -2052,22 +2052,22 @@ def test_parse_recognizes_bare_allcaps_headings():
     """pypdf emits section titles without a colon ('SUMMARY', 'PROJECTS');
     they parsed to ZERO sections and the contact collector swallowed 21
     of 57 source lines (run d946bb5f)."""
-    import agent.latex_render as lr
-    assert lr._is_section_heading("SUMMARY") == "Summary"
-    assert lr._is_section_heading("PROJECTS") == "Projects"
-    assert lr._is_section_heading("TECHNICAL SKILLS") == "Technical Skills"
-    assert lr._is_section_heading("CERTIFICATIONS") == "Certifications"
+    import agent.resume_parser as rp
+    assert rp.is_section_heading("SUMMARY") == "Summary"
+    assert rp.is_section_heading("PROJECTS") == "Projects"
+    assert rp.is_section_heading("TECHNICAL SKILLS") == "Technical Skills"
+    assert rp.is_section_heading("CERTIFICATIONS") == "Certifications"
     # random uppercase lines never become sections
-    assert lr._is_section_heading("NTI") is None
-    assert lr._is_section_heading("AI & ML") is None
+    assert rp.is_section_heading("NTI") is None
+    assert rp.is_section_heading("AI & ML") is None
 
 
 def test_contact_collector_stops_at_allcaps_headings():
-    import agent.latex_render as lr
+    import agent.resume_parser as rp
     lines = ["Omar Mashaly", "AI/ML Engineer",
              "Alexandria, Egypt | omar@example.com",
              "SUMMARY", "AI engineer building LLM systems."]
-    contact, remaining = lr._extract_contact(lines)
+    contact, remaining = rp.extract_contact(lines)
     assert contact.name == "Omar Mashaly"
     assert all("AI engineer" not in d for d in contact.details)
     assert remaining[0] == "SUMMARY"
@@ -2097,15 +2097,15 @@ def test_raw_caps_source_parses_to_sections_and_bullets():
 def test_date_regexes_accept_worded_to_ranges():
     """'Oct 2022 to Jun 2026' matched no date regex - the 4-field
     education line silently dropped its date column."""
-    import agent.latex_render as lr
-    assert lr._STANDALONE_DATE_RE.match("Oct 2022 to Jun 2026")
-    assert lr._STANDALONE_DATE_RE.match("2020 to Present")
-    assert lr._STANDALONE_DATE_RE.match("Aug to Sep 2025")
-    m = lr._DATE_RANGE_RE.search(
+    import agent.resume_parser as rp
+    assert rp.STANDALONE_DATE_RE.match("Oct 2022 to Jun 2026")
+    assert rp.STANDALONE_DATE_RE.match("2020 to Present")
+    assert rp.STANDALONE_DATE_RE.match("Aug to Sep 2025")
+    m = rp.DATE_RANGE_RE.search(
         "B.Sc., AI & Data Science | Oct 2022 to Jun 2026")
     assert m and m.group(0).strip() == "Oct 2022 to Jun 2026"
     # prose protection: no 4-digit year / Present after the word
-    assert not lr._DATE_RANGE_RE.search("grew users from 10K in 2021 to 50K")
+    assert not rp.DATE_RANGE_RE.search("grew users from 10K in 2021 to 50K")
 
 
 def test_education_four_field_line_keeps_worded_date():

@@ -33,7 +33,13 @@ from pathlib import Path
 import pytest
 
 import agent
-from agent import config
+from agent.document_export import (
+    ChromiumRenderEngine,
+    LatexRenderEngine,
+    PdfGeometryError,
+    Xhtml2PdfFallbackEngine,
+    export_documents,
+)
 from agent.html_render import (
     HTML_RENDERER_VERSION,
     _DENSITY_VARS,
@@ -44,8 +50,10 @@ from agent.html_render import (
     render_density_tiers,
     render_resume_html,
 )
-from agent.latex_render import HAVE_PDFLATEX, parse_markdown_resume
+from agent.latex_render import HAVE_PDFLATEX
 from agent.nodes import pdf_exporter as _exporter
+from agent.pdf_verify import pdf_page_count
+from agent.resume_parser import Entry, parse_markdown_resume
 
 try:
     import pdfplumber
@@ -263,7 +271,6 @@ def test_education_and_generic_rows():
     # generic section kinds: single row when no sub fields, two rows with
     # them (hand-built entries - the generic classification of the SHARED
     # parser is the LaTeX path's contract, already pinned there)
-    from agent.latex_render import Entry
     rows = _entry_head_rows(Entry(header="Best Paper", right="2025"),
                             "awards")
     assert rows == [("<b>Best Paper</b>", "2025")]
@@ -311,13 +318,14 @@ def test_empty_section_dropped_and_unicode_preserved():
 
 
 @pytest.fixture()
-def fake_measurer(monkeypatch, tmp_path):
-    """Scripts html_to_pdf + the pdfplumber readers so the ladder's
-    bookkeeping runs without a browser. `script` maps density ->
-    (page_count, last_baseline); base density 0 = the caller's render (the
-    ladder never probes it)."""
-    state = {"script": {1: (1, 700.0), 2: (2, 700.0), 3: (2, 700.0)},
-             "probes": []}
+def fake_measurer(tmp_path):
+    """Scripts compile_probe + page_counter + baseline_measurer so the ladder's
+    bookkeeping runs without a browser or monkeypatches. `script` maps density ->
+    (page_count, last_baseline)."""
+    state = {
+        "script": {1: (1, 700.0), 2: (2, 700.0), 3: (2, 700.0)},
+        "probes": [],
+    }
 
     def fake_print(page_html, output_dir, filename="Resume.pdf", timeout=90):
         density = 0
@@ -326,7 +334,7 @@ def fake_measurer(monkeypatch, tmp_path):
                 density = d
                 break
         state["probes"].append((density, filename))
-        out = tmp_path / filename
+        out = Path(output_dir) / filename
         out.write_bytes(b"%PDF-fake")  # content irrelevant (readers faked)
         return str(out)
 
@@ -344,16 +352,19 @@ def fake_measurer(monkeypatch, tmp_path):
         _, baseline = state["script"].get(int(m.group(1)), (2, 700.0))
         return baseline
 
-    monkeypatch.setattr("agent.html_render.html_to_pdf", fake_print)
-    monkeypatch.setattr("agent.html_render.pdf_page_count", fake_pages)
-    monkeypatch.setattr("agent.html_render.pdf_last_baseline", fake_baseline)
+    state["kwargs"] = {
+        "compile_probe": fake_print,
+        "page_counter": fake_pages,
+        "baseline_measurer": fake_baseline,
+    }
     return state
 
 
 def test_density_tiers_adopt_first_fitting_tier(fake_measurer, tmp_path):
     fake_measurer["script"] = {1: (1, 700.0), 2: (2, 700.0), 3: (2, 700.0)}
     got = render_density_tiers(
-        parse_markdown_resume(SPEC_B_MD), tmp_path, "Optimized_Resume.pdf")
+        parse_markdown_resume(SPEC_B_MD), tmp_path, "Optimized_Resume.pdf",
+        **fake_measurer["kwargs"])
     assert got and got["pages"] == 1 and got["density"] == 1
     assert got["pdf_path"].endswith("Optimized_Resume.pdf")
     # winner copied onto the shipped name; probes unlinked
@@ -368,7 +379,8 @@ def test_density_probe_names_are_unique(fake_measurer, tmp_path):
     shared output directory."""
     fake_measurer["script"] = {1: (1, 700.0), 2: (2, 700.0), 3: (2, 700.0)}
     got = render_density_tiers(
-        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf")
+        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf",
+        **fake_measurer["kwargs"])
     assert got
     names = [name for _, name in fake_measurer["probes"]]
     assert names and all(name.startswith("__density_tier") for name in names)
@@ -381,7 +393,8 @@ def test_density_tiers_gate_tier1_on_bottom_stop(fake_measurer, tmp_path):
     last-resort fallback."""
     fake_measurer["script"] = {1: (1, 750.0), 2: (1, 700.0), 3: (2, 700.0)}
     got = render_density_tiers(
-        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf")
+        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf",
+        **fake_measurer["kwargs"])
     assert got and got["density"] == 2, "tier 1 past the stop must fall to tier 2"
 
 
@@ -391,14 +404,16 @@ def test_density_tiers_last_resort_keeps_crossing_tier1(fake_measurer,
     still beats a two-page resume (the LaTeX fallback contract)."""
     fake_measurer["script"] = {1: (1, 750.0), 2: (2, 700.0), 3: (2, 700.0)}
     got = render_density_tiers(
-        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf")
+        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf",
+        **fake_measurer["kwargs"])
     assert got and got["density"] == 1
 
 
 def test_density_tiers_none_when_nothing_fits(fake_measurer, tmp_path):
     fake_measurer["script"] = {1: (2, 700.0), 2: (2, 700.0), 3: (2, 700.0)}
     got = render_density_tiers(
-        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf")
+        parse_markdown_resume(SPEC_B_MD), tmp_path, "out.pdf",
+        **fake_measurer["kwargs"])
     assert got is None
     for probe in ("__density_tier1.pdf", "__density_tier2.pdf",
                   "__density_tier3.pdf"):
@@ -406,32 +421,46 @@ def test_density_tiers_none_when_nothing_fits(fake_measurer, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Engine selection (faked engines - the routing contract)
+# Engine selection (injected RenderEngine adapters - zero monkeypatching)
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture()
-def latex_engine_fakes(monkeypatch, tmp_path):
-    """Fakes the LaTeX compile/docx so export_documents' routing runs fast
-    and hermetic (the .tex source write stays real - it is pure string
-    work)."""
-    def fake_pdf(tex, output_dir, filename="Resume.pdf"):
-        out = tmp_path / filename
+def _fake_pdf_writer(tmp_path: Path):
+    def fake_pdf(_source, output_dir, filename="Resume.pdf"):
+        out = Path(output_dir) / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"%PDF-fake")
         return str(out)
+    return fake_pdf
 
-    monkeypatch.setattr("agent.latex_render.latex_to_pdf", fake_pdf)
-    monkeypatch.setattr("agent.latex_render.latex_to_docx",
-                        lambda *a, **k: str(tmp_path / "x.docx"))
-    monkeypatch.setattr("agent.latex_render.pdf_page_count", lambda p: 1)
-    return tmp_path
+
+@pytest.fixture()
+def latex_engine_fake(tmp_path):
+    """Hermetic LatexRenderEngine adapter (real .tex string write, fake compile)."""
+    return LatexRenderEngine(
+        compile_pdf=_fake_pdf_writer(tmp_path),
+        compile_docx=lambda _tex, out_dir, fn="Optimized_Resume.docx": str(Path(out_dir) / fn),
+        page_counter=lambda _p: 1,
+        available=True,
+    )
+
+
+def _ok_verify(*_a, **_k):
+    return {"pages": 1, "ok": True, "checks": []}
 
 
 def test_export_documents_latex_mode_stamps_classic_engine(
-        monkeypatch, tmp_path, latex_engine_fakes):
-    monkeypatch.setattr(config, "RESUME_RENDERER", "latex")
-    got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                     "Dear hiring manager,\n", tmp_path)
+        tmp_path, latex_engine_fake):
+    got = export_documents(
+        "# J\n\n## Summary\nDid things.\n",
+        "Dear hiring manager,\n",
+        tmp_path,
+        renderer_mode="latex",
+        latex_engine=latex_engine_fake,
+        html_engine=ChromiumRenderEngine(available=False),
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == "latex@1"
     assert got["resume_pdf_path"]
     assert got["resume_pages"] == 1
@@ -439,67 +468,109 @@ def test_export_documents_latex_mode_stamps_classic_engine(
 
 
 def test_export_documents_auto_prints_nonclassic_looks_through_chromium(
-        monkeypatch, tmp_path, latex_engine_fakes):
+        tmp_path, latex_engine_fake):
     """auto honors a serif/modern pick: the CSS looks need Chromium."""
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
-    monkeypatch.setattr(_exporter._html, "html_to_pdf",
-                        lambda *a, **k: str(tmp_path / "Optimized_Resume.pdf"))
-    (tmp_path / "Optimized_Resume.pdf").write_bytes(b"%PDF-fake")
-    monkeypatch.setattr(_exporter._latex, "pdf_page_count", lambda p: 1)
-    got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                     "Dear hiring manager,\n", tmp_path,
-                                     theme="modern")
+    html_engine = ChromiumRenderEngine(
+        compile_pdf=_fake_pdf_writer(tmp_path),
+        page_counter=lambda _p: 1,
+        compile_docx=lambda _tex, out_dir, fn="Optimized_Resume.docx": str(Path(out_dir) / fn),
+        available=True,
+    )
+    got = export_documents(
+        "# J\n\n## Summary\nDid things.\n",
+        "Dear hiring manager,\n",
+        tmp_path,
+        theme="modern",
+        renderer_mode="auto",
+        latex_engine=latex_engine_fake,
+        html_engine=html_engine,
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == HTML_RENDERER_VERSION
     assert got["resume_tex_path"], ".tex source still written (contract)"
 
 
 def test_export_documents_auto_keeps_the_classic_look_on_latex(
-        monkeypatch, tmp_path, latex_engine_fakes):
+        tmp_path, latex_engine_fake):
     """Nov 15: LaTeX is the default print again - the classic look (both
     the runner's canonical fill and an empty theme) prints through the
     LaTeX template even with a browser present."""
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
+    html_engine = ChromiumRenderEngine(available=True)
     for theme in ("", "classic"):
-        got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                         "Dear hiring manager,\n", tmp_path,
-                                         theme=theme)
+        got = export_documents(
+            "# J\n\n## Summary\nDid things.\n",
+            "Dear hiring manager,\n",
+            tmp_path,
+            theme=theme,
+            renderer_mode="auto",
+            latex_engine=latex_engine_fake,
+            html_engine=html_engine,
+            verifier=_ok_verify,
+            layout_measurer=lambda _p: [],
+        )
         assert got["render_engine"] == "latex@1", theme
         assert got["resume_pdf_path"]
 
 
 def test_export_documents_auto_nonclassic_without_browser_falls_to_latex(
-        monkeypatch, tmp_path, latex_engine_fakes):
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", False)
-    got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                     "Dear hiring manager,\n", tmp_path,
-                                     theme="modern")
+        tmp_path, latex_engine_fake):
+    got = export_documents(
+        "# J\n\n## Summary\nDid things.\n",
+        "Dear hiring manager,\n",
+        tmp_path,
+        theme="modern",
+        renderer_mode="auto",
+        latex_engine=latex_engine_fake,
+        html_engine=ChromiumRenderEngine(available=False),
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == "latex@1"
 
 
 def test_export_documents_html_failure_falls_to_latex(
-        monkeypatch, tmp_path, latex_engine_fakes):
-    monkeypatch.setattr(config, "RESUME_RENDERER", "html")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
-    monkeypatch.setattr(_exporter._html, "html_to_pdf",
-                        lambda *a, **k: None)  # print failed
-    got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                     "Dear hiring manager,\n", tmp_path)
+        tmp_path, latex_engine_fake):
+    got = export_documents(
+        "# J\n\n## Summary\nDid things.\n",
+        "Dear hiring manager,\n",
+        tmp_path,
+        renderer_mode="html",
+        latex_engine=latex_engine_fake,
+        html_engine=ChromiumRenderEngine(
+            compile_pdf=lambda *_a, **_k: None,
+            available=True,
+        ),
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == "latex@1"
     assert got["resume_pdf_path"]
 
 
-def test_export_documents_xhtml2pdf_last_resort(monkeypatch, tmp_path,
-                                                latex_engine_fakes):
-    monkeypatch.setattr(config, "RESUME_RENDERER", "latex")
-    monkeypatch.setattr(_exporter._latex, "latex_to_pdf",
-                        lambda *a, **k: None)  # pdflatex gone
-    monkeypatch.setattr(_exporter, "_html_to_pdf",
-                        lambda *a, **k: str(tmp_path / "fallback.pdf"))
-    got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                     "Dear hiring manager,\n", tmp_path)
+def test_export_documents_xhtml2pdf_last_resort(tmp_path):
+    broken_latex = LatexRenderEngine(
+        compile_pdf=lambda *_a, **_k: None,
+        compile_docx=lambda _tex, out_dir, fn="Optimized_Resume.docx": str(Path(out_dir) / fn),
+        available=True,
+    )
+    fallback_pdf = tmp_path / "fallback.pdf"
+    fallback_pdf.write_bytes(b"%PDF-fake")
+
+    got = export_documents(
+        "# J\n\n## Summary\nDid things.\n",
+        "Dear hiring manager,\n",
+        tmp_path,
+        renderer_mode="latex",
+        latex_engine=broken_latex,
+        html_engine=ChromiumRenderEngine(available=False),
+        fallback_engine=Xhtml2PdfFallbackEngine(
+            render_pdf=lambda *_a, **_k: str(fallback_pdf),
+            page_counter=lambda _p: 1,
+        ),
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == "xhtml2pdf@1"
     assert got["resume_pdf_path"].endswith("fallback.pdf")
     assert got["cover_letter_pdf_path"].endswith("fallback.pdf")
@@ -570,36 +641,42 @@ def test_theme_composes_with_density():
     assert f"--fs:{_DENSITY_VARS[3]['fs']}" in style
 
 
-def test_exporter_resolves_theme_defensively(monkeypatch, tmp_path,
-                                             latex_engine_fakes):
+def test_exporter_resolves_theme_defensively(tmp_path, latex_engine_fake):
     """The runner resolves the look, the exporter re-validates: a bogus
     theme never reaches the renderer."""
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
     seen: dict = {}
 
     def fake_render(data, density=0, theme="classic"):
         seen["theme"] = theme
         return "<html><body>base</body></html>"
 
-    monkeypatch.setattr(_exporter._html, "render_resume_html", fake_render)
-    monkeypatch.setattr(_exporter._html, "html_to_pdf",
-                        lambda *a, **k: str(tmp_path / "Optimized_Resume.pdf"))
-    (tmp_path / "Optimized_Resume.pdf").write_bytes(b"%PDF-fake")
-    monkeypatch.setattr(_exporter._latex, "pdf_page_count", lambda p: 1)
-    got = _exporter.export_documents(SPEC_B_MD, "Dear hiring manager,\n",
-                                     tmp_path, theme="hacker-green")
+    html_engine = ChromiumRenderEngine(
+        render_html=fake_render,
+        compile_pdf=_fake_pdf_writer(tmp_path),
+        page_counter=lambda _p: 1,
+        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
+        available=True,
+    )
+    got = export_documents(
+        SPEC_B_MD,
+        "Dear hiring manager,\n",
+        tmp_path,
+        theme="hacker-green",
+        renderer_mode="auto",
+        latex_engine=latex_engine_fake,
+        html_engine=html_engine,
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert seen["theme"] == "classic"
     assert got["render_engine"] == HTML_RENDERER_VERSION
 
 
 def test_export_documents_html_persists_adopted_preview(
-        monkeypatch, tmp_path, latex_engine_fakes):
+        tmp_path, latex_engine_fake):
     """Round 14 preview surface: the ADOPTED page html is persisted as
     Optimized_Resume.html (resume_html_path) - the tiered page when the
     density ladder adopts, the base page otherwise."""
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
     seen: dict = {}
 
     def fake_render(data, density=0, theme="classic"):
@@ -607,21 +684,31 @@ def test_export_documents_html_persists_adopted_preview(
         return seen["base"]
 
     def fake_tiers(data, output_dir, filename="Optimized_Resume.pdf",
-                   theme="classic"):
+                   theme="classic", target_pages=1):
         seen["tiers_theme"] = theme
         return {"pdf_path": str(tmp_path / "Optimized_Resume.pdf"),
                 "html": f"<html data-adopted={theme} d2></html>",
                 "density": 2, "pages": 1}
 
-    monkeypatch.setattr(_exporter._html, "render_resume_html", fake_render)
-    monkeypatch.setattr(_exporter._html, "render_density_tiers", fake_tiers)
-    monkeypatch.setattr(_exporter._html, "html_to_pdf",
-                        lambda *a, **k: str(tmp_path / "Optimized_Resume.pdf"))
-    (tmp_path / "Optimized_Resume.pdf").write_bytes(b"%PDF-overflow")
-    monkeypatch.setattr(_exporter._latex, "pdf_page_count", lambda p: 2)
-
-    got = _exporter.export_documents(SPEC_B_MD, "Dear hiring manager,\n",
-                                     tmp_path, theme="serif")
+    html_engine = ChromiumRenderEngine(
+        render_html=fake_render,
+        compile_pdf=_fake_pdf_writer(tmp_path),
+        page_counter=lambda _p: 2,
+        tiers_fn=fake_tiers,
+        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
+        available=True,
+    )
+    got = export_documents(
+        SPEC_B_MD,
+        "Dear hiring manager,\n",
+        tmp_path,
+        theme="serif",
+        renderer_mode="auto",
+        latex_engine=latex_engine_fake,
+        html_engine=html_engine,
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert seen["tiers_theme"] == "serif"
     assert got["resume_html_path"]
     preview = Path(got["resume_html_path"])
@@ -631,39 +718,53 @@ def test_export_documents_html_persists_adopted_preview(
 
 
 def test_export_documents_html_preview_is_base_page_without_overflow(
-        monkeypatch, tmp_path, latex_engine_fakes):
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
+        tmp_path, latex_engine_fake):
     seen: dict = {}
+    tiers_called = []
 
     def fake_render(data, density=0, theme="classic"):
         seen["base"] = f"<html data-base={theme} d0></html>"
         return seen["base"]
 
-    tiers_called = []
-
     def fake_tiers(*a, **k):
         tiers_called.append(1)
         return None
 
-    monkeypatch.setattr(_exporter._html, "render_resume_html", fake_render)
-    monkeypatch.setattr(_exporter._html, "render_density_tiers", fake_tiers)
-    monkeypatch.setattr(_exporter._html, "html_to_pdf",
-                        lambda *a, **k: str(tmp_path / "Optimized_Resume.pdf"))
-    (tmp_path / "Optimized_Resume.pdf").write_bytes(b"%PDF-fake")
-    monkeypatch.setattr(_exporter._latex, "pdf_page_count", lambda p: 1)
-    got = _exporter.export_documents(SPEC_B_MD, "Dear hiring manager,\n",
-                                     tmp_path, theme="modern")
+    html_engine = ChromiumRenderEngine(
+        render_html=fake_render,
+        compile_pdf=_fake_pdf_writer(tmp_path),
+        page_counter=lambda _p: 1,
+        tiers_fn=fake_tiers,
+        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
+        available=True,
+    )
+    got = export_documents(
+        SPEC_B_MD,
+        "Dear hiring manager,\n",
+        tmp_path,
+        theme="modern",
+        renderer_mode="auto",
+        latex_engine=latex_engine_fake,
+        html_engine=html_engine,
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert not tiers_called  # one page: the ladder never runs
     preview = Path(got["resume_html_path"])
     assert preview.read_text(encoding="utf-8") == "<html data-base=modern d0></html>"
 
 
-def test_export_documents_latex_leaves_preview_empty(monkeypatch, tmp_path,
-                                                     latex_engine_fakes):
-    monkeypatch.setattr(config, "RESUME_RENDERER", "latex")
-    got = _exporter.export_documents("# J\n\n## Summary\nDid things.\n",
-                                     "Dear hiring manager,\n", tmp_path)
+def test_export_documents_latex_leaves_preview_empty(tmp_path,
+                                                     latex_engine_fake):
+    got = export_documents(
+        "# J\n\n## Summary\nDid things.\n",
+        "Dear hiring manager,\n",
+        tmp_path,
+        renderer_mode="latex",
+        latex_engine=latex_engine_fake,
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == "latex@1"
     assert got["resume_html_path"] == ""
 
@@ -673,7 +774,7 @@ def test_pdf_exporter_node_threads_resume_theme(monkeypatch, tmp_path):
     absent channel passes empty (the runner owns env/default resolution)."""
     captured: dict = {}
 
-    def fake_export(resume_text, cover_text, request_dir, theme="", job_text=""):
+    def fake_export(resume_text, cover_text, request_dir, theme="", job_text="", **_k):
         captured["theme"] = theme
         return {"resume_pdf_path": "", "cover_letter_pdf_path": "",
                 "resume_docx_path": "", "resume_tex_path": "",
@@ -735,7 +836,7 @@ def test_html_render_acceptance_spec_b(tmp_path):
     ATS-safe extraction (keywords, '->' arrows, scheme-stripped links)."""
     data = parse_markdown_resume(SPEC_B_MD)
     pdf = html_to_pdf(render_resume_html(data), tmp_path, "specb.pdf")
-    assert pdf and agent.latex_render.pdf_page_count(pdf) == 1
+    assert pdf and pdf_page_count(pdf) == 1
     led = _pdf_lines(pdf)[0]
     assert led["lines"][0]["top"] >= 14.0  # name floor
     assert led["lines"][-1]["baseline"] <= 743.2 + 1.0  # bottom stop
@@ -783,7 +884,7 @@ def test_html_render_density_ladder_reclaims_long_fixture(tmp_path):
     md = "\n".join(lines)
     data = parse_markdown_resume(md)
     base_pdf = html_to_pdf(render_resume_html(data), tmp_path, "long_base.pdf")
-    assert base_pdf and agent.latex_render.pdf_page_count(base_pdf) > 1, \
+    assert base_pdf and pdf_page_count(base_pdf) > 1, \
         "fixture must overflow at base density"
 
     got = render_density_tiers(data, tmp_path, "long_shipped.pdf")
@@ -809,7 +910,7 @@ def test_html_render_acceptance_themes_are_looks_never_sizes(tmp_path):
     for theme in ("classic", "serif", "modern"):
         pdf = html_to_pdf(render_resume_html(data, theme=theme),
                           tmp_path, f"theme_{theme}.pdf")
-        assert pdf and agent.latex_render.pdf_page_count(pdf) == 1
+        assert pdf and pdf_page_count(pdf) == 1
         led = _pdf_lines(pdf)[0]
         text = " ".join(l["text"] for l in led["lines"])
         for kw in ("FastAPI", "LangGraph", "PyTorch"):
@@ -855,93 +956,99 @@ class _FakeProc:
 
 @pytest.fixture
 def print_engine_fakes(monkeypatch):
-    """Pins BROWSER_PATH/HAVE_BROWSER and records every subprocess.run call
-    so the print-argv contract is asserted on the exact flags."""
-    import agent.html_render as hr
+    """Provides an injectable browser_path + print_runner pair without touching globals."""
+    from types import SimpleNamespace
 
     calls = []
 
-    def fake_run(args, stdout=None, stderr=None, timeout=None, cwd=None):
+    def default_runner(args, output_dir, timeout):
         calls.append(list(args))
-        return _FakeProc(returncode=0)
+        return _FakeProc(returncode=0), ""
 
+    holder = SimpleNamespace(calls=calls, browser_path="fake-chrome", runner=default_runner)
     monkeypatch.delenv("RENDER_NO_SANDBOX", raising=False)
-    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-chrome")
-    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
-    monkeypatch.setattr(hr.subprocess, "run", fake_run)
-    return calls
+    return holder
 
 
 def test_html_to_pdf_root_sandbox_failure_is_single_attempt_and_names_opt_in(
-        monkeypatch, tmp_path, print_engine_fakes, caplog):
+        tmp_path, print_engine_fakes, caplog):
     """Root without --no-sandbox exits 1, not rc<0. The engine never retries
     on its own; it logs the explicit opt-in and the non-root alternative."""
-    import agent.html_render as hr
-
-    def run_side_effect(args, stdout=None, stderr=None, timeout=None, cwd=None):
-        print_engine_fakes.append(list(args))
-        return _FakeProc(
-            returncode=1,
-            stderr="Running as root without --no-sandbox is not supported. "
-                   "See https://crbug.com/638180.")
-    monkeypatch.setattr(hr.subprocess, "run", run_side_effect)
+    def run_side_effect(args, output_dir, timeout):
+        print_engine_fakes.calls.append(list(args))
+        stderr = (
+            "Running as root without --no-sandbox is not supported. "
+            "See https://crbug.com/638180."
+        )
+        return _FakeProc(returncode=1, stderr=stderr), stderr
 
     with caplog.at_level("ERROR"):
-        result = html_to_pdf("<html></html>", tmp_path, "out.pdf")
+        result = html_to_pdf(
+            "<html></html>", tmp_path, "out.pdf",
+            browser_path=print_engine_fakes.browser_path,
+            print_runner=run_side_effect,
+        )
     assert result is None
-    assert len(print_engine_fakes) == 1
-    assert "--no-sandbox" not in print_engine_fakes[0]
+    assert len(print_engine_fakes.calls) == 1
+    assert "--no-sandbox" not in print_engine_fakes.calls[0]
     assert "RENDER_NO_SANDBOX=1" in caplog.text
     assert "non-root" in caplog.text
 
 
 def test_html_to_pdf_sandbox_abort_never_retries(
-        monkeypatch, tmp_path, print_engine_fakes):
+        tmp_path, print_engine_fakes):
     """A namespace-sandbox abort (rc<0) reports None after exactly ONE
     attempt - the old automatic --no-sandbox retry is gone."""
-    import agent.html_render as hr
+    def run_side_effect(args, output_dir, timeout):
+        print_engine_fakes.calls.append(list(args))
+        stderr = "Failed to move to new namespace: ... Impl::Initialize() failed."
+        return _FakeProc(returncode=-6, stderr=stderr), stderr
 
-    def run_side_effect(args, stdout=None, stderr=None, timeout=None, cwd=None):
-        print_engine_fakes.append(list(args))
-        return _FakeProc(returncode=-6,
-                         stderr="Failed to move to new namespace: ... "
-                                "Impl::Initialize() failed.")
-    monkeypatch.setattr(hr.subprocess, "run", run_side_effect)
-    result = html_to_pdf("<html></html>", tmp_path, "out.pdf")
+    result = html_to_pdf(
+        "<html></html>", tmp_path, "out.pdf",
+        browser_path=print_engine_fakes.browser_path,
+        print_runner=run_side_effect,
+    )
     assert result is None
-    assert len(print_engine_fakes) == 1
-    assert "--no-sandbox" not in print_engine_fakes[0]
+    assert len(print_engine_fakes.calls) == 1
+    assert "--no-sandbox" not in print_engine_fakes.calls[0]
 
 
 def test_html_to_pdf_retry_failure_reports_none_after_one_call(
         tmp_path, print_engine_fakes):
     """Any failed print still reports None after one browser launch; the
     export falls back (html -> latex -> xhtml2pdf)."""
-    result = html_to_pdf("<html></html>", tmp_path, "out.pdf")
+    result = html_to_pdf(
+        "<html></html>", tmp_path, "out.pdf",
+        browser_path=print_engine_fakes.browser_path,
+        print_runner=print_engine_fakes.runner,
+    )
     assert result is None
-    assert len(print_engine_fakes) == 1
+    assert len(print_engine_fakes.calls) == 1
 
 
 def test_render_no_sandbox_opt_in_adds_flags_and_warns(
         monkeypatch, tmp_path, print_engine_fakes, caplog):
     """RENDER_NO_SANDBOX=1 is the only way --no-sandbox is used, and it says
     so loudly on every render."""
-    import agent.html_render as hr
-
     pdf = tmp_path / "out.pdf"
 
-    def run_side_effect(args, stdout=None, stderr=None, timeout=None, cwd=None):
-        print_engine_fakes.append(list(args))
+    def run_side_effect(args, output_dir, timeout):
+        print_engine_fakes.calls.append(list(args))
         pdf.write_bytes(b"%PDF-fake-real")
-        return _FakeProc(returncode=0)
-    monkeypatch.setattr(hr.subprocess, "run", run_side_effect)
+        return _FakeProc(returncode=0), ""
+
     monkeypatch.setenv("RENDER_NO_SANDBOX", "1")
 
     with caplog.at_level("WARNING"):
-        result = html_to_pdf("<html></html>", tmp_path, "out.pdf")
+        result = html_to_pdf(
+            "<html></html>", tmp_path, "out.pdf",
+            browser_path=print_engine_fakes.browser_path,
+            print_runner=run_side_effect,
+        )
     assert result == str(pdf)
-    assert len(print_engine_fakes) == 1
-    args = print_engine_fakes[0]
+    assert len(print_engine_fakes.calls) == 1
+    args = print_engine_fakes.calls[0]
     assert "--no-sandbox" in args
     assert "--disable-dev-shm-usage" in args
     assert "RENDER_NO_SANDBOX" in caplog.text
@@ -949,11 +1056,10 @@ def test_render_no_sandbox_opt_in_adds_flags_and_warns(
 
 
 def test_print_argv_and_source_disable_scripts_and_external_network(
-        monkeypatch, tmp_path, print_engine_fakes):
+        tmp_path, print_engine_fakes):
     """The print is a local file with scripts and network access removed:
     the source carries a strict CSP (script-src 'none', default-src 'none')
     and the argv blackholes DNS. There is no remote URL argument."""
-    import agent.html_render as hr
     from urllib.parse import urlparse
     from urllib.request import url2pathname
 
@@ -967,9 +1073,11 @@ def test_print_argv_and_source_disable_scripts_and_external_network(
         pdf.write_bytes(b"%PDF-fake-real")
         return _FakeProc(returncode=0), ""
 
-    monkeypatch.setattr(hr, "_run_print", fake_print)
-
-    assert html_to_pdf("<html></html>", tmp_path, "out.pdf") == str(pdf)
+    assert html_to_pdf(
+        "<html></html>", tmp_path, "out.pdf",
+        browser_path=print_engine_fakes.browser_path,
+        print_runner=fake_print,
+    ) == str(pdf)
     args = captured["args"]
     source = captured["source"]
     assert "Content-Security-Policy" in source
@@ -1064,7 +1172,7 @@ def test_find_browser_env_override_wins(monkeypatch, tmp_path):
 
 
 def test_concurrent_renders_use_distinct_source_and_profile(
-        monkeypatch, tmp_path, print_engine_fakes):
+        tmp_path, print_engine_fakes):
     """Two concurrent prints never share the print source or browser profile.
 
     The flaky 2927s suite run launched Chromium from overlapping workers: the
@@ -1075,27 +1183,28 @@ def test_concurrent_renders_use_distinct_source_and_profile(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    import agent.html_render as hr
-
     lock = threading.Lock()
 
-    def fake_run(args, stdout=None, stderr=None, timeout=None, cwd=None):
+    def fake_run(args, output_dir, timeout):
         with lock:
-            print_engine_fakes.append(list(args))
-        return _FakeProc(returncode=0)
+            print_engine_fakes.calls.append(list(args))
+        return _FakeProc(returncode=0), ""
 
-    monkeypatch.setattr(hr.subprocess, "run", fake_run)
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(
-            lambda name: html_to_pdf("<html></html>", tmp_path, name),
+            lambda name: html_to_pdf(
+                "<html></html>", tmp_path, name,
+                browser_path=print_engine_fakes.browser_path,
+                print_runner=fake_run,
+            ),
             ["one.pdf", "two.pdf"],
         ))
 
     sources = [next(a for a in args if a.startswith("file://"))
-               for args in print_engine_fakes]
+               for args in print_engine_fakes.calls]
     profiles = [next(a for a in args if a.startswith("--user-data-dir="))
-                for args in print_engine_fakes]
-    assert len(print_engine_fakes) == 2
+                for args in print_engine_fakes.calls]
+    assert len(print_engine_fakes.calls) == 2
     assert len(set(sources)) == 2
     assert len(set(profiles)) == 2
     assert list(tmp_path.glob("__print_source_*.html")) == []
@@ -1135,7 +1244,7 @@ def test_print_script_image_meta_refresh_never_take_effect(tmp_path):
 
 
 def test_html_timeout_behavior_primary_and_geometry_fallback(
-        monkeypatch, tmp_path, latex_engine_fakes, caplog):
+        tmp_path, latex_engine_fake, caplog):
     """Follow-up Item 6: verify app behavior when headless Chromium times out
     (subprocess.TimeoutExpired in html_to_pdf):
     1) Primary HTML mode logs the timeout, cleans up temp files, returns None,
@@ -1143,28 +1252,31 @@ def test_html_timeout_behavior_primary_and_geometry_fallback(
     2) HTML geometry-fallback mode (after LaTeX fails geometry bounds) logs the
        timeout, unlinks the invalid PDF, and raises PdfGeometryError."""
     import subprocess
-    import agent.html_render as hr
-    from agent.nodes.pdf_exporter import PdfGeometryError
 
     seen_timeouts: list[int] = []
 
-    def timed_out_run(args, stdout=None, stderr=None, timeout=None, cwd=None):
+    def timed_out_run(args, output_dir, timeout):
         seen_timeouts.append(timeout)
         raise subprocess.TimeoutExpired(cmd=args[0], timeout=timeout or 90)
 
-    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-msedge")
-    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
-    monkeypatch.setattr(hr.subprocess, "run", timed_out_run)
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
+    html_engine = ChromiumRenderEngine(
+        browser_path="fake-msedge",
+        print_runner=timed_out_run,
+        available=True,
+    )
 
     # 1) Primary HTML render (theme="modern" under RESUME_RENDERER="auto") times out -> falls back to latex@1
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
     with caplog.at_level("WARNING"):
-        got = _exporter.export_documents(
+        got = export_documents(
             "# Jane Doe\njane@example.com\n\n## Summary\nBuilt Python APIs.\n",
             "Dear Hiring Manager,\n\nThank you.\n",
             tmp_path,
             theme="modern",
+            renderer_mode="auto",
+            latex_engine=latex_engine_fake,
+            html_engine=html_engine,
+            verifier=_ok_verify,
+            layout_measurer=lambda _p: [],
         )
     assert seen_timeouts == [90]
     assert "print timed out after 90s" in caplog.text
@@ -1173,35 +1285,36 @@ def test_html_timeout_behavior_primary_and_geometry_fallback(
     assert got["resume_pdf_path"] and Path(got["resume_pdf_path"]).exists()
 
     # 2) HTML as geometry fallback (LaTeX fails geometry, compact retry fails, HTML fallback times out)
-    monkeypatch.setattr(
-        _exporter,
-        "_verify_exported_pdfs",
-        lambda *a, **k: [{"target": "resume", "name": "geometry", "ok": False, "detail": "right-margin overflow"}],
-    )
-    monkeypatch.setattr(_exporter._latex, "render_compact_tiers", lambda *a, **k: None)
-
     sub_dir = tmp_path / "geom_fallback_timeout"
     sub_dir.mkdir()
-    monkeypatch.setattr(
-        "agent.latex_render.latex_to_pdf",
-        lambda tex, output_dir, filename="Resume.pdf": (
-            (Path(output_dir) / filename).write_bytes(b"%PDF-fake")
-            and str(Path(output_dir) / filename)
-        ) or str(Path(output_dir) / filename),
+    failing_latex = LatexRenderEngine(
+        compile_pdf=_fake_pdf_writer(sub_dir),
+        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
+        page_counter=lambda p: 2 if "__compact_tier" in str(p) else 1,
+        available=True,
     )
 
     with pytest.raises(PdfGeometryError, match="failed geometric layout bounds"):
-        _exporter.export_documents(
+        export_documents(
             "# Jane Doe\njane@example.com\n\n## Summary\nBuilt Python APIs.\n",
             "Dear Hiring Manager,\n\nThank you.\n",
             sub_dir,
             theme="classic",
+            renderer_mode="auto",
+            latex_engine=failing_latex,
+            html_engine=html_engine,
+            verifier=lambda *_a, **_k: {
+                "pages": 1,
+                "ok": False,
+                "checks": [{"name": "geometry", "ok": False, "detail": "right-margin overflow"}],
+            },
+            layout_measurer=lambda _p: [],
         )
     assert len(seen_timeouts) == 2
     assert not (sub_dir / "Optimized_Resume.pdf").exists()
 
 
-def test_edge_pdf_stable_size_treated_as_success_and_kills_process_tree(monkeypatch, tmp_path):
+def test_edge_pdf_stable_size_treated_as_success_and_kills_process_tree(tmp_path):
     """Follow-up Item 5 (Path A): when Edge/Chromium writes a complete PDF whose
     size stabilizes but the browser process hangs instead of exiting, _run_print
     kills the process tree and html_to_pdf returns the PDF path as success."""
@@ -1230,20 +1343,28 @@ def test_edge_pdf_stable_size_treated_as_success_and_kills_process_tree(monkeypa
         def kill(self):
             self.returncode = -9
 
-    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-msedge")
-    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
-    monkeypatch.setattr(hr, "_PRINT_POLL_INTERVAL", 0.01)
-    monkeypatch.setattr(hr.subprocess, "Popen", HangingAfterWritePopen)
-    monkeypatch.setattr(hr, "_kill_process_tree", lambda proc: killed_pids.append(proc.pid))
-
-    out = html_to_pdf("<html><body>Hello</body></html>", tmp_path, "edge_ok.pdf", timeout=2)
+    out = html_to_pdf(
+        "<html><body>Hello</body></html>",
+        tmp_path,
+        "edge_ok.pdf",
+        timeout=2,
+        browser_path="fake-msedge",
+        print_runner=lambda args, out_dir, t: hr._run_print(
+            args,
+            out_dir,
+            t,
+            popen_factory=HangingAfterWritePopen,
+            kill_tree=lambda proc: killed_pids.append(proc.pid),
+            poll_interval=0.01,
+        ),
+    )
     assert out == str(tmp_path / "edge_ok.pdf")
     assert (tmp_path / "edge_ok.pdf").exists()
     assert killed_pids == [42424]
 
 
 def test_edge_pdf_hung_without_stable_pdf_kills_tree_and_keeps_timeout_fallback(
-    monkeypatch, tmp_path, latex_engine_fakes, caplog
+    tmp_path, latex_engine_fake, caplog
 ):
     """Follow-up Item 5 (Path B): when Edge/Chromium hangs past timeout without
     producing a valid stable PDF, _kill_process_tree is called, html_to_pdf
@@ -1267,27 +1388,44 @@ def test_edge_pdf_hung_without_stable_pdf_kills_tree_and_keeps_timeout_fallback(
         def kill(self):
             self.returncode = -9
 
-    monkeypatch.setattr(hr, "BROWSER_PATH", "fake-msedge")
-    monkeypatch.setattr(hr, "HAVE_BROWSER", True)
-    monkeypatch.setattr(hr, "_PRINT_POLL_INTERVAL", 0.01)
-    monkeypatch.setattr(hr.subprocess, "Popen", HungNoPdfPopen)
-    monkeypatch.setattr(hr, "_kill_process_tree", lambda proc: killed_pids.append(proc.pid))
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
-    monkeypatch.setattr(config, "RESUME_RENDERER", "auto")
+    runner = lambda args, out_dir, t: hr._run_print(
+        args,
+        out_dir,
+        t,
+        popen_factory=HungNoPdfPopen,
+        kill_tree=lambda proc: killed_pids.append(proc.pid),
+        poll_interval=0.01,
+    )
 
     with caplog.at_level("WARNING"):
-        out = html_to_pdf("<html><body>Hung</body></html>", tmp_path, "hung.pdf", timeout=0.05)
+        out = html_to_pdf(
+            "<html><body>Hung</body></html>",
+            tmp_path,
+            "hung.pdf",
+            timeout=0.05,
+            browser_path="fake-msedge",
+            print_runner=runner,
+        )
     assert out is None
     assert killed_pids == [53535]
     assert "print timed out" in caplog.text
 
     # Verify export_documents still falls back to latex@1 on Popen timeout
-    monkeypatch.setattr(_exporter._html, "html_to_pdf", lambda html, out_dir, fn="Resume.pdf", timeout=90: html_to_pdf(html, out_dir, fn, timeout=0.05))
-    got = _exporter.export_documents(
+    got = export_documents(
         "# Jane Doe\njane@example.com\n\n## Summary\nBuilt Python APIs.\n",
         "Dear Hiring Manager,\n\nThank you.\n",
         tmp_path,
         theme="modern",
+        renderer_mode="auto",
+        latex_engine=latex_engine_fake,
+        html_engine=ChromiumRenderEngine(
+            browser_path="fake-msedge",
+            print_runner=runner,
+            timeout=0.05,
+            available=True,
+        ),
+        verifier=_ok_verify,
+        layout_measurer=lambda _p: [],
     )
     assert got["render_engine"] == "latex@1"
     assert len(killed_pids) == 2

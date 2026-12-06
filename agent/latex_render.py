@@ -62,28 +62,18 @@ if not HAVE_PANDOC:
 
 
 # ---------------------------------------------------------------------------
-from .resume_parser import (  # noqa: F401
+from .pdf_verify import run_compaction_tiers
+from .resume_parser import (
+    BOLD_LABEL_RE,
     Contact,
+    DATE_RANGE_RE,
     Entry,
     ResumeData,
     Section,
-    _BOLD_LABEL_RE,
-    _DATE_RANGE_RE,
-    _MONTH_RANGE_RE,
-    _STANDALONE_DATE_RE,
-    _clean_field,
-    _display_url_text,
-    _extract_contact,
-    _extract_project_links_and_title,
-    _is_link_item,
-    _is_plain_label_line,
-    _is_section_heading,
-    _normalize_date_ascii,
-    _should_split_on_comma,
-    _split_header_and_dates,
-    _strip_inline,
-    mkstemp_pdf_name as _mkstemp_pdf_name,
-    parse_markdown_resume,
+    clean_field,
+    display_url_text,
+    extract_project_links_and_title,
+    strip_inline,
 )
 
 
@@ -180,7 +170,7 @@ def _render_text_with_links(text: str) -> str:
             label, url = links[idx]
             clean_url = _clean_latex_url(url)
             # Display text hides the scheme (href keeps the full URL).
-            parts.append(r'\href{' + clean_url + r'}{\underline{' + _latex_escape(_display_url_text(label)) + r'}}')
+            parts.append(r'\href{' + clean_url + r'}{\underline{' + _latex_escape(display_url_text(label)) + r'}}')
         else:
             parts.append(_latex_escape(piece))
     return ''.join(parts)
@@ -247,13 +237,13 @@ def _render_contact(contact: Contact) -> str:
             # Check for LinkedIn profile
             if 'linkedin.com' in p.lower():
                 url = p if p.startswith(('http://', 'https://')) else 'https://' + p
-                rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(_display_url_text(p)) + r'}}')
+                rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(display_url_text(p)) + r'}}')
                 continue
 
             # Check for GitHub profile
             if 'github.com' in p.lower():
                 url = p if p.startswith(('http://', 'https://')) else 'https://' + p
-                rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(_display_url_text(p)) + r'}}')
+                rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(display_url_text(p)) + r'}}')
                 continue
 
             # Check for web URLs or portfolio domains (.co covers
@@ -262,7 +252,7 @@ def _render_contact(contact: Contact) -> str:
             # common portfolio set)
             if re.match(r'^(?:https?://|www\.)', p) or re.search(r'\.(?:io|dev|ai|app|me|tech|com|org|co|net)(?:/|$)', p):
                 url = p if p.startswith(('http://', 'https://')) else 'https://' + p
-                rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(_display_url_text(p)) + r'}}')
+                rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(display_url_text(p)) + r'}}')
                 continue
 
             # Otherwise plain text (e.g. location, phone number)
@@ -306,12 +296,12 @@ def _render_section(section: Section, compact: bool = False) -> str:
 
                 if is_project_sec:
                     # Projects: title + links + tech stack + date
-                    if _DATE_RANGE_RE.search(headers_right) and not sub_right:
+                    if DATE_RANGE_RE.search(headers_right) and not sub_right:
                         date_field = headers_right
                         tech_stack_raw = sub_left
                     else:
-                        date_field = sub_right or (_clean_field(headers_right) if _DATE_RANGE_RE.search(headers_right) else "")
-                        tech_stack_raw = headers_right if not _DATE_RANGE_RE.search(headers_right) else sub_left
+                        date_field = sub_right or (clean_field(headers_right) if DATE_RANGE_RE.search(headers_right) else "")
+                        tech_stack_raw = headers_right if not DATE_RANGE_RE.search(headers_right) else sub_left
 
                     # Last-line defense (run 28e2e56f): a date column that
                     # still carries "| more fields" would print the whole
@@ -327,7 +317,7 @@ def _render_section(section: Section, compact: bool = False) -> str:
 
                     # Universally extract project title and links
                     other_fields = [f for f in (headers_right, sub_left) if f and f != date_field]
-                    clean_title, extracted_links = _extract_project_links_and_title(
+                    clean_title, extracted_links = extract_project_links_and_title(
                         raw_title=headers_left,
                         other_fields=other_fields,
                         bullet_links=e.links,
@@ -498,10 +488,10 @@ def _render_section(section: Section, compact: bool = False) -> str:
         items = []
         hang_flags = []
         for ln in section.simple_lines:
-            m = _BOLD_LABEL_RE.match(ln)
+            m = BOLD_LABEL_RE.match(ln)
             if m:
                 # **Label**: value → bold label, formatted value
-                label = _strip_inline(m.group(1))
+                label = strip_inline(m.group(1))
                 value = re.sub(r',(?!\d)(?=[A-Za-z])', ', ', m.group(2))
                 item_text = (r"\textbf{" + _latex_escape(label) + r"}{: " +
                              _render_text_with_links(value) + r"}")
@@ -782,16 +772,6 @@ _COMPACT_OVERRIDES_TEMPLATE = r"""
 """
 
 
-def pdf_page_count(pdf_path) -> Optional[int]:
-    """Number of pages in a compiled PDF, or None when unreadable/missing."""
-    try:
-        from pypdf import PdfReader
-        reader = PdfReader(str(pdf_path))
-        return len(reader.pages)
-    except Exception:
-        return None
-
-
 # Bottom-margin stop for the airy compact tier (layout spec B, Nov 11 2026):
 # the compact pass must keep the last text baseline AT or above this line;
 # the airy tier is only adopted when it stays inside it. The balanced tier-2
@@ -801,36 +781,18 @@ def pdf_page_count(pdf_path) -> Optional[int]:
 _COMPACT_BOTTOM_STOP = 763.2
 
 
-def pdf_last_baseline(pdf_path) -> Optional[float]:
-    """Baseline (top + font size) of the lowest text line, or None when
-    pdfplumber is unavailable or the PDF is unreadable.
-
-    Same measuring convention as the layout-spec B tests (_pdf_lines:
-    line baseline = glyph top + font size), so the constant above and the
-    test pins describe the same geometry.
-    """
-    try:
-        import pdfplumber
-    except ImportError:
-        return None
-    try:
-        worst = None
-        with pdfplumber.open(str(pdf_path)) as doc:
-            for page in doc.pages:
-                for w in page.extract_words(extra_attrs=["size"]):
-                    v = w["top"] + w["size"]
-                    if worst is None or v > worst:
-                        worst = v
-        return worst
-    except Exception:
-        return None
-
-
-
-def render_compact_tiers(data: ResumeData, output_dir,
-                         filename: str = "Optimized_Resume.pdf",
-                         target_pages: int = 1) -> Optional[dict]:
-    """Auto-compact tier pass for multi-page containment (pdf_exporter).
+def render_compact_tiers(
+    data: ResumeData,
+    output_dir,
+    filename: str = "Optimized_Resume.pdf",
+    target_pages: int = 1,
+    *,
+    compile_probe=None,
+    page_counter=None,
+    baseline_measurer=None,
+    geometry_checker=None,
+) -> Optional[dict]:
+    """Auto-compact tier pass for multi-page containment (document_export).
 
     Compiles airy tier-1 first and adopts it when pages <= target_pages AND
     geometry bounds pass (plus _COMPACT_BOTTOM_STOP on 1-page targets); else
@@ -839,52 +801,26 @@ def render_compact_tiers(data: ResumeData, output_dir,
     Returns {"pdf_path", "tex", "tier", "pages"} for the adopted render, or
     None when no tier kept pages <= target_pages.
     """
-    from .pdf_verify import check_pdf_geometry
-
-    target_pages = max(1, min(2, int(target_pages or 1)))
-    output_dir = Path(output_dir)
-    probes: dict[int, tuple[str, Optional[str], int, bool]] = {}
-    fallback_tier = None
-    chosen_tier = None
-    for tier in (1, 2, 3):
-        tex = render_resume_tex(data, compact=True, compact_tier=tier)
-        probe = latex_to_pdf(tex, output_dir,
-                             _mkstemp_pdf_name(output_dir, f"__compact_tier{tier}_").name)
-        pages = (pdf_page_count(probe) or 99) if probe else 99
-        geom_res = check_pdf_geometry(probe) if probe else {"ok": False, "detail": ""}
-        geom_ok = bool(
-            probe and (
-                geom_res["ok"]
-                or str(geom_res.get("detail") or "").startswith("geometry measurement failed")
-            )
-        )
-        probes[tier] = (tex, probe, pages, geom_ok)
-        if not probe or pages > target_pages:
-            continue
-        if not geom_ok:
-            fallback_tier = fallback_tier or tier
-            continue
-        if tier == 1 and target_pages == 1:
-            last = pdf_last_baseline(probe)
-            if last is not None and last > _COMPACT_BOTTOM_STOP:
-                fallback_tier = fallback_tier or tier
-                continue
-        chosen_tier = tier
-        break
-    winner = chosen_tier if chosen_tier is not None else fallback_tier
-    if winner is None:
-        for _, probe, _, _ in probes.values():
-            if probe:
-                Path(probe).unlink(missing_ok=True)
+    result = run_compaction_tiers(
+        render_tier=lambda tier: render_resume_tex(data, compact=True, compact_tier=tier),
+        compile_probe=compile_probe or latex_to_pdf,
+        output_dir=output_dir,
+        filename=filename,
+        probe_prefix="__compact_tier",
+        bottom_stop=_COMPACT_BOTTOM_STOP,
+        target_pages=target_pages,
+        page_counter=page_counter,
+        baseline_measurer=baseline_measurer,
+        geometry_checker=geometry_checker,
+    )
+    if result is None:
         return None
-    tex, probe, pages, _ = probes[winner]
-    dest = output_dir / filename
-    shutil.copyfile(probe, dest)
-    for tier_probe in (p for _, p, _, _ in probes.values() if p):
-        probe_path = Path(tier_probe)
-        if probe_path != dest:
-            probe_path.unlink(missing_ok=True)
-    return {"pdf_path": str(dest), "tex": tex, "tier": winner, "pages": pages}
+    return {
+        "pdf_path": result["pdf_path"],
+        "tex": result["source"],
+        "tier": result["tier"],
+        "pages": result["pages"],
+    }
 
 
 def render_resume_tex(data: ResumeData, compact: bool = False,

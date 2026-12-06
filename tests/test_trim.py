@@ -227,7 +227,7 @@ def test_inputs_are_not_mutated():
 def test_pdf_exporter_node_ranks_trims_only_on_overflow(monkeypatch, tmp_path):
     captured = {}
 
-    def fake_export(resume_text, cover_text, request_dir, theme="", job_text=""):
+    def fake_export(resume_text, cover_text, request_dir, theme="", job_text="", **_k):
         return {"resume_pdf_path": "", "cover_letter_pdf_path": "",
                 "resume_docx_path": "", "resume_tex_path": "",
                 "resume_html_path": "", "resume_pages": 2,
@@ -264,7 +264,7 @@ def test_pdf_exporter_node_ranks_trims_only_on_overflow(monkeypatch, tmp_path):
 def test_pdf_exporter_node_skips_trims_without_overflow(monkeypatch, tmp_path):
     captured = {}
 
-    def fake_export(resume_text, cover_text, request_dir, theme="", job_text=""):
+    def fake_export(resume_text, cover_text, request_dir, theme="", job_text="", **_k):
         return {"resume_pdf_path": "", "cover_letter_pdf_path": "",
                 "resume_docx_path": "", "resume_tex_path": "",
                 "resume_html_path": "", "resume_pages": 1,

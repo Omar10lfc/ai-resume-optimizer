@@ -24,9 +24,13 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import shutil
+from typing import Callable, Optional
 import unicodedata
 
 from pypdf import PdfReader
+
+from .resume_parser import mkstemp_pdf_name
 
 # --- ASCII-date rule: ported from tools/verify_pdf.py in the MIT
 # ai-job-search repository (see NOTICE), including its quantity carve-outs.
@@ -329,3 +333,120 @@ def verify_pdf(path: str, expected_pages: int | None = 1,
     return {"pages": pages,
             "ok": all(check["ok"] for check in checks),
             "checks": checks}
+
+
+def pdf_page_count(pdf_path) -> Optional[int]:
+    """Number of pages in a compiled PDF, or None when unreadable/missing."""
+    try:
+        reader = PdfReader(str(pdf_path))
+        return len(reader.pages)
+    except Exception:
+        return None
+
+
+def pdf_last_baseline(pdf_path) -> Optional[float]:
+    """Baseline (top + font size) of the lowest text line, or None when
+    pdfplumber is unavailable or the PDF is unreadable.
+
+    Same measuring convention as the layout-spec B tests (_pdf_lines:
+    line baseline = glyph top + font size).
+    """
+    try:
+        import pdfplumber
+    except ImportError:
+        return None
+    try:
+        worst = None
+        with pdfplumber.open(str(pdf_path)) as doc:
+            for page in doc.pages:
+                for w in page.extract_words(extra_attrs=["size"]):
+                    v = w["top"] + w["size"]
+                    if worst is None or v > worst:
+                        worst = v
+        return worst
+    except Exception:
+        return None
+
+
+def run_compaction_tiers(
+    *,
+    render_tier: Callable[[int], str],
+    compile_probe: Callable[[str, Path, str], Optional[str]],
+    output_dir,
+    filename: str,
+    probe_prefix: str,
+    bottom_stop: float,
+    target_pages: int = 1,
+    tiers: tuple[int, ...] = (1, 2, 3),
+    page_counter: Optional[Callable[[object], Optional[int]]] = None,
+    baseline_measurer: Optional[Callable[[object], Optional[float]]] = None,
+    geometry_checker: Optional[Callable[[object], dict]] = None,
+) -> Optional[dict]:
+    """Single shared measured compaction ladder across LaTeX and HTML engines.
+
+    Probe-renders each tier using collision-safe ``mkstemp_pdf_name`` filenames,
+    checks page count and ``geometry_checker`` bounds (treating measurement
+    unavailability as non-blocking), gates tier 1 on ``bottom_stop`` for 1-page
+    targets while retaining it as fallback, copies the winning probe to
+    ``output_dir / filename``, and unlinks all probe temporaries.
+
+    Returns ``{"pdf_path", "source", "tier", "pages"}`` or ``None``.
+    """
+    target_pages = max(1, min(2, int(target_pages or 1)))
+    output_dir = Path(output_dir)
+    count_pages = page_counter or pdf_page_count
+    measure_baseline = baseline_measurer or pdf_last_baseline
+    check_geometry = geometry_checker or check_pdf_geometry
+
+    probes: dict[int, tuple[str, Optional[str], int, bool]] = {}
+    fallback_tier = None
+    chosen_tier = None
+    for tier in tiers:
+        source = render_tier(tier)
+        probe = compile_probe(
+            source,
+            output_dir,
+            mkstemp_pdf_name(output_dir, f"{probe_prefix}{tier}_").name,
+        )
+        pages = (count_pages(probe) or 99) if probe else 99
+        geom_res = check_geometry(probe) if probe else {"ok": False, "detail": ""}
+        geom_ok = bool(
+            probe and (
+                geom_res["ok"]
+                or str(geom_res.get("detail") or "").startswith("geometry measurement failed")
+            )
+        )
+        probes[tier] = (source, probe, pages, geom_ok)
+        if not probe or pages > target_pages:
+            continue
+        if not geom_ok:
+            fallback_tier = fallback_tier or tier
+            continue
+        if tier == 1 and target_pages == 1:
+            last = measure_baseline(probe)
+            if last is not None and last > bottom_stop:
+                fallback_tier = fallback_tier or tier
+                continue
+        chosen_tier = tier
+        break
+
+    winner = chosen_tier if chosen_tier is not None else fallback_tier
+    if winner is None:
+        for _, probe, _, _ in probes.values():
+            if probe:
+                Path(probe).unlink(missing_ok=True)
+        return None
+
+    winning_source, probe, pages, _ = probes[winner]
+    dest = output_dir / filename
+    shutil.copyfile(probe, dest)
+    for tier_probe in (p for _, p, _, _ in probes.values() if p):
+        probe_path = Path(tier_probe)
+        if probe_path != dest:
+            probe_path.unlink(missing_ok=True)
+    return {
+        "pdf_path": str(dest),
+        "source": winning_source,
+        "tier": winner,
+        "pages": pages,
+    }

@@ -12,7 +12,7 @@ from agent.bullet_impact import (
     compute_bullet_impact,
     grade_bullet,
 )
-from agent.latex_render import parse_markdown_resume
+from agent.resume_parser import parse_markdown_resume
 
 
 # ---------------------------------------------------------------------------

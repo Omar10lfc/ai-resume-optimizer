@@ -57,7 +57,7 @@ class ResumeData:
 
 # Detect markdown heading levels, bold-only headings, and "Title:" pseudo-headings
 # Note: a single '#' (H1) at the top of the resume is conventionally the name,
-# handled separately by _extract_contact. Section headings are H2+.
+# handled separately by extract_contact. Section headings are H2+.
 _HEADING_RE = re.compile(r'^\s{0,3}#{2,6}\s+(.*?)\s*$')
 _BOLD_HEADING_RE = re.compile(r'^\s{0,3}\*\*([^*\n]+?)\*\*\s*$')
 _SECTION_LABEL_LINE_RE = re.compile(r'^\s{0,3}([A-Za-z][A-Za-z &/-]{2,40}):\s*$')
@@ -79,7 +79,7 @@ _HR_RE = re.compile(r'^\s*([-*_])\s*(?:\1\s*){2,}\s*$')
 _NON_ASCII_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 _DATE_DASH = "[-" + _NON_ASCII_DASHES + "]"
 
-_DATE_RANGE_RE = re.compile(
+DATE_RANGE_RE = re.compile(
     r'((?:[A-Za-z]{3,9}\.?\s+)?\d{4}|\d{4})'
     r'(?:\s*' + _DATE_DASH + r'{1,3}\s*|\s+(?:to|through|till|until)\s+'
     r'(?=(?:[A-Za-z]{3,9}\.?\s*,?\s*)?\d{4}|\bPresent\b))'
@@ -88,18 +88,18 @@ _DATE_RANGE_RE = re.compile(
 )
 
 # Month-to-month ranges without a leading year ("Aug – Sep 2026",
-# "May-Aug 2026"): _DATE_RANGE_RE needs a year BEFORE the dash, so these
+# "May-Aug 2026"): DATE_RANGE_RE needs a year BEFORE the dash, so these
 # were silently dropped from 4-field project headers (live run 868e406d:
 # "… | Aug – Sep 2026" lost its date entirely). End-anchored to avoid
 # matching month words mid-stack ("May" inside a tool list).
-_MONTH_RANGE_RE = re.compile(
+MONTH_RANGE_RE = re.compile(
     r'(?:[A-Za-z]{3,9}\.?\s*)?' + _DATE_DASH + r'?\s*[A-Za-z]{3,9}\.?\s*'
     r'(?:' + _DATE_DASH + r'{1,3}|\s+(?:to|through)\s+)'
     r'\s*[A-Za-z]{3,9}\.?\s*,?\s*\d{4}\s*$', re.IGNORECASE)
 # A field whose ENTIRE content is a standalone date-ish token
 # ("Aug 2026 - Present", "2020-2022", "Aug – Sep 2026"). Only whole-segment
 # matches pop a column off, never inline mentions inside longer text.
-_STANDALONE_DATE_RE = re.compile(
+STANDALONE_DATE_RE = re.compile(
     r'^\s*(?:'
     r'(?:[A-Za-z]{3,9}\.?\s+)?\d{4}\s*' + _DATE_DASH + r'{1,3}\s*(?:.+?)?\s*\d{0,4}\s*'
     r'|[A-Za-z]{3,9}\.?\s+\d{4}\s*$'
@@ -117,7 +117,7 @@ _STANDALONE_DATE_RE = re.compile(
 _ANY_DASH_RE = re.compile(f"[{_NON_ASCII_DASHES}]")
 
 
-def _normalize_date_ascii(value: str) -> str:
+def normalize_date_ascii(value: str) -> str:
     """Render a date/date-range with ASCII hyphens only.
 
     Keeps the author's spacing ("Sep 2025 - Jun 2026" stays spaced) and
@@ -132,7 +132,7 @@ def _normalize_date_ascii(value: str) -> str:
 
 # A bold label line like "**Languages**: Python" or "**Tools**: Git, Docker"
 # — typically a leaf line under a Technical Skills (or similar) section.
-_BOLD_LABEL_RE = re.compile(r'^\s{0,3}\*\*(.+?)\*\*\s*:\s*(.*)$')
+BOLD_LABEL_RE = re.compile(r'^\s{0,3}\*\*(.+?)\*\*\s*:\s*(.*)$')
 
 # First alphabetic character lowercase = the line starts mid-sentence.
 # Bracket-led lines ('[Live Demo](...)' headers) are excluded - they are
@@ -156,13 +156,13 @@ def _is_orphan_continuation(stripped: str, min_len: int = 1) -> bool:
     return bool(_ORPHAN_CONTINUATION_RE.match(stripped))
 
 
-def _is_plain_label_line(s: str) -> bool:
+def is_plain_label_line(s: str) -> bool:
     """True for a non-bold 'label: value' leaf line (e.g. a skill row like
     'Machine Learning & Deep Learning: PyTorch, ...'). These read better as
     simple lines than being split into subheading columns by commas/colons."""
     if not s or '|' in s or '**' in s or s.lstrip().startswith('['):
         return False
-    if _DATE_RANGE_RE.search(s):
+    if DATE_RANGE_RE.search(s):
         return False
     colon = s.find(':')
     if colon < 2 or colon > 50:
@@ -210,9 +210,9 @@ def _looks_like_paragraph(s: str) -> bool:
         return False
     if '**' in s:               # bold markers → likely an entry heading/label
         return False
-    if _DATE_RANGE_RE.search(s):
+    if DATE_RANGE_RE.search(s):
         return False            # trailing dates → a dated entry
-    plain = _strip_inline(s)
+    plain = strip_inline(s)
     # A paragraph is prose: either long (>= 75 chars) or ends with period,
     # and has multiple words without short label:value format.
     if len(plain) >= 75 and len(plain.split()) >= 8:
@@ -224,11 +224,11 @@ def _looks_like_paragraph(s: str) -> bool:
     return False
 
 
-def _is_section_heading(line: str) -> Optional[str]:
+def is_section_heading(line: str) -> Optional[str]:
     """Return the normalized section title if line looks like a heading, else None."""
     # A bold-label leaf ("**Label**: value") or plain label ("Label: value") is
     # a list item (e.g. under Technical Skills), never a section heading.
-    if _BOLD_LABEL_RE.match(line) or _is_plain_label_line(line):
+    if BOLD_LABEL_RE.match(line) or is_plain_label_line(line):
         return None
 
     m = _HEADING_RE.match(line)
@@ -287,7 +287,7 @@ def _is_skills_section(title: str) -> bool:
     return bool(_SKILLS_SECTION_RE.search(title or ""))
 
 
-def _strip_inline(s: str) -> str:
+def strip_inline(s: str) -> str:
     """Remove markdown bold/italic/code markers from a string, preserving markdown links [text](url)."""
     s = re.sub(r'\*\*(.+?)\*\*', r'\1', s)
     s = re.sub(r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)', r'\1', s)
@@ -295,7 +295,7 @@ def _strip_inline(s: str) -> str:
     return s.strip()
 
 
-def _is_link_item(text: str) -> bool:
+def is_link_item(text: str) -> bool:
     """Detect if an item line is purely project links (Live Demo, GitHub, etc.)
     rather than an achievement bullet."""
     if not text:
@@ -323,7 +323,7 @@ def _is_link_item(text: str) -> bool:
     return False
 
 
-def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
+def extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
     """Pull the name + contact line(s) from the head of the resume if present.
 
     Accepts:
@@ -346,7 +346,7 @@ def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
         return Contact(), lines
 
     first_line = lines[idx].strip()
-    sec_title = _is_section_heading(first_line)
+    sec_title = is_section_heading(first_line)
 
     if sec_title:
         st_lower = sec_title.lower().rstrip(':')
@@ -357,7 +357,7 @@ def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
             under_contact_heading = True
         elif not _is_known_section_title(sec_title) and len(sec_title.split()) <= 4:
             # Candidate name in H2 or bold (e.g. '## Omar Mashaly')
-            name = _strip_inline(sec_title)
+            name = strip_inline(sec_title)
             idx += 1
         else:
             # It's a real section (e.g. '## Summary', '## Education') - no contact header
@@ -367,7 +367,7 @@ def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
         if first_line.startswith('#'):
             name_cand = re.sub(r'^#+\s*', '', first_line).strip()
             if len(name_cand) <= 50 and ':' not in name_cand:
-                name = _strip_inline(name_cand)
+                name = strip_inline(name_cand)
                 idx += 1
 
     # Now collect remaining header lines until the first real section heading
@@ -379,7 +379,7 @@ def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
             continue
         if _BULLET_RE.match(line) or _HR_RE.match(line):
             break
-        cand_title = _is_section_heading(line)
+        cand_title = is_section_heading(line)
         if cand_title:
             # Any further markdown heading ends the header block. Known
             # sections obviously, but custom short headings too: the old
@@ -393,7 +393,7 @@ def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
                 break
         # If we don't have a name yet, check if this line is a plain name
         if not name and len(line) <= 40 and not any(c in line for c in ('@', '|', '•', '://', ':')):
-            name = _strip_inline(line)
+            name = strip_inline(line)
             idx += 1
             continue
         # The professional title rides the FIRST header line of the
@@ -407,17 +407,17 @@ def _extract_contact(lines: list[str]) -> tuple[Contact, list[str]]:
                 and len(line) <= 60
                 and not any(c in line for c in ('@', '|', '•', '://', ';'))
                 and len(line.split()) <= 6):
-            title = _strip_inline(line)
+            title = strip_inline(line)
             idx += 1
             continue
         header_block.append(line)
         idx += 1
 
-    details = ' | '.join(_strip_inline(d) for d in header_block if d)
+    details = ' | '.join(strip_inline(d) for d in header_block if d)
     return Contact(name=name, title=title, details=details), lines[idx:]
 
 
-def _clean_field(s: str) -> str:
+def clean_field(s: str) -> str:
     """Trim a parsed header/date field of wrappers and dangling punctuation.
 
     Handles the common LLM pattern where a date range is wrapped in parens that
@@ -427,7 +427,7 @@ def _clean_field(s: str) -> str:
     """
     if not s:
         return ""
-    s = _strip_inline(s.strip())
+    s = strip_inline(s.strip())
 
     # Strip dangling opening parens/brackets at the end of the line (e.g. "Title (")
     s = re.sub(r'[\(\[\{]\s*$', '', s).strip()
@@ -455,7 +455,7 @@ def _clean_field(s: str) -> str:
     return s
 
 
-def _should_split_on_comma(s: str) -> bool:
+def should_split_on_comma(s: str) -> bool:
     """True only if 's' is a short 'Role, Company' or 'City, State' pair,
     and NOT a prose sentence that happens to contain commas."""
     if not s or ',' not in s:
@@ -486,7 +486,7 @@ def _should_split_on_comma(s: str) -> bool:
 def _date_match_to_field(m: "re.Match") -> tuple[str, str]:
     """Splits a date-range match into (clean date, post-date field tail).
 
-    _DATE_RANGE_RE's tail is ``(.+?)\\s*$`` - it swallows everything up to the
+    DATE_RANGE_RE's tail is ``(.+?)\\s*$`` - it swallows everything up to the
     end of the line. On 'Title | Feb 2026 - Jun 2026 | BM25, ...' that glued
     the tech stack INTO the date column (live run 28e2e56f, Nov 12 2026:
     three project entries printed the stack right-aligned inside the date
@@ -497,11 +497,11 @@ def _date_match_to_field(m: "re.Match") -> tuple[str, str]:
     matched = m.group(0)
     if "|" in matched:
         date, _, tail = matched.partition("|")
-        return _normalize_date_ascii(_clean_field(date)), tail.strip()
-    return _normalize_date_ascii(_clean_field(matched)), ""
+        return normalize_date_ascii(clean_field(date)), tail.strip()
+    return normalize_date_ascii(clean_field(matched)), ""
 
 
-def _split_header_and_dates(heading_line: str) -> tuple[str, str, str, str]:
+def split_header_and_dates(heading_line: str) -> tuple[str, str, str, str]:
     """Best-effort split of a subheading line into left/right columns.
 
     Handles the common patterns:
@@ -515,13 +515,13 @@ def _split_header_and_dates(heading_line: str) -> tuple[str, str, str, str]:
     # Strip markdown emphasis from the WHOLE line first so bold/italic markers
     # that span across '|' (e.g. "**Role** | Company | *Date*") are removed
     # before we split the columns.
-    line = _strip_inline(heading_line.strip())
+    line = strip_inline(heading_line.strip())
     # Split trailing date range like "2020 -- Present" / "2020-2021", or a
     # month-to-month range with no leading year ("Aug – Sep 2026").
     dates = ""
-    m = _DATE_RANGE_RE.search(line)
+    m = DATE_RANGE_RE.search(line)
     if not m:
-        m = _MONTH_RANGE_RE.search(line)
+        m = MONTH_RANGE_RE.search(line)
     left = line
     if m:
         left = line[:m.start()].strip().rstrip('|').strip()
@@ -547,11 +547,11 @@ def _split_header_and_dates(heading_line: str) -> tuple[str, str, str, str]:
                 return segments, dates
             for idx in (len(segments) - 1, len(segments) - 2):
                 if 0 <= idx < len(segments):
-                    seg = _clean_field(segments[idx])
-                    if seg and _STANDALONE_DATE_RE.match(seg):
+                    seg = clean_field(segments[idx])
+                    if seg and STANDALONE_DATE_RE.match(seg):
                         tail = segments.copy()
                         del tail[idx]
-                        return tail, _normalize_date_ascii(seg)
+                        return tail, normalize_date_ascii(seg)
             return segments, dates
 
         parts, dates = _pop_standalone_date(parts)
@@ -563,38 +563,38 @@ def _split_header_and_dates(heading_line: str) -> tuple[str, str, str, str]:
                       'engineering')
             if any(k in p1.lower() for k in inst_kw):
                 # Degree | University | Location -> University on Row 1 (left), Degree on Row 2 (left), Location on Row 1 (right)
-                return (_clean_field(p1), _clean_field(p0), _clean_field(p2), dates)
+                return (clean_field(p1), clean_field(p0), clean_field(p2), dates)
             elif any(k in p0.lower() for k in inst_kw):
                 # University is p0 (Institution on Row 1 left)
                 # Check whether p1 or p2 is the degree vs location:
                 if any(k in p2.lower() for k in deg_kw) or not any(k in p1.lower() for k in deg_kw):
                     # University | Location | Degree (e.g. E-JUST | Alexandria | B.Sc. in CS)
                     # Institution on Row 1 (left), Degree on Row 2 (left), Location on Row 1 (right)
-                    return (_clean_field(p0), _clean_field(p2), _clean_field(p1), dates)
+                    return (clean_field(p0), clean_field(p2), clean_field(p1), dates)
                 else:
                     # University | Degree | Location (e.g. Southwestern | B.S. in CS | Georgetown, TX)
                     # Institution on Row 1 (left), Degree on Row 2 (left), Location on Row 1 (right)
-                    return (_clean_field(p0), _clean_field(p1), _clean_field(p2), dates)
+                    return (clean_field(p0), clean_field(p1), clean_field(p2), dates)
             else:
                 # Role | Company | Location
-                return (_clean_field(p0), _clean_field(p1), _clean_field(p2), dates)
+                return (clean_field(p0), clean_field(p1), clean_field(p2), dates)
         elif len(parts) == 2:
             p0, p1 = parts[0], parts[1]
             inst_kw = ('university', 'college', 'school', 'institute', 'academy')
             if any(k in p1.lower() for k in inst_kw):
                 # Degree | University -> University on line 1, Degree on line 2
-                return (_clean_field(p1), _clean_field(p0), "", dates)
-            return (_clean_field(p0), "", _clean_field(p1), dates)
-        left = _clean_field(parts[0])
+                return (clean_field(p1), clean_field(p0), "", dates)
+            return (clean_field(p0), "", clean_field(p1), dates)
+        left = clean_field(parts[0])
         return (left, "", "", dates)
 
     # "Role, Company" (comma pattern) — first is role, last is org (only if short, not prose)
-    if _should_split_on_comma(left):
+    if should_split_on_comma(left):
         parts = [p.strip() for p in left.split(',')]
         if len(parts) >= 2:
-            return (_clean_field(parts[0]), "", _clean_field(', '.join(parts[1:])), dates)
+            return (clean_field(parts[0]), "", clean_field(', '.join(parts[1:])), dates)
 
-    return (_clean_field(left), "", "", dates)
+    return (clean_field(left), "", "", dates)
 
 
 def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
@@ -631,13 +631,13 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
             break
         if _BULLET_RE.match(line):
             break
-        if _BOLD_LABEL_RE.match(line):
+        if BOLD_LABEL_RE.match(line):
             break  # a leaf "**Label**: value" line — not a subheading
-        if _is_plain_label_line(stripped):
+        if is_plain_label_line(stripped):
             break  # a non-bold "label: value" leaf — not a subheading
-        if stripped.startswith('#') and _is_section_heading(stripped):
+        if stripped.startswith('#') and is_section_heading(stripped):
             break
-        if _is_section_heading(stripped):
+        if is_section_heading(stripped):
             break  # a bare heading ('## X' / ALL-CAPS / 'Label:') starts a
                    # new section - never a header field of the entry above
                    # (run d946bb5f: 'PROJECTS' took the education subheading
@@ -648,7 +648,7 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
             continue
         if _is_orphan_continuation(stripped, min_len=25):
             break  # a mid-sentence fragment - never a header field
-        if header_lines and not _STANDALONE_DATE_RE.match(stripped):
+        if header_lines and not STANDALONE_DATE_RE.match(stripped):
             prev = header_lines[-1]
             # Stop before a fresh entry header when the preceding line already
             # completed one with a date AND either we already have >=2 header
@@ -659,11 +659,11 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
                 re.search(r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}\s*$',
                           prev, re.IGNORECASE)
             )
-            prev_dated = bool(_DATE_RANGE_RE.search(prev) or _STANDALONE_DATE_RE.match(prev) or has_trailing_month_year)
-            new_entry_shape = ('|' in stripped or _should_split_on_comma(stripped))
+            prev_dated = bool(DATE_RANGE_RE.search(prev) or STANDALONE_DATE_RE.match(prev) or has_trailing_month_year)
+            new_entry_shape = ('|' in stripped or should_split_on_comma(stripped))
             if (prev_dated and (len(header_lines) >= 2 or new_entry_shape)) or (len(header_lines) >= 2 and new_entry_shape):
                 break
-        header_lines.append(_strip_inline(stripped))
+        header_lines.append(strip_inline(stripped))
         idx += 1
 
     if not header_lines:
@@ -678,7 +678,7 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
     # only that date substring from the line. If the line is purely a date
     # (m.start() == 0), drop the whole line.
     last = header_lines[-1]
-    last_dates = _DATE_RANGE_RE.search(last)
+    last_dates = DATE_RANGE_RE.search(last)
     if last_dates:
         date_str, tail = _date_match_to_field(last_dates)
         if tail:
@@ -703,47 +703,47 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
         first = header_lines[0]
         if '|' in first:
             p = [x.strip() for x in first.split('|')]
-            entry.header = _clean_field(p[0])
-            entry.right = _clean_field(p[1]) if len(p) > 1 else ""
-            if len(p) > 2 and not entry.sub_right and _STANDALONE_DATE_RE.match(
-                    _clean_field(p[-1])):
+            entry.header = clean_field(p[0])
+            entry.right = clean_field(p[1]) if len(p) > 1 else ""
+            if len(p) > 2 and not entry.sub_right and STANDALONE_DATE_RE.match(
+                    clean_field(p[-1])):
                 # A trailing standalone DATE column on the first header line
                 # ("Title | stack | Mar 2026 - May 2026"): the ad-hoc
                 # p[0]/p[1] extraction used to drop it (any >=2-header-line
                 # entry lost its date - run bf0f7941's Smart Lecture row
                 # shipped dateless).
-                entry.sub_right = _normalize_date_ascii(_clean_field(p[-1]))
-        elif _should_split_on_comma(first):
+                entry.sub_right = normalize_date_ascii(clean_field(p[-1]))
+        elif should_split_on_comma(first):
             p = [x.strip() for x in first.split(',')]
-            entry.header = _clean_field(p[0])
-            entry.right = _clean_field(', '.join(p[1:]))
+            entry.header = clean_field(p[0])
+            entry.right = clean_field(', '.join(p[1:]))
         else:
-            entry.header = _clean_field(first)
+            entry.header = clean_field(first)
             entry.right = ""
         second = header_lines[1]
         if '|' in second:
             p = [x.strip() for x in second.split('|')]
-            entry.sub = _clean_field(p[0])
-            entry.sub_right = _clean_field(p[1]) if len(p) > 1 else entry.sub_right
-        elif _should_split_on_comma(second):
+            entry.sub = clean_field(p[0])
+            entry.sub_right = clean_field(p[1]) if len(p) > 1 else entry.sub_right
+        elif should_split_on_comma(second):
             p = [x.strip() for x in second.split(',')]
-            entry.sub = _clean_field(p[0])
-            entry.sub_right = _clean_field(', '.join(p[1:]))
+            entry.sub = clean_field(p[0])
+            entry.sub_right = clean_field(', '.join(p[1:]))
         else:
-            entry.sub = _clean_field(second)
+            entry.sub = clean_field(second)
             entry.sub_right = entry.sub_right
         # A possible third line is a location; keep it attached to sub_right
         if len(header_lines) >= 3 and not entry.sub_right:
-            entry.sub_right = _clean_field(header_lines[2])
+            entry.sub_right = clean_field(header_lines[2])
     else:
         # Single header line — split via the generic helper (already cleaned)
-        h, s, r, sr = _split_header_and_dates(header_lines[0])
-        entry.header = _clean_field(h)
-        entry.right = _clean_field(r)
-        entry.sub = _clean_field(s)
+        h, s, r, sr = split_header_and_dates(header_lines[0])
+        entry.header = clean_field(h)
+        entry.right = clean_field(r)
+        entry.sub = clean_field(s)
         # Keep any date already extracted (don't overwrite with empty)
         if not entry.sub_right:
-            entry.sub_right = _clean_field(sr)
+            entry.sub_right = clean_field(sr)
 
     # Collect bullets
     while idx < len(lines):
@@ -751,10 +751,10 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
         m = _BULLET_RE.match(line)
         if m:
             bullet_raw = m.group(1).strip()
-            if _is_link_item(bullet_raw):
+            if is_link_item(bullet_raw):
                 entry.links.append(bullet_raw)
             else:
-                entry.items.append(_strip_inline(bullet_raw))
+                entry.items.append(strip_inline(bullet_raw))
             idx += 1
         elif not lines[idx].strip():
             # blank line: peek ahead — if next is not a bullet, stop
@@ -769,7 +769,7 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
             # bullet when one exists (a hard-wrapped tail), otherwise keep
             # it as its own item (a broken head) - either way it renders
             # instead of vanishing.
-            text = _strip_inline(lines[idx].strip())
+            text = strip_inline(lines[idx].strip())
             if entry.items:
                 entry.items[-1] = f"{entry.items[-1]} {text}"
             else:
@@ -782,14 +782,14 @@ def _parse_entry_block(lines: list[str]) -> tuple[Optional[Entry], int]:
     # them: two-line headers can put the range in `right`, and the compact/
     # HTML/project paths all read these fields later.
     if entry.sub_right and (
-            _DATE_RANGE_RE.search(entry.sub_right)
-            or _MONTH_RANGE_RE.search(entry.sub_right)
-            or _STANDALONE_DATE_RE.match(entry.sub_right)):
-        entry.sub_right = _normalize_date_ascii(entry.sub_right)
+            DATE_RANGE_RE.search(entry.sub_right)
+            or MONTH_RANGE_RE.search(entry.sub_right)
+            or STANDALONE_DATE_RE.match(entry.sub_right)):
+        entry.sub_right = normalize_date_ascii(entry.sub_right)
     if entry.right and (
-            _DATE_RANGE_RE.search(entry.right)
-            or _STANDALONE_DATE_RE.match(entry.right)):
-        entry.right = _normalize_date_ascii(entry.right)
+            DATE_RANGE_RE.search(entry.right)
+            or STANDALONE_DATE_RE.match(entry.right)):
+        entry.right = normalize_date_ascii(entry.right)
 
     return entry, idx
 
@@ -801,7 +801,7 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
     cleaned_md, _ = strip_placeholder_text(markdown_text or "")
     lines = [ln.rstrip() for ln in cleaned_md.splitlines()]
 
-    contact, remaining = _extract_contact(lines)
+    contact, remaining = extract_contact(lines)
     if not contact.name and not contact.details:
         # No explicit heading block; treat everything as body
         remaining = lines
@@ -818,7 +818,7 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
             i += 1
             continue
 
-        title = _is_section_heading(line)
+        title = is_section_heading(line)
         if title:
             current_section = Section(title=title)
             data.sections.append(current_section)
@@ -839,9 +839,9 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
         # produce structured entries — every content line is a simple line.
         if _is_prose_section(current_section.title):
             if _BULLET_RE.match(line):
-                content = _strip_inline(_BULLET_RE.match(line).group(1))
+                content = strip_inline(_BULLET_RE.match(line).group(1))
             else:
-                content = _strip_inline(stripped)
+                content = strip_inline(stripped)
             if content:
                 current_section.simple_lines.append(content)
             i += 1
@@ -850,11 +850,11 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
         if _BULLET_RE.match(line):
             # A bare bullet directly under a section that has no subheading,
             # treat as a simple line (e.g. dot-point technical skills)
-            current_section.simple_lines.append(_strip_inline(_BULLET_RE.match(line).group(1)))
+            current_section.simple_lines.append(strip_inline(_BULLET_RE.match(line).group(1)))
             i += 1
             continue
 
-        if _BOLD_LABEL_RE.match(line):
+        if BOLD_LABEL_RE.match(line):
             # "**Label**: value" leaf — store as a simple line, but remember the
             # label so the renderer can bold it separately.
             current_section.simple_lines.append(stripped)
@@ -862,15 +862,15 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
             continue
 
         # A non-bold "label: value" leaf (e.g. skill row) → simple line.
-        if _is_plain_label_line(stripped):
-            current_section.simple_lines.append(_strip_inline(stripped))
+        if is_plain_label_line(stripped):
+            current_section.simple_lines.append(strip_inline(stripped))
             i += 1
             continue
 
         # A long prose paragraph (e.g. a Summary) must stay a simple line —
         # don't let the entry parser split it across subheading columns.
         if _looks_like_paragraph(stripped):
-            current_section.simple_lines.append(_strip_inline(stripped))
+            current_section.simple_lines.append(strip_inline(stripped))
             i += 1
             continue
 
@@ -880,7 +880,7 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
         # get comma-split into header/right columns, lopping the list
         # into a broken two-column subheading row.
         if _is_skills_section(current_section.title):
-            current_section.simple_lines.append(_strip_inline(stripped))
+            current_section.simple_lines.append(strip_inline(stripped))
             i += 1
             continue
 
@@ -892,14 +892,14 @@ def parse_markdown_resume(markdown_text: str) -> ResumeData:
             continue
 
         # Fallback: treat as a simple line
-        current_section.simple_lines.append(_strip_inline(stripped))
+        current_section.simple_lines.append(strip_inline(stripped))
         i += 1
 
     return data
 
 
 
-def _display_url_text(s: str) -> str:
+def display_url_text(s: str) -> str:
     """Displayed URL text without the scheme prefix (layout spec A, Nov 11
     2026): LinkedIn/GitHub links print as linkedin.com/... instead of
     https://linkedin.com/... so the contact row fits one line and link-heavy
@@ -911,7 +911,7 @@ def _display_url_text(s: str) -> str:
 
 
 
-def _extract_project_links_and_title(
+def extract_project_links_and_title(
     raw_title: str,
     other_fields: list[str],
     bullet_links: list[str],
@@ -967,7 +967,7 @@ def _extract_project_links_and_title(
     clean_title = url_re.sub('', clean_title)
 
     # Strip formatting and stray pipe/dash/colon separators
-    clean_title = _strip_inline(clean_title)
+    clean_title = strip_inline(clean_title)
     # Bare link labels the model emitted WITHOUT a target ("**Title** Live
     # Demo | GitHub | …"): the URL is unknown, so no link can be rendered
     # (anti-fabrication rule), and a trailing "Live Demo"/"GitHub" glued to
@@ -1035,8 +1035,8 @@ def iter_achievement_bullets(
             continue
         for entry in section.entries:
             for item in entry.items:
-                text = _strip_inline(item or "")
-                if not text or _is_link_item(text):
+                text = strip_inline(item or "")
+                if not text or is_link_item(text):
                     continue
                 out.append((title, text))
     return out

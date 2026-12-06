@@ -6,11 +6,8 @@ from pathlib import Path
 from agent.resume_integrity import preserve_contact_links
 from agent.resume_normalization import normalize_markdown_links
 from agent.html_render import _simple_rows
-from agent.latex_render import (
-    _is_plain_label_line,
-    parse_markdown_resume,
-    render_resume_tex,
-)
+from agent.latex_render import render_resume_tex
+from agent.resume_parser import is_plain_label_line, parse_markdown_resume
 from agent.nodes.polisher import _build_section_prompt
 from agent.url_fetch import _load_resume_pdf
 
@@ -100,9 +97,9 @@ def test_normalize_joins_wrapped_skill_rows():
 
 def test_plain_label_line_and_simple_rows_ignore_markdown_url_schemes():
     short_cert = "[McKinsey Forward Program](https://drive.google.com/folders/1) - Dec 2024"
-    assert not _is_plain_label_line("[GitHub](https://github.com/omar/repo)")
-    assert not _is_plain_label_line("[Mail](mailto:test@example.com)")
-    assert not _is_plain_label_line(short_cert)
+    assert not is_plain_label_line("[GitHub](https://github.com/omar/repo)")
+    assert not is_plain_label_line("[Mail](mailto:test@example.com)")
+    assert not is_plain_label_line(short_cert)
 
     parsed = parse_markdown_resume(f"# Candidate\n\n## Certifications\n{short_cert}\n")
     tex = render_resume_tex(parsed)
@@ -128,24 +125,21 @@ def test_polisher_prompt_guards_summary_length_and_cross_project_conflation():
     assert "NEVER transfer or merge one project's metrics" in prompt
 
 
-def test_resume_typography_normalizes_u2011_and_em_dashes_before_export_and_preserves_ats(monkeypatch, tmp_path):
+def test_resume_typography_normalizes_u2011_and_em_dashes_before_export_and_preserves_ats(tmp_path):
     """Follow-up Item 2: U+2011 non-breaking hyphens and U+2014 em dashes from
     Polisher/Improver output are normalized in resume text before export so the
     PDF text layer contains clean ASCII hyphens/dashes, while ATS & requirement
     keyword matching remain identical."""
     import pytest
     from pypdf import PdfReader
-    from agent import config as agent_config
     from agent.ats import compute_ats_match
+    from agent.document_export import export_documents
     from agent.helpers import normalize_resume_typography
     from agent.latex_render import HAVE_PDFLATEX
     from agent.match import compute_requirement_match_table
-    from agent.nodes.pdf_exporter import export_documents
 
     if not HAVE_PDFLATEX:
         pytest.skip("pdflatex not installed")
-
-    monkeypatch.setattr(agent_config, "RESUME_RENDERER", "latex")
 
     jd = (
         "Requirements:\n"
@@ -194,6 +188,7 @@ def test_resume_typography_normalizes_u2011_and_em_dashes_before_export_and_pres
         "Dear Hiring Manager,\n\nExcited to apply.\n\nSincerely,\nJane Doe",
         tmp_path,
         job_text=jd,
+        renderer_mode="latex",
     )
     assert exported["resume_pdf_path"]
     reader = PdfReader(exported["resume_pdf_path"])

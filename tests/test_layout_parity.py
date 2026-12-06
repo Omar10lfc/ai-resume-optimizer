@@ -9,18 +9,17 @@ import pdfplumber
 import pytest
 
 from agent import config
+from agent.document_export import export_documents
 from agent.html_render import HAVE_BROWSER, html_to_pdf, render_density_tiers, render_resume_html
 from agent.latex_render import (
     HAVE_PDFLATEX,
     latex_to_pdf,
-    parse_markdown_resume,
-    pdf_page_count,
     render_compact_tiers,
     render_resume_tex,
 )
 from agent.nodes.loader import loader_node
-from agent.nodes.pdf_exporter import export_documents
-from agent.pdf_verify import verify_pdf
+from agent.pdf_verify import pdf_page_count, verify_pdf
+from agent.resume_parser import parse_markdown_resume
 
 
 # 13 diverse archetypes matching the audit corpus (1-page & 2-page, non-ASCII,
@@ -508,7 +507,7 @@ def test_loader_detects_page_target_and_respects_override(tmp_path):
     pdf_2p = tmp_path / "cv_2p.pdf"
     pdf_2p.write_bytes(b"%PDF-1.4\n%stub")
     with patch("agent.nodes.loader._load_resume_pdf", return_value="Jane Doe\nExperience"), \
-         patch("agent.latex_render.pdf_page_count", return_value=2):
+         patch("agent.pdf_verify.pdf_page_count", return_value=2):
         out_two = loader_node({"original_resume": str(pdf_2p), "job_description": "Role", "target_pages": 0})
         assert out_two["input_pages"] == 2
         assert out_two["target_pages"] == 2
@@ -520,49 +519,58 @@ def test_loader_detects_page_target_and_respects_override(tmp_path):
 
 def test_export_documents_expands_page_target_only_with_human_notes(tmp_path):
     """+1 page expansion up to cap 2 occurs ONLY when human_notes added content."""
-    fake_2p_pdf = tmp_path / "resume_2p.pdf"
-    fake_2p_pdf.write_bytes(b"%PDF-1.4\n%stub")
+    from agent.document_export import EngineRender, LatexRenderEngine, Xhtml2PdfFallbackEngine
 
-    def fake_latex_export(md, out_dir, theme="", target_pages=1):
+    def fake_pdf(_tex, out_dir, fn="Optimized_Resume.pdf"):
         out_dir.mkdir(parents=True, exist_ok=True)
-        p = out_dir / "resume.pdf"
+        p = out_dir / fn
         p.write_bytes(b"%PDF-1.4\n%stub")
-        return {
-            "resume_pdf_path": str(p),
-            "resume_docx_path": "",
-            "resume_tex_path": "",
-            "resume_pages": 2,
-            "resume_compacted": True,
-            "page_overflow_warning": "" if target_pages >= 2 else "Exceeded 1 page",
-            "render_engine": "latex@1",
-            "layout_findings": [],
-        }
+        return str(p)
 
-    with patch("agent.nodes.pdf_exporter._export_resume", side_effect=fake_latex_export), \
-         patch("agent.nodes.pdf_exporter._html_to_pdf", return_value=""), \
-         patch("agent.nodes.pdf_exporter.verify_pdf", return_value={"pages": 2, "ok": True, "checks": [
-             {"name": "readable", "ok": True, "detail": "2 page(s)"},
-             {"name": "geometry", "ok": True, "detail": "ok"},
-         ]}):
-        # Without human_notes: stays strict 1-page target
-        no_notes = export_documents(
-            "# Jane Doe\n## Summary\nHello", "", tmp_path / "r1",
-            target_pages=1, input_pages=1, has_human_notes=False,
-        )
-        assert no_notes["target_pages"] == 1
-        assert no_notes["page_target_expanded"] is False
-        assert no_notes["page_overflow_warning"]
+    # Tier compaction keeps returning 2 pages so render_resume marks overflow/2p
+    fake_latex = LatexRenderEngine(
+        render_tex=lambda _d, **_k: "% tex",
+        compile_pdf=fake_pdf,
+        compile_docx=lambda *_a: "",
+        page_counter=lambda _p: 2,
+        geometry_checker=lambda _p: {"ok": True, "detail": "ok"},
+        available=True,
+    )
+    fake_fb = Xhtml2PdfFallbackEngine(render_pdf=lambda *_a: "", page_counter=lambda _p: 1)
+    ok_verify = lambda *_a, **_k: {"pages": 2, "ok": True, "checks": [
+        {"name": "readable", "ok": True, "detail": "2 page(s)"},
+        {"name": "geometry", "ok": True, "detail": "ok"},
+    ]}
 
-        # With human_notes: expands to 2 pages and records note
-        with_notes = export_documents(
-            "# Jane Doe\n## Summary\nHello", "", tmp_path / "r2",
-            target_pages=1, input_pages=1, has_human_notes=True,
-        )
-        assert with_notes["target_pages"] == 2
-        assert with_notes["page_target_expanded"] is True
-        assert "Added content moved this to 2 pages." in with_notes["page_overflow_warning"]
-        pt_check = next(c for c in with_notes["pdf_checks"] if c["name"] == "page_target")
-        assert "Added content moved this to 2 pages." in pt_check["detail"]
+    # Without human_notes: stays strict 1-page target
+    no_notes = export_documents(
+        "# Jane Doe\n## Summary\nHello", "", tmp_path / "r1",
+        target_pages=1, input_pages=1, has_human_notes=False,
+        renderer_mode="latex",
+        latex_engine=fake_latex,
+        fallback_engine=fake_fb,
+        verifier=ok_verify,
+        layout_measurer=lambda _p: [],
+    )
+    assert no_notes["target_pages"] == 1
+    assert no_notes["page_target_expanded"] is False
+    assert no_notes["page_overflow_warning"]
+
+    # With human_notes: expands to 2 pages and records note
+    with_notes = export_documents(
+        "# Jane Doe\n## Summary\nHello", "", tmp_path / "r2",
+        target_pages=1, input_pages=1, has_human_notes=True,
+        renderer_mode="latex",
+        latex_engine=fake_latex,
+        fallback_engine=fake_fb,
+        verifier=ok_verify,
+        layout_measurer=lambda _p: [],
+    )
+    assert with_notes["target_pages"] == 2
+    assert with_notes["page_target_expanded"] is True
+    assert "Added content moved this to 2 pages." in with_notes["page_overflow_warning"]
+    pt_check = next(c for c in with_notes["pdf_checks"] if c["name"] == "page_target")
+    assert "Added content moved this to 2 pages." in pt_check["detail"]
 
 
 _NAMES = [

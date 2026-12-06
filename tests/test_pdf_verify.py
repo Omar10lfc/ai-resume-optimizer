@@ -11,15 +11,22 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent import pdf_verify  # noqa: E402
+from agent.document_export import (  # noqa: E402
+    EngineRender,
+    PdfGeometryError,
+    Xhtml2PdfFallbackEngine,
+    export_documents,
+    resume_required_literals,
+    verify_exported_pdfs,
+)
 from agent.latex_render import (  # noqa: E402
     HAVE_PDFLATEX,
     latex_to_pdf,
-    parse_markdown_resume,
     render_resume_tex,
 )
-from agent.nodes import pdf_exporter as _exporter  # noqa: E402
 from agent.pdf_verify import (find_non_ascii_date_ranges, normalize_text,
                               verify_pdf)  # noqa: E402
+from agent.resume_parser import parse_markdown_resume  # noqa: E402
 
 
 # ==========================================
@@ -399,22 +406,42 @@ def test_compiled_en_dash_is_detected(tmp_path):
 # Exporter wiring
 # ==========================================
 
-def test_resume_literals_are_name_email_and_literal_keywords(monkeypatch):
+class _StubEngine:
+    def __init__(self, engine_id: str, *, available: bool = True,
+                 render_result=None, compact_result=None):
+        self.engine_id = engine_id
+        self._available = available
+        self._render_result = render_result
+        self._compact_result = compact_result
+
+    def is_available(self) -> bool:
+        return self._available
+
+    def render_resume(self, *_a, **_k):
+        return self._render_result
+
+    def compact_resume(self, *_a, **_k):
+        return self._compact_result
+
+
+def test_resume_literals_are_name_email_and_literal_keywords():
     resume = (
         "# Jake Ryan\n"
         "jake@su.edu\n\n"
         "## Skills\n"
         "Python, FastAPI\n"
     )
-    monkeypatch.setattr(_exporter, "compute_ats_match", lambda _j, _r: {
-        "keywords": [
-            {"keyword": "Python", "found": True, "method": "exact"},
-            {"keyword": "Kubernetes", "found": True, "method": "synonym"},
-            {"keyword": "FastAPI", "found": True, "method": "stem"},
-        ],
-    })
-
-    literals = _exporter._resume_required_literals(resume, "job text")
+    literals = resume_required_literals(
+        resume,
+        "job text",
+        ats_matcher=lambda _j, _r: {
+            "keywords": [
+                {"keyword": "Python", "found": True, "method": "exact"},
+                {"keyword": "Kubernetes", "found": True, "method": "synonym"},
+                {"keyword": "FastAPI", "found": True, "method": "stem"},
+            ],
+        },
+    )
 
     assert literals[:2] == ["Jake Ryan", "jake@su.edu"]
     assert "Python" in literals
@@ -423,7 +450,7 @@ def test_resume_literals_are_name_email_and_literal_keywords(monkeypatch):
     assert "Kubernetes" not in literals
 
 
-def test_verify_exported_pdfs_targets_resume_and_cover(monkeypatch, tmp_path):
+def test_verify_exported_pdfs_targets_resume_and_cover(tmp_path):
     resume_pdf = tmp_path / "resume.pdf"
     cover_pdf = tmp_path / "cover.pdf"
     resume_pdf.write_bytes(b"%PDF-1.4")
@@ -438,10 +465,8 @@ def test_verify_exported_pdfs_targets_resume_and_cover(monkeypatch, tmp_path):
         return {"pages": 1, "ok": False, "checks": [
             {"name": "ascii_dates", "ok": False, "detail": "2016\u20132024"}]}
 
-    monkeypatch.setattr(_exporter, "verify_pdf", fake_verify)
-
-    checks = _exporter._verify_exported_pdfs(
-        str(resume_pdf), str(cover_pdf), ["Jake Ryan"])
+    checks = verify_exported_pdfs(
+        str(resume_pdf), str(cover_pdf), ["Jake Ryan"], verifier=fake_verify)
 
     assert calls == [("resume.pdf", 1, ("Jake Ryan",)), ("cover.pdf", 1, ())]
     assert [c["target"] for c in checks] == ["resume", "cover"]
@@ -449,7 +474,7 @@ def test_verify_exported_pdfs_targets_resume_and_cover(monkeypatch, tmp_path):
     assert checks[1]["ok"] is False
 
 
-def test_verify_exported_pdfs_skips_missing_files(monkeypatch, tmp_path):
+def test_verify_exported_pdfs_skips_missing_files(tmp_path):
     cover_pdf = tmp_path / "cover.pdf"
     cover_pdf.write_bytes(b"%PDF-1.4")
     calls = []
@@ -458,26 +483,16 @@ def test_verify_exported_pdfs_skips_missing_files(monkeypatch, tmp_path):
         calls.append(path)
         return {"pages": 1, "ok": True, "checks": []}
 
-    monkeypatch.setattr(_exporter, "verify_pdf", fake_verify)
-
-    checks = _exporter._verify_exported_pdfs(str(tmp_path / "gone.pdf"),
-                                             str(cover_pdf), [])
+    checks = verify_exported_pdfs(
+        str(tmp_path / "gone.pdf"), str(cover_pdf), [], verifier=fake_verify)
 
     assert calls == [str(cover_pdf)]
     assert checks == []
 
 
-def test_export_documents_passes_job_text_to_verification(monkeypatch, tmp_path):
+def test_export_documents_passes_job_text_to_verification(tmp_path):
     """The export core calls the verifier with the job text for literals."""
     seen = {}
-
-    def fake_export_resume(resume_text, request_dir):
-        return {"resume_pdf_path": str(tmp_path / "r.pdf"), "resume_pages": 1}
-
-    monkeypatch.setattr(_exporter, "_export_resume_latex", fake_export_resume)
-    monkeypatch.setattr(_exporter, "_export_resume_html", fake_export_resume)
-    monkeypatch.setattr(_exporter, "_html_to_pdf",
-                        lambda *a, **k: str(tmp_path / "c.pdf"))
     (tmp_path / "r.pdf").write_bytes(b"%PDF-1.4")
     (tmp_path / "c.pdf").write_bytes(b"%PDF-1.4")
 
@@ -485,13 +500,27 @@ def test_export_documents_passes_job_text_to_verification(monkeypatch, tmp_path)
         seen["job_text"] = job_text
         return ["Jake Ryan"]
 
-    monkeypatch.setattr(_exporter, "_resume_required_literals", fake_literals)
-    monkeypatch.setattr(_exporter, "verify_pdf", lambda *a, **k: {
-        "pages": 1, "ok": True, "checks": []})
-
-    got = _exporter.export_documents(
-        "# Jake Ryan\njake@su.edu\n", "Dear team,\n", tmp_path,
-        job_text="We require Python")
+    got = export_documents(
+        "# Jake Ryan\njake@su.edu\n",
+        "Dear team,\n",
+        tmp_path,
+        job_text="We require Python",
+        renderer_mode="latex",
+        latex_engine=_StubEngine(
+            "latex@1",
+            render_result=EngineRender(
+                pdf_path=str(tmp_path / "r.pdf"), engine_id="latex@1", pages=1
+            ),
+        ),
+        html_engine=_StubEngine("html-chromium@1", available=False),
+        fallback_engine=Xhtml2PdfFallbackEngine(
+            render_pdf=lambda *a, **k: str(tmp_path / "c.pdf"),
+            page_counter=lambda _p: 1,
+        ),
+        required_literals_fn=fake_literals,
+        verifier=lambda *a, **k: {"pages": 1, "ok": True, "checks": []},
+        layout_measurer=lambda _p: [],
+    )
 
     assert seen["job_text"] == "We require Python"
     assert got["pdf_checks"] == []
@@ -555,38 +584,13 @@ def test_geometry_catches_horizontal_and_bottom_overflow(tmp_path):
     assert "bottom clip" in checks_b["geometry"]["detail"]
 
 
-def test_export_documents_retries_then_falls_back_to_html_on_geometry_failure(monkeypatch, tmp_path):
+def test_export_documents_retries_then_falls_back_to_html_on_geometry_failure(tmp_path):
     latex_pdf = tmp_path / "latex.pdf"
     compact_pdf = tmp_path / "compact.pdf"
     html_pdf = tmp_path / "html.pdf"
     cover_pdf = tmp_path / "cover.pdf"
     for p in (latex_pdf, compact_pdf, html_pdf, cover_pdf):
         p.write_bytes(b"%PDF-1.4")
-
-    monkeypatch.setattr(_exporter, "_export_resume", lambda *a, **k: {
-        "resume_pdf_path": str(latex_pdf),
-        "resume_pages": 1,
-        "resume_compacted": False,
-        "render_engine": "latex@1",
-    })
-    monkeypatch.setattr(_exporter._latex, "render_compact_tiers", lambda *a, **k: {
-        "pdf_path": str(compact_pdf),
-        "tex": "% compact",
-        "tier": 1,
-        "pages": 1,
-    })
-    monkeypatch.setattr(_exporter._latex, "latex_to_docx", lambda *a, **k: None)
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", True)
-    import agent.config as _cfg
-    monkeypatch.setattr(_cfg, "RESUME_RENDERER", "auto")
-    monkeypatch.setattr(_exporter, "_export_resume_html", lambda *a, **k: {
-        "resume_pdf_path": str(html_pdf),
-        "resume_pages": 1,
-        "resume_compacted": False,
-        "render_engine": "html-chromium@1",
-    })
-    monkeypatch.setattr(_exporter, "_html_to_pdf", lambda *a, **k: str(cover_pdf))
-    monkeypatch.setattr(_exporter, "_resume_required_literals", lambda *a, **k: [])
 
     def fake_verify(path, expected_pages=1, required_literals=()):
         name = Path(path).name
@@ -596,35 +600,67 @@ def test_export_documents_retries_then_falls_back_to_html_on_geometry_failure(mo
         return {"pages": 1, "ok": True, "checks": [
             {"name": "geometry", "ok": True, "detail": "ok"}]}
 
-    monkeypatch.setattr(_exporter, "verify_pdf", fake_verify)
-
-    got = _exporter.export_documents("# A\na@b.com\n## Skills\nPython\n", "Dear,\n", tmp_path)
+    got = export_documents(
+        "# A\na@b.com\n## Skills\nPython\n",
+        "Dear,\n",
+        tmp_path,
+        renderer_mode="auto",
+        latex_engine=_StubEngine(
+            "latex@1",
+            render_result=EngineRender(
+                pdf_path=str(latex_pdf), engine_id="latex@1", pages=1, compacted=False
+            ),
+            compact_result=EngineRender(
+                pdf_path=str(compact_pdf), engine_id="latex@1", pages=1, compacted=True, tier=1
+            ),
+        ),
+        html_engine=_StubEngine(
+            "html-chromium@1",
+            available=True,
+            render_result=EngineRender(
+                pdf_path=str(html_pdf), engine_id="html-chromium@1", pages=1, compacted=False
+            ),
+        ),
+        fallback_engine=Xhtml2PdfFallbackEngine(
+            render_pdf=lambda *a, **k: str(cover_pdf), page_counter=lambda _p: 1
+        ),
+        required_literals_fn=lambda *_a, **_k: [],
+        verifier=fake_verify,
+        layout_measurer=lambda _p: [],
+    )
     assert got["render_engine"] == "html-chromium@1"
     names = [c["name"] for c in got["pdf_checks"]]
     assert "render_retry" in names
     assert "engine_fallback" in names
 
 
-def test_export_documents_blocks_and_unlinks_when_both_engines_fail_geometry(monkeypatch, tmp_path):
+def test_export_documents_blocks_and_unlinks_when_both_engines_fail_geometry(tmp_path):
     latex_pdf = tmp_path / "bad.pdf"
     cover_pdf = tmp_path / "cover.pdf"
     latex_pdf.write_bytes(b"%PDF-1.4")
     cover_pdf.write_bytes(b"%PDF-1.4")
 
-    monkeypatch.setattr(_exporter, "_export_resume", lambda *a, **k: {
-        "resume_pdf_path": str(latex_pdf),
-        "resume_pages": 1,
-        "resume_compacted": True,
-        "render_engine": "latex@1",
-    })
-    monkeypatch.setattr(_exporter._html, "HAVE_BROWSER", False)
-    monkeypatch.setattr(_exporter, "_html_to_pdf", lambda *a, **k: str(cover_pdf))
-    monkeypatch.setattr(_exporter, "_resume_required_literals", lambda *a, **k: [])
-    monkeypatch.setattr(_exporter, "verify_pdf", lambda path, **k: {
-        "pages": 1, "ok": False, "checks": [
-            {"name": "geometry", "ok": False, "detail": "p1 off right sheet edge"}]
-    } if Path(path).name == "bad.pdf" else {"pages": 1, "ok": True, "checks": []})
-
-    with pytest.raises(_exporter.PdfGeometryError, match="failed geometric layout bounds"):
-        _exporter.export_documents("# A\na@b.com\n", "Dear,\n", tmp_path)
+    with pytest.raises(PdfGeometryError, match="failed geometric layout bounds"):
+        export_documents(
+            "# A\na@b.com\n",
+            "Dear,\n",
+            tmp_path,
+            renderer_mode="auto",
+            latex_engine=_StubEngine(
+                "latex@1",
+                render_result=EngineRender(
+                    pdf_path=str(latex_pdf), engine_id="latex@1", pages=1, compacted=True
+                ),
+            ),
+            html_engine=_StubEngine("html-chromium@1", available=False),
+            fallback_engine=Xhtml2PdfFallbackEngine(
+                render_pdf=lambda *a, **k: str(cover_pdf), page_counter=lambda _p: 1
+            ),
+            required_literals_fn=lambda *_a, **_k: [],
+            verifier=lambda path, **k: {
+                "pages": 1, "ok": False, "checks": [
+                    {"name": "geometry", "ok": False, "detail": "p1 off right sheet edge"}]
+            } if Path(path).name == "bad.pdf" else {"pages": 1, "ok": True, "checks": []},
+            layout_measurer=lambda _p: [],
+        )
     assert not latex_pdf.exists()

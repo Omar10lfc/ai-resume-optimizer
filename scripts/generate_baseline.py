@@ -21,12 +21,11 @@ from agent.html_render import HAVE_BROWSER, html_to_pdf, render_density_tiers, r
 from agent.latex_render import (  # noqa: E402
     HAVE_PDFLATEX,
     latex_to_pdf,
-    parse_markdown_resume,
-    pdf_page_count,
     render_compact_tiers,
     render_resume_tex,
 )
-from agent.pdf_verify import verify_pdf  # noqa: E402
+from agent.pdf_verify import pdf_page_count, verify_pdf  # noqa: E402
+from agent.resume_parser import parse_markdown_resume  # noqa: E402
 from agent.tool_claims import build_denied_tools  # noqa: E402
 
 

@@ -51,6 +51,15 @@ _EXPORT_GROUPS = {
         "render_resume_tex", "latex_to_pdf", "latex_to_docx",
         "HAVE_PANDOC", "HAVE_PDFLATEX",
     ),
+    ".pdf_verify": (
+        "pdf_page_count", "pdf_last_baseline", "verify_pdf",
+        "check_pdf_geometry", "run_compaction_tiers",
+    ),
+    ".document_export": (
+        "PdfGeometryError", "EngineRender", "RenderEngine",
+        "LatexRenderEngine", "ChromiumRenderEngine", "Xhtml2PdfFallbackEngine",
+        "export_documents", "resume_required_literals", "verify_exported_pdfs",
+    ),
     ".resume_parser": ("parse_markdown_resume",),
     ".html_render": (
         "render_resume_html", "html_to_pdf", "render_density_tiers",
@@ -98,7 +107,7 @@ _LAZY_EXPORTS = {
 
 _SUBMODULES = frozenset({
     "state", "helpers", "resume_integrity", "resume_normalization", "ats", "ats_assessment", "review_intake", "match", "bullet_impact", "bullet_sources",
-    "url_fetch", "latex_render", "resume_parser", "html_render", "config",
+    "url_fetch", "latex_render", "resume_parser", "html_render", "document_export", "config",
     "tracing", "llms", "nodes", "provider", "resume_units", "graphs",
     "tool_claims", "pdf_verify", "trim", "db_utils", "fallback_pdf",
 })
@@ -159,9 +168,14 @@ __all__ = [
     "loader_node", "scanner_node", "improver_node", "polisher_node",
     "reviewer_node", "ats_check_node", "cover_letter_node",
     "interview_prep_node", "pdf_exporter_node",
-    # LaTeX rendering
+    # LaTeX rendering & document export
     "parse_markdown_resume", "render_resume_tex", "latex_to_pdf", "latex_to_docx",
     "HAVE_PANDOC", "HAVE_PDFLATEX",
+    "pdf_page_count", "pdf_last_baseline", "verify_pdf",
+    "check_pdf_geometry", "run_compaction_tiers",
+    "PdfGeometryError", "EngineRender", "RenderEngine",
+    "LatexRenderEngine", "ChromiumRenderEngine", "Xhtml2PdfFallbackEngine",
+    "export_documents", "resume_required_literals", "verify_exported_pdfs",
     # Graphs
     "agent_app", "should_continue",
 ]

@@ -62,19 +62,15 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from .latex_render import (
-    pdf_last_baseline,
-    pdf_page_count,
-)
+from .pdf_verify import run_compaction_tiers
 from .resume_parser import (
+    BOLD_LABEL_RE,
+    DATE_RANGE_RE,
     Entry,
     ResumeData,
-    _BOLD_LABEL_RE,
-    _DATE_RANGE_RE,
-    _display_url_text,
-    _extract_project_links_and_title,
-    _strip_inline,
-    mkstemp_pdf_name,
+    display_url_text,
+    extract_project_links_and_title,
+    strip_inline,
 )
 
 logger = logging.getLogger(__name__)
@@ -219,7 +215,7 @@ def _inline(text: str) -> str:
         m_link = re.fullmatch(r"\x00(\d+)\x00", piece)
         if m_link:
             label, url = links[int(m_link.group(1))]
-            display = _esc(_display_url_text(label))
+            display = _esc(display_url_text(label))
             if url:
                 parts.append(f'<a href="{_esc(url)}">{display}</a>')
             else:  # unparsable target: render the label as plain text
@@ -230,7 +226,7 @@ def _inline(text: str) -> str:
             parts.append(_esc(piece[pos:m_url.start()]))
             raw = m_url.group(0)
             url = _clean_href(raw)
-            display = _esc(_display_url_text(raw))
+            display = _esc(display_url_text(raw))
             if url:
                 parts.append(f'<a href="{_esc(url)}">{display}</a>')
             else:
@@ -280,15 +276,15 @@ def _entry_head_rows(entry: Entry, title_lower: str) -> list[tuple[str, str]]:
 
     rows: list[tuple[str, str]] = []
     if is_project:
-        if _DATE_RANGE_RE.search(entry.right) and not entry.sub_right:
+        if DATE_RANGE_RE.search(entry.right) and not entry.sub_right:
             date_field = entry.right
             tech_raw = entry.sub
         else:
             date_field = entry.sub_right or (
-                _clean_field(entry.right) if _DATE_RANGE_RE.search(entry.right)
+                _clean_field(entry.right) if DATE_RANGE_RE.search(entry.right)
                 else "")
             tech_raw = (entry.right
-                        if not _DATE_RANGE_RE.search(entry.right)
+                        if not DATE_RANGE_RE.search(entry.right)
                         else entry.sub)
         m_glue = re.match(r"^(.*\d{4})\s*\|\s*(\S.*)$", date_field or "")
         if m_glue:
@@ -297,7 +293,7 @@ def _entry_head_rows(entry: Entry, title_lower: str) -> list[tuple[str, str]]:
                 tech_raw = m_glue.group(2).strip()
         other_fields = [f for f in (entry.right, entry.sub)
                         if f and f != date_field]
-        clean_title, _links = _extract_project_links_and_title(
+        clean_title, _links = extract_project_links_and_title(
             raw_title=entry.header, other_fields=other_fields,
             bullet_links=entry.links)
         md_re = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
@@ -310,7 +306,7 @@ def _entry_head_rows(entry: Entry, title_lower: str) -> list[tuple[str, str]]:
             link_html = "".join(
                 '{}<a href="{}">{}</a>'.format(
                     ' <span class="psep">|</span> ' if left else "",
-                    _esc(u), _esc(_display_url_text(lbl)))
+                    _esc(u), _esc(display_url_text(lbl)))
                 for lbl, u in _links)
             left += link_html
         if clean_tech:
@@ -358,7 +354,7 @@ def _simple_rows(lines: list[str]) -> list[tuple[bool, str]]:
     parshape surgery for). Returns [(is_label_row, html), ...]."""
     rows: list[tuple[bool, str]] = []
     for ln in lines:
-        m = _BOLD_LABEL_RE.match(ln)
+        m = BOLD_LABEL_RE.match(ln)
         if not m:
             cm = re.match(r"^(.*?):\s*(.*)$", ln)
             if (cm and len(cm.group(1)) <= 35
@@ -373,7 +369,7 @@ def _simple_rows(lines: list[str]) -> list[tuple[bool, str]]:
                 # simple-line path, Nov 15 2026).
                 rows.append((False, _inline(re.sub(r"^\s*[-*•]\s+", "", ln))))
                 continue
-        label = _strip_inline(m.group(1))
+        label = strip_inline(m.group(1))
         value = m.group(2)
         rows.append((True, f'<span class="lbl">{_esc(label)}:</span> '
                      f"{_inline(value)}"))
@@ -627,7 +623,7 @@ def render_resume_html(data: ResumeData, density: int = 0,
             m_md = _MD_LINK_RE.fullmatch(p)
             if m_md:
                 url = _clean_href(m_md.group(2))
-                display = _esc(_display_url_text(m_md.group(1)))
+                display = _esc(display_url_text(m_md.group(1)))
                 rendered.append(f'<a href="{_esc(url or "")}">{display}</a>'
                                 if url else display)
                 continue
@@ -640,14 +636,14 @@ def render_resume_html(data: ResumeData, density: int = 0,
                 url = p if p.startswith(("http://", "https://")) else \
                     "https://" + p
                 rendered.append(f'<a href="{_esc(url)}">'
-                                f"{_esc(_display_url_text(p))}</a>")
+                                f"{_esc(display_url_text(p))}</a>")
                 continue
             if re.match(r"^(?:https?://|www\.)", p) or \
                     re.search(r"\.(?:io|dev|ai|app|me|tech|com|org|co|net)(?:/|$)", p):
                 url = p if p.startswith(("http://", "https://")) else \
                     "https://" + p
                 rendered.append(f'<a href="{_esc(url)}">'
-                                f"{_esc(_display_url_text(p))}</a>")
+                                f"{_esc(display_url_text(p))}</a>")
                 continue
             rendered.append(_esc(p))
         out.append(f'<div class="contact">{"  |  ".join(rendered)}</div>')
@@ -773,7 +769,15 @@ def _kill_process_tree(proc) -> None:
         pass
 
 
-def _run_print(args: list[str], output_dir: Path, timeout: int):
+def _run_print(
+    args: list[str],
+    output_dir: Path,
+    timeout: float,
+    *,
+    popen_factory=None,
+    kill_tree=None,
+    poll_interval: Optional[float] = None,
+):
     """Run one browser print with stderr in a file, polling for a stable PDF.
 
     On Windows headless Edge (`msedge.exe --headless --print-to-pdf=...`), the
@@ -791,22 +795,9 @@ def _run_print(args: list[str], output_dir: Path, timeout: int):
     fd, err_name = tempfile.mkstemp(prefix="__print_stderr_", suffix=".log")
     os.close(fd)
     err_path = Path(err_name)
+    spawn = popen_factory or subprocess.Popen
+    terminate_tree = kill_tree or _kill_process_tree
     try:
-        # Preserve unit-test monkeypatches on subprocess.run (print_engine_fakes).
-        if getattr(subprocess.run, "__module__", "") != "subprocess":
-            with err_path.open("wb") as err_file:
-                proc = subprocess.run(
-                    args,
-                    stdout=subprocess.DEVNULL,
-                    stderr=err_file,
-                    timeout=timeout,
-                    cwd=str(output_dir),
-                )
-            stderr_text = (proc.stderr if proc.stderr is not None
-                           else err_path.read_text(encoding="utf-8",
-                                                   errors="replace"))
-            return proc, stderr_text
-
         target_pdf: Optional[Path] = None
         for arg in args:
             if isinstance(arg, str) and arg.startswith("--print-to-pdf="):
@@ -814,12 +805,15 @@ def _run_print(args: list[str], output_dir: Path, timeout: int):
                 break
 
         deadline = time.monotonic() + float(timeout)
-        poll_s = max(0.005, float(_PRINT_POLL_INTERVAL))
+        poll_s = max(
+            0.005,
+            float(_PRINT_POLL_INTERVAL if poll_interval is None else poll_interval),
+        )
         prev_size = -1
         stable_polls = 0
 
         with err_path.open("wb") as err_file:
-            proc = subprocess.Popen(
+            proc = spawn(
                 args,
                 stdout=subprocess.DEVNULL,
                 stderr=err_file,
@@ -840,7 +834,7 @@ def _run_print(args: list[str], output_dir: Path, timeout: int):
                         prev_size = cur_size
                         stable_polls = 1
                     if stable_polls >= 2:
-                        _kill_process_tree(proc)
+                        terminate_tree(proc)
                         finished_via_stable_pdf = True
                         break
                 else:
@@ -850,10 +844,10 @@ def _run_print(args: list[str], output_dir: Path, timeout: int):
                 now = time.monotonic()
                 if now >= deadline:
                     if complete and cur_size > 0 and cur_size == prev_size:
-                        _kill_process_tree(proc)
+                        terminate_tree(proc)
                         finished_via_stable_pdf = True
                     else:
-                        _kill_process_tree(proc)
+                        terminate_tree(proc)
                         timed_out = True
                     break
                 time.sleep(min(poll_s, max(0.001, deadline - now)))
@@ -901,8 +895,15 @@ def _lock_down_print_source(html_content: str) -> str:
     return (locked[:marker.end()] + _CSP_META + locked[marker.end():])
 
 
-def html_to_pdf(html_content: str, output_dir, filename: str = "Resume.pdf",
-                timeout: int = 90) -> Optional[str]:
+def html_to_pdf(
+    html_content: str,
+    output_dir,
+    filename: str = "Resume.pdf",
+    timeout: float = 90,
+    *,
+    browser_path: Optional[str] = None,
+    print_runner=None,
+) -> Optional[str]:
     """Prints the HTML page to PDF with the system's headless Chromium/Edge.
 
     The page is written next to the output as a unique temp
@@ -922,7 +923,9 @@ def html_to_pdf(html_content: str, output_dir, filename: str = "Resume.pdf",
     usual root-in-container escape hatch); a root/no-sandbox failure is logged
     with that remedy and the caller falls back to LaTeX.
     """
-    if not HAVE_BROWSER:
+    active_browser = BROWSER_PATH if browser_path is None else browser_path
+    has_browser = HAVE_BROWSER if browser_path is None else bool(active_browser)
+    if not has_browser or not active_browser:
         logger.info("HTML renderer: no browser available - skipping.")
         return None
     no_sandbox = _no_sandbox_opted_in()
@@ -960,7 +963,7 @@ def html_to_pdf(html_content: str, output_dir, filename: str = "Resume.pdf",
             pass
         return None
     args = [
-        BROWSER_PATH, "--headless", "--disable-gpu", "--disable-extensions",
+        active_browser, "--headless", "--disable-gpu", "--disable-extensions",
         "--no-first-run", "--no-default-browser-check",
         "--disable-crash-reporter", "--disable-remote-fonts",
         "--disable-background-networking",
@@ -971,9 +974,10 @@ def html_to_pdf(html_content: str, output_dir, filename: str = "Resume.pdf",
     if no_sandbox:
         args += list(_NO_SANDBOX_FLAGS)
     args += [f"--print-to-pdf={pdf_path}", src_path.resolve().as_uri()]
+    runner = print_runner or _run_print
     try:
         with _RENDER_SLOTS:
-            proc, stderr_text = _run_print(args, output_dir, timeout)
+            proc, stderr_text = runner(args, output_dir, timeout)
         if not pdf_path.exists() or pdf_path.stat().st_size == 0:
             if (not no_sandbox
                     and any(m in stderr_text for m in _SANDBOX_BLOCKED_MARKERS)):
@@ -1014,61 +1018,41 @@ def html_to_pdf(html_content: str, output_dir, filename: str = "Resume.pdf",
 _HTML_BOTTOM_STOP = 743.2
 
 
-def render_density_tiers(data: ResumeData, output_dir,
-                         filename: str = "Optimized_Resume.pdf",
-                         theme: str = DEFAULT_THEME,
-                         target_pages: int = 1
-                         ) -> Optional[dict]:
+def render_density_tiers(
+    data: ResumeData,
+    output_dir,
+    filename: str = "Optimized_Resume.pdf",
+    theme: str = DEFAULT_THEME,
+    target_pages: int = 1,
+    *,
+    compile_probe=None,
+    page_counter=None,
+    baseline_measurer=None,
+    geometry_checker=None,
+) -> Optional[dict]:
     """The measured loop: probe-renders tiers 1-3 and adopts the first that
     fits ``target_pages`` AND passes geometry bounds (tier 1 additionally gated
     by ``_HTML_BOTTOM_STOP`` on 1-page targets).
 
     Returns {"pdf_path", "html", "density", "pages"} for the adopted render.
     """
-    from .pdf_verify import check_pdf_geometry
-
-    target_pages = max(1, min(2, int(target_pages or 1)))
-    output_dir = Path(output_dir)
-    probes: dict[int, tuple[str, Optional[str], int, bool]] = {}
-    fallback_tier = None
-    chosen_tier = None
-    for tier in (1, 2, 3):
-        page = render_resume_html(data, density=tier, theme=theme)
-        probe = html_to_pdf(page, output_dir,
-                            mkstemp_pdf_name(output_dir, f"__density_tier{tier}_").name)
-        pages = (pdf_page_count(probe) or 99) if probe else 99
-        geom_res = check_pdf_geometry(probe) if probe else {"ok": False, "detail": ""}
-        geom_ok = bool(
-            probe and (
-                geom_res["ok"]
-                or str(geom_res.get("detail") or "").startswith("geometry measurement failed")
-            )
-        )
-        probes[tier] = (page, probe, pages, geom_ok)
-        if not probe or pages > target_pages:
-            continue
-        if not geom_ok:
-            fallback_tier = fallback_tier or tier
-            continue
-        if tier == 1 and target_pages == 1:
-            last = pdf_last_baseline(probe)
-            if last is not None and last > _HTML_BOTTOM_STOP:
-                fallback_tier = fallback_tier or tier
-                continue
-        chosen_tier = tier
-        break
-    winner = chosen_tier if chosen_tier is not None else fallback_tier
-    if winner is None:
-        for _, probe, _, _ in probes.values():
-            if probe:
-                Path(probe).unlink(missing_ok=True)
+    result = run_compaction_tiers(
+        render_tier=lambda tier: render_resume_html(data, density=tier, theme=theme),
+        compile_probe=compile_probe or html_to_pdf,
+        output_dir=output_dir,
+        filename=filename,
+        probe_prefix="__density_tier",
+        bottom_stop=_HTML_BOTTOM_STOP,
+        target_pages=target_pages,
+        page_counter=page_counter,
+        baseline_measurer=baseline_measurer,
+        geometry_checker=geometry_checker,
+    )
+    if result is None:
         return None
-    page_html, probe, pages, _ = probes[winner]
-    dest = output_dir / filename
-    shutil.copyfile(probe, dest)
-    for tier_probe in (p for _, p, _, _ in probes.values() if p):
-        probe_path = Path(tier_probe)
-        if probe_path != dest:
-            probe_path.unlink(missing_ok=True)
-    return {"pdf_path": str(dest), "html": page_html, "density": winner,
-            "pages": pages}
+    return {
+        "pdf_path": result["pdf_path"],
+        "html": result["source"],
+        "density": result["tier"],
+        "pages": result["pages"],
+    }

@@ -29,7 +29,7 @@ import re
 from .ats import _boundary_contains, _extract_keywords, _simple_stem
 from .bullet_impact import grade_bullet
 from .helpers import _safe_truncate
-from .resume_parser import _is_link_item, _strip_inline, parse_markdown_resume
+from .resume_parser import is_link_item, parse_markdown_resume, strip_inline
 
 _MAX_SUGGESTIONS = 5
 _MAX_EXCERPT_CHARS = 160
@@ -130,7 +130,7 @@ def _candidates(resume_text: str) -> list[dict]:
 
     def _add(section: str, text: str, kind: str) -> None:
         nonlocal order
-        clean = _strip_inline(text or "").strip()
+        clean = strip_inline(text or "").strip()
         if not clean:
             return
         candidates.append({"section": section, "text": clean,
@@ -157,7 +157,7 @@ def _candidates(resume_text: str) -> list[dict]:
             continue
         for entry in section.entries:
             for item in entry.items:
-                if _is_link_item(item or ""):
+                if is_link_item(item or ""):
                     continue
                 _add(title, item, "bullet")
 

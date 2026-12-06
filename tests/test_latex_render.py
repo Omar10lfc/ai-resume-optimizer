@@ -22,19 +22,23 @@ os.environ.setdefault("GROQ_API_KEY", "gsk_test_dummy_key_for_tests")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.latex_render import (  # noqa: E402
-    parse_markdown_resume,
     render_resume_tex,
     render_compact_tiers,
     latex_to_pdf,
     latex_to_docx,
-    pdf_page_count,
-    pdf_last_baseline,
     HAVE_PDFLATEX,
     HAVE_PANDOC,
     _assert_tex_file_access,
     _clean_latex_url,
     _latex_escape,
     _run,
+)
+from agent.pdf_verify import pdf_last_baseline, pdf_page_count  # noqa: E402
+from agent.resume_parser import (  # noqa: E402
+    extract_project_links_and_title,
+    parse_markdown_resume,
+    should_split_on_comma,
+    split_header_and_dates,
 )
 
 
@@ -766,10 +770,9 @@ def test_resume_project_heading_used_for_projects():
 
 def test_comma_separated_prose_not_split():
     """Prose sentence with commas must not be split into header and right columns."""
-    from agent.latex_render import _split_header_and_dates, _should_split_on_comma
     sentence = "Across all projects and roles, consistently applied infrastructure-as-code (AWS CloudFormation/Terraform) and automated testing."
-    assert not _should_split_on_comma(sentence)
-    h, s, r, sr = _split_header_and_dates(sentence)
+    assert not should_split_on_comma(sentence)
+    h, s, r, sr = split_header_and_dates(sentence)
     assert r == ""
     assert "consistently applied" in h
 
@@ -1265,10 +1268,8 @@ def test_no_fabricated_links_for_bare_link_labels():
     Repo') must render zero \href commands. Guessed urls.github.com/<handle>/
     <title-slug> repos are dead 404s on a recruiter's screen - worse than an
     honest absence - and violate the truthful-output contract."""
-    from agent.latex_render import _extract_project_links_and_title
-
     # Bare label bullets: no URL anywhere in the source
-    title, links = _extract_project_links_and_title(
+    title, links = extract_project_links_and_title(
         raw_title="**Distributed Event Streamer** | Kafka | 2025",
         other_fields=["Kafka", "2025"],
         bullet_links=["GitHub", "Live Demo", "Repo | Code"],
@@ -1278,7 +1279,7 @@ def test_no_fabricated_links_for_bare_link_labels():
     # Even with a candidate contact handle available, the fallback must NOT
     # synthesize github.com/<handle>/<title-slug> (a repo that usually
     # does not exist - e.g. 'distributed-event-streamer').
-    title, links = _extract_project_links_and_title(
+    title, links = extract_project_links_and_title(
         raw_title="**AI Resume Optimizer Agent**",
         other_fields=[],
         bullet_links=["GitHub"],
@@ -1287,7 +1288,7 @@ def test_no_fabricated_links_for_bare_link_labels():
     assert "github.com" not in " ".join(u for _, u in links)
 
     # Real links still extract (control)
-    title, links = _extract_project_links_and_title(
+    title, links = extract_project_links_and_title(
         raw_title="**Real Project** [GitHub](https://github.com/real/real-project) | Python | 2025",
         other_fields=["Python", "2025"],
         bullet_links=["- Live Demo: https://real.dev/demo"],
@@ -1600,8 +1601,7 @@ def test_bare_link_labels_never_glue_onto_project_titles():
     """'**Title** Live Demo | GitHub | Stack' (labels WITHOUT URLs, live run
     868e406d) must render neither a fabricated \\href nor a glued label on
     the title - links unknown = links absent."""
-    from agent.latex_render import _extract_project_links_and_title
-    title, links = _extract_project_links_and_title(
+    title, links = extract_project_links_and_title(
         "**Aegis: Heat-Risk Operations Agent** Live Demo",
         ["GitHub", "FastAPI, LangGraph"],
         bullet_links=["Live Demo | GitHub"])
@@ -2105,15 +2105,16 @@ def test_compact_tier1_airy_restores_rule_air_inside_the_page_budget(tmp_path):
     assert not list(tmp_path.glob("__compact_tier*"))
 
 
-def test_compact_probe_names_are_unique(monkeypatch, tmp_path):
+def test_compact_probe_names_are_unique(tmp_path):
     """The compact ladder's probe paths come from ``mkstemp`` - request-scoped
     and collision-free if two renders share an output dir."""
-    import agent.latex_render as lr
     captured = []
 
     def fake_latex(tex, output_dir, filename):
         captured.append(filename)
-        return str(Path(output_dir) / filename)
+        out = Path(output_dir) / filename
+        out.write_bytes(b"%PDF-fake")
+        return str(out)
 
     def fake_pages(path):
         match = re.search(r"__compact_tier(\d+)_", Path(path).name)
@@ -2123,11 +2124,14 @@ def test_compact_probe_names_are_unique(monkeypatch, tmp_path):
         match = re.search(r"__compact_tier(\d+)_", Path(path).name)
         return 500.0 if match and match.group(1) == "1" else 700.0
 
-    monkeypatch.setattr(lr, "latex_to_pdf", fake_latex)
-    monkeypatch.setattr(lr, "pdf_page_count", fake_pages)
-    monkeypatch.setattr(lr, "pdf_last_baseline", fake_baseline)
-    got = lr.render_compact_tiers(parse_markdown_resume(SAMPLE), tmp_path,
-                                  "out.pdf")
+    got = render_compact_tiers(
+        parse_markdown_resume(SAMPLE),
+        tmp_path,
+        "out.pdf",
+        compile_probe=fake_latex,
+        page_counter=fake_pages,
+        baseline_measurer=fake_baseline,
+    )
     assert got
     assert len(captured) >= 2
     assert all(name.startswith("__compact_tier") for name in captured)

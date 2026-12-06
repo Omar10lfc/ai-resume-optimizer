@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 from agent import verify_layout as vl
-from agent.latex_render import HAVE_PDFLATEX, latex_to_pdf, parse_markdown_resume, render_resume_tex
+from agent.latex_render import HAVE_PDFLATEX, latex_to_pdf, render_resume_tex
+from agent.resume_parser import parse_markdown_resume
 from agent.verify_layout import Line, Page, find_orphans, parse_pdf, report, text_start
 
 A4_HEIGHT = 842.0

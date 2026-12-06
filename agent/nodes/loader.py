@@ -51,8 +51,8 @@ def loader_node(state: AgentState):
     if suffix == ".pdf" and Path(resume_source).exists():
         try:
             resume_content = _load_resume_pdf(resume_source)
-            from .. import latex_render as _latex
-            input_pages = int(_latex.pdf_page_count(resume_source) or 0)
+            from ..pdf_verify import pdf_page_count
+            input_pages = int(pdf_page_count(resume_source) or 0)
         except Exception as e:
             raise ValueError(f"Could not load resume PDF: {e}") from e
     elif suffix == ".docx" and Path(resume_source).exists():

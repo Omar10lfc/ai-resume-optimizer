@@ -226,8 +226,8 @@ def test_cover_letter_keeps_evidenced_tool_claim(monkeypatch):
 
 
 def test_cleaned_cover_letter_stays_one_page(monkeypatch, tmp_path):
+    from agent.fallback_pdf import _html_to_pdf
     from agent.nodes.cover_letter import cover_letter_node
-    from agent.nodes import pdf_exporter as exporter
     from pypdf import PdfReader
 
     _fake_letter(monkeypatch, LETTER)
@@ -236,8 +236,7 @@ def test_cleaned_cover_letter_stays_one_page(monkeypatch, tmp_path):
         "resume_text": RESUME, "human_notes": "", "job_text": JD,
         "declined_requests": DECLINED, "guardrail_warnings": [],
     })["cover_letter"]
-    path = exporter._html_to_pdf(letter, "Cover_Letter.pdf", "Cover Letter",
-                                 tmp_path)
+    path = _html_to_pdf(letter, "Cover_Letter.pdf", "Cover Letter", tmp_path)
     assert path
     assert len(PdfReader(path).pages) == 1
 
