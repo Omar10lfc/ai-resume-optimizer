@@ -3,7 +3,8 @@ polisher/cover-letter attribution guards (Nov 24 2026 run-23 findings).
 """
 from pathlib import Path
 
-from agent.helpers import normalize_markdown_links, preserve_contact_links
+from agent.resume_integrity import preserve_contact_links
+from agent.resume_normalization import normalize_markdown_links
 from agent.html_render import _simple_rows
 from agent.latex_render import (
     _is_plain_label_line,

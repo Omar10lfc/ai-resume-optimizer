@@ -983,9 +983,10 @@ def test_find_unevidenced_metric_rounding_tolerance_unit_must_match():
 def test_unevidenced_metric_tokens_rounding_tolerance():
     """The scrubber's per-line scan shares the tolerance: a rounded claim
     survives the scrub, a drifted one does not."""
-    assert agent.helpers._unevidenced_metric_tokens(
+    import agent.resume_integrity as resume_integrity
+    assert resume_integrity._unevidenced_metric_tokens(
         "improved throughput 96 %", ["improved throughput 96.2%"]) == []
-    assert agent.helpers._unevidenced_metric_tokens(
+    assert resume_integrity._unevidenced_metric_tokens(
         "improved latency 400 ms", ["improved latency 380 ms"]) == ["400ms"]
 
 
@@ -1509,20 +1510,20 @@ def test_scrubber_dedups_blanks_and_reports_cap():
 # 'code' cannot hit innocent bullets ("code coverage").
 
 def test_chip_terms_extract_technology_names_from_real_run_chips():
-    import agent.helpers as helpers
+    import agent.resume_integrity as resume_integrity
     a1 = "- Experience with n8n (or similar workflow-automation platform) and building n8n automations"
     a2 = ("- Hands-on work using Claude Code, Cursor, Codex, or comparable "
           "LLM-code generation tools for AI agent development")
     b3 = ("- Direct experience working with MCP servers (FortyGuard Temperature MCP) "
           "or similar server environments\u200b")
-    assert helpers._significant_terms(a1) == ["n8n"]
-    assert helpers._significant_terms(a2) == ["claude code", "cursor", "codex", "llm-code"]
-    assert helpers._significant_terms(b3) == ["mcp", "fortyguard temperature mcp"]
+    assert resume_integrity._significant_terms(a1) == ["n8n"]
+    assert resume_integrity._significant_terms(a2) == ["claude code", "cursor", "codex", "llm-code"]
+    assert resume_integrity._significant_terms(b3) == ["mcp", "fortyguard temperature mcp"]
     # 'apis' is effectively generic; 'JSON' is a name.
-    assert helpers._significant_terms(
+    assert resume_integrity._significant_terms(
         "- Practical experience with APIs, webhooks, and JSON data handling") == ["json"]
     # lowercase-only chips yield no terms (missing a cull beats a wrong one)
-    assert helpers._significant_terms("- docker and kubernetes experience") == []
+    assert resume_integrity._significant_terms("- docker and kubernetes experience") == []
 
 
 def test_scrubber_spares_innocent_bullets_on_chip_filler_terms():

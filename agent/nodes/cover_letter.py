@@ -3,7 +3,8 @@ from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from .. import llms as _llms
 from ..ats import _job_brief
 from ..helpers import (_safe_print, _safe_truncate, _strip_code_fences,
-                       _tame_unicode_bullets, find_unevidenced_metric_claims)
+                       _tame_unicode_bullets)
+from ..resume_integrity import find_unevidenced_metric_claims
 from ..tool_claims import build_denied_tools, remove_sentences_naming_tools
 from langchain_core.messages import HumanMessage, SystemMessage
 

@@ -349,7 +349,7 @@ def wipe() -> int:
             n = cur.rowcount
         finally:
             conn.close()
-        from agent.helpers import remove_wal_residue
+        from agent.db_utils import remove_wal_residue
         remove_wal_residue(agent_config.PROFILE_DB_PATH)
         return n
     except Exception as exc:

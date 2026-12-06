@@ -11,12 +11,9 @@ from typing import Optional
 
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from .. import llms as _llms
-from ..helpers import (_safe_print, _filter_hallucinated_sections,
-                       _tame_unicode_bullets, find_unevidenced_metric_claims,
-                       find_dropped_source_metrics, find_unused_context_terms,
-                       scrub_unsupported_content, extract_declined_requests,
-                       accumulate_unique, preserve_contact_links,
-                       normalize_markdown_links, strip_placeholder_text)
+from ..helpers import _safe_print, accumulate_unique
+from ..resume_integrity import apply_resume_integrity
+from ..resume_normalization import normalize_markdown_links
 from ..provider import invoke_structured_with_repair, extract_failed_generation
 from ..resume_units import (ImproverOutput, RESUME_UNIT_ID,
                             assemble_resume_units,
@@ -182,105 +179,22 @@ def _make_improver_salvage(units):
 
 def _patch_stack(state: AgentState, draft: str) -> tuple[
         str, list[str], list[str], list[str], list[str], list[str]]:
-    """The deterministic patch stack shared by the improver and the polisher
-    (round 11 extraction so the context weave can re-run it on a woven
-    draft). Chain (in order): decline-protocol parsing -> unicode bullet
-    taming -> hallucinated-section filter -> fabrication scrubber ->
-    unevidenced-metric tripwire -> contact-link guard -> dropped-evidence
-    tripwire -> unused-context tripwire. Prints and guardrail order are
-    preserved verbatim. Returns ``(final_text, guardrail, scrub_removals,
-    unevidenced, declined, unused_context)``."""
-    # The writer's DECLINED: lines are protocol, not resume content: strip
-    # them before any downstream consumer (ATS, LaTeX, PDF) can see them.
-    draft, declined = extract_declined_requests(draft)
-
-    draft = _tame_unicode_bullets(draft)
-    draft = _filter_hallucinated_sections(draft, state['resume_text'])
-
-    # Deterministic fabrication scrubber (runs 14751ff9 / a32f30fc /
-    # 868e406d): the model ignored the reviewer's "remove the unverified
-    # claims" feedback twice, so unsupported gap-echo bullets, removed-chip
-    # echoes and unevidenced numbers are removed from the artifact here -
-    # detection alone demonstrably cannot clean the draft. The polisher node
-    # shares this code path, so polish passes are scrubbed identically.
-    scrubbed, removals = scrub_unsupported_content(
-        draft, state.get('resume_text') or '',
-        state.get('human_notes') or '', state.get('missing_skills') or '')
-    guardrail: list[str] = []
-    final_text = draft
-    if scrubbed.strip() and scrubbed != draft:
-        _safe_print(f"   [Scrub] Removed {len(removals)} unsupported "
-                    f"region(s) deterministically")
-        final_text = scrubbed
-        guardrail.extend(removals)
-    elif removals:
-        # Pathological draft: every removal would have emptied it, so the
-        # unscrubbed draft is kept and the flagged content is surfaced.
-        guardrail.append("integrity scrub kept draft (all removals would "
-                         "empty it); review flagged items below")
-
-    # Evidence tripwire: metric-shaped numbers the source resume and user
-    # notes do not contain are flagged for the user (server warning event)
-    # instead of shipping silently. Remaining findings are post-scrub, i.e.
-    # claims the scrubber could not excise cleanly.
-    evidence = f"{state.get('resume_text') or ''}\n{state.get('human_notes') or ''}"
-    warnings = find_unevidenced_metric_claims(final_text, evidence)
-    if warnings:
-        _safe_print(f"   [Integrity] Unevidenced metric claims in draft: {len(warnings)}")
-
-    # Removal notes surface alongside metric findings so the user sees what
-    # was deterministically removed before the result landed.
-    guardrail += [f"unevidenced number left in draft: {w}" for w in warnings]
-
-    # Contact-link preservation (run 124f40cb, Nov 12 2026): a rewrite that
-    # drops one of the candidate's own header links loses identity data no
-    # reviewer can see. Deterministic restore on every writer pass; the
-    # polisher reassembles around the draft's header line, so this tail
-    # covers both paths. Placeholder sanitation (run bf0f7941) rides the
-    # same pass: "N/A" / "TBD" tokens in the contact line are fake fields,
-    # and a restored link must never land after one.
-    final_text, restored_links, removed_placeholders, normalized_links = \
-        preserve_contact_links(final_text, state.get('resume_text') or '')
-    final_text, stripped_placeholders = strip_placeholder_text(final_text)
-    if stripped_placeholders:
-        _safe_print(f"   [Placeholder] Stripped {len(stripped_placeholders)} placeholder token(s)")
-    guardrail += [f"restored dropped contact link: {t}"
-                  for t in restored_links]
-    guardrail += [f"removed placeholder token from the contact line: {t}"
-                  for t in removed_placeholders]
-    guardrail += [f"removed placeholder text: {t}"
-                  for t in stripped_placeholders]
-    guardrail += [f"normalized contact-line link label to the URL: {t}"
-                  for t in normalized_links]
-
-    # Dropped-evidence tripwire (run bf0f7941, Nov 12 2026): a rewrite that
-    # loses a source accomplishment's quantified evidence (the Smart
-    # Lecture WER claim) weakened the resume silently - removals were []
-    # and nothing recorded it. Tailoring may condense, so this surfaces
-    # the loss for the user instead of deciding for them.
-    dropped_evidence = find_dropped_source_metrics(
-        final_text, state.get('resume_text') or '')
-    if dropped_evidence:
-        _safe_print(f"   [Integrity] Source evidence metric(s) no longer "
-                    f"in the resume: {len(dropped_evidence)} finding(s)")
-    guardrail += dropped_evidence
-
-    # Context-incorporation tripwire (round 7, runs 25ff4ae5 / 1a8125f0,
-    # Nov 12 2026): both runs lost the user's pasted Aegis project and no
-    # channel recorded it. Detection-only, like the dropped-evidence
-    # tripwire above: notes-sourced terms absent from the final resume
-    # surface in the integrity warning so the user can verify (or rephrase)
-    # instead of discovering the loss in the PDF.
-    unused_context = find_unused_context_terms(
-        state.get('human_notes') or '', final_text,
-        state.get('resume_text') or '')
-    if unused_context:
-        _safe_print(f"   [Integrity] User-context term(s) not in the resume: {len(unused_context)}")
-    guardrail += [f"user-context term not in the final resume: {t}"
-                  for t in unused_context]
-
-    return (final_text, guardrail, removals, warnings, declined,
-            unused_context)
+    """Delegate the ordered 8-stage deterministic guardrail pipeline to
+    ``agent.resume_integrity.apply_resume_integrity``."""
+    res = apply_resume_integrity(
+        draft,
+        resume_text=state.get('resume_text') or '',
+        human_notes=state.get('human_notes') or '',
+        missing_skills=state.get('missing_skills') or '',
+    )
+    return (
+        res.text,
+        res.guardrail_warnings,
+        res.scrub_removals,
+        res.unevidenced_metrics,
+        res.declined_requests,
+        res.unused_context_terms,
+    )
 
 
 def _build_context_weave_prompt(state: AgentState, units, terms: list[str]) -> str:

@@ -16,7 +16,8 @@ from .nodes import (
     pdf_exporter_node,
 )
 from .ats_assessment import evaluate_polish_gate as _evaluate_polish_gate
-from .helpers import _safe_print, ensure_db_migrations
+from .db_utils import ensure_db_migrations
+from .helpers import _safe_print
 
 
 def should_continue(state: AgentState) -> str | list[str]:
@@ -145,7 +146,7 @@ def delete_checkpoint_threads(sessions: list[str]) -> int:
                 tuple(sessions))
             n += cur.rowcount
     if conn is not None:
-        from .helpers import remove_wal_residue
+        from .db_utils import remove_wal_residue
         remove_wal_residue(CHECKPOINTER_DB_PATH or "")
     return n
 
@@ -159,6 +160,6 @@ def delete_all_checkpoint_threads() -> int:
     with conn:
         n = conn.execute("DELETE FROM checkpoints").rowcount
         n += conn.execute("DELETE FROM writes").rowcount
-    from .helpers import remove_wal_residue
+    from .db_utils import remove_wal_residue
     remove_wal_residue(CHECKPOINTER_DB_PATH or "")
     return n

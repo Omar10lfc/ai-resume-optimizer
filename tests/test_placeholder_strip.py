@@ -177,7 +177,7 @@ def test_corpus_13_no_placeholders_in_final_pdf(tmp_path: Path):
 def test_legitimate_prose_with_unknown_na_and_ellipsis_not_damaged():
     """Item 5: legitimate tech and non-tech bullets using 'unknown', 'N/A', or
     editorial '[...]' must survive strip_placeholder_text intact."""
-    from agent.helpers import strip_placeholder_text
+    from agent.resume_integrity import strip_placeholder_text
 
     # Non-tech accounting / clinical / legal prose alongside engineering prose
     resume = (

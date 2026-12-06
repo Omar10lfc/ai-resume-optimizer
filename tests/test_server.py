@@ -2102,7 +2102,7 @@ def test_regenerate_run_artifact_rate_guard(client):
 
 def test_remove_wal_residue(tmp_path):
     """Item 7: remove_wal_residue unlinks -wal/-shm residue best-effort."""
-    from agent.helpers import remove_wal_residue
+    from agent.db_utils import remove_wal_residue
     db = tmp_path / "store.sqlite3"
     wal = Path(str(db) + "-wal")
     shm = Path(str(db) + "-shm")

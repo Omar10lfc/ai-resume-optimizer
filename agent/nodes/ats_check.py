@@ -4,7 +4,8 @@ from .. import llms as _llms
 from ..config import ATS_SCORE_WEIGHT, BEST_OF_REVIEWER_MARGIN, LLM_SCORE_WEIGHT
 from ..ats import compute_ats_match
 from ..ats_assessment import assess_ats, evaluate_polish_gate
-from ..helpers import _safe_print, _safe_truncate, normalize_markdown_links
+from ..helpers import _safe_print, _safe_truncate
+from ..resume_normalization import normalize_markdown_links
 from ..bullet_impact import compute_bullet_impact
 from ..bullet_sources import compute_bullet_sources
 from ..provider import invoke_structured_with_repair

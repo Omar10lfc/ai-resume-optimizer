@@ -18,7 +18,7 @@ variant forms, and a context rule for ambiguous common nouns (Make / Cursor).
 import re
 from dataclasses import dataclass
 
-from .helpers import _tidy_removal_residue
+from .resume_integrity import tidy_removal_residue
 
 
 @dataclass(frozen=True)
@@ -163,7 +163,7 @@ def remove_sentences_naming_tools(text: str, denied: set[str], *,
             # byte-identical (the residue tidy strips trailing commas).
             paragraphs.append(para)
             continue
-        paragraphs.append(_tidy_removal_residue(" ".join(kept)) if kept else "")
+        paragraphs.append(tidy_removal_residue(" ".join(kept)) if kept else "")
     cleaned = re.sub(r"\n\s*\n(?:\s*\n)+", "\n\n", "\n".join(paragraphs))
     return cleaned, removals
 

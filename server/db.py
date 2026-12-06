@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
-from agent.helpers import ensure_db_migrations
+from agent.db_utils import ensure_db_migrations
 
 
 def connect_sqlite(

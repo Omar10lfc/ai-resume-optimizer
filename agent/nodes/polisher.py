@@ -26,9 +26,13 @@ from concurrent.futures import ThreadPoolExecutor
 from ..ats import compute_ats_match
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from .. import llms as _llms
-from ..helpers import (_safe_print, _strip_code_fences, _safe_truncate,
-                       split_markdown_sections, canonical_feedback_section,
-                       merge_rewritten_sections, markdown_link_targets)
+from ..helpers import _safe_print, _safe_truncate, _strip_code_fences
+from ..resume_normalization import (
+    canonical_feedback_section,
+    markdown_link_targets,
+    merge_rewritten_sections,
+    split_markdown_sections,
+)
 from .improver import _full_rewrite, _postprocess_draft
 from langchain_core.messages import HumanMessage, SystemMessage
 

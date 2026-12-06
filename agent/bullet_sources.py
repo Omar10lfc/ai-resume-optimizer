@@ -27,8 +27,8 @@ import difflib
 import re
 
 from .bullet_impact import _EDU_SECTION_RE, _quant_tokens
-from .helpers import (_claim_rounds_to, _compact_all,
-                      _evidence_metric_values, _safe_truncate)
+from .helpers import _safe_truncate
+from .resume_integrity import metric_matches_evidence
 from .resume_parser import iter_achievement_bullets
 
 # Payload/readability cap: matched/new rows (they describe the shipped
@@ -53,15 +53,8 @@ def _norm(text: str) -> str:
 
 def _metric_kept(source_token: str, optimized_text: str,
                  optimized_metrics: list[str]) -> bool:
-    """True when a source bullet's metric survives in the optimized bullet:
-    a whitespace-insensitive text match, OR the optimized bullet carries a
-    token that is a legitimate rounding/truncation of it (the Nov 14
-    tolerance: 96.2% -> "96%" and 2.6x -> "3x" are KEPT; 380 ms -> 400 ms
-    is a drop)."""
-    if _compact_all(source_token) in _compact_all(optimized_text):
-        return True
-    evidence = _evidence_metric_values(source_token)
-    return any(_claim_rounds_to(token, evidence) for token in optimized_metrics)
+    """True when a source bullet's metric survives in the optimized bullet."""
+    return metric_matches_evidence(source_token, optimized_text, optimized_metrics)
 
 
 def _achievements(resume_text: str) -> list[tuple[str, str]]:

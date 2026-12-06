@@ -261,7 +261,7 @@ def test_gap_triage_conservative_defaults_needs_user_input():
 
 def test_bare_zero_percent_filtered_in_metric_checks():
     """Bare '0%' never fires a false-positive dropped or unevidenced metric warning."""
-    from agent.helpers import find_dropped_source_metrics, find_unevidenced_metric_claims
+    from agent.resume_integrity import find_dropped_source_metrics, find_unevidenced_metric_claims
 
     src = "- Implemented Redis streams reducing dropped tasks to 0%."
     rewritten = "- Implemented Redis streams eliminating dropped tasks."

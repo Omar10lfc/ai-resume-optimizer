@@ -29,7 +29,8 @@ ship an audit describing a resume that is not the one in the download.
 """
 import re
 
-from .helpers import _METRIC_TOKEN_RE, _safe_truncate
+from .helpers import _safe_truncate
+from .resume_integrity import METRIC_TOKEN_RE
 from .resume_parser import iter_achievement_bullets
 
 # Payload/readability cap: a 1-page resume carries ~12-20 bullets; 40 is a
@@ -86,7 +87,7 @@ _DELTA_SCORE_RE = re.compile(
 _POINTS_RE = re.compile(
     r"\b\d[\d,]*(?:\.\d+)?(?:\s+|-)points?\b", re.IGNORECASE)
 
-_QUANT_RES = (_METRIC_TOKEN_RE, _DOLLAR_RE, _SCALED_RE, _COUNT_UNITS_RE,
+_QUANT_RES = (METRIC_TOKEN_RE, _DOLLAR_RE, _SCALED_RE, _COUNT_UNITS_RE,
               _DELTA_SCORE_RE, _POINTS_RE)
 
 

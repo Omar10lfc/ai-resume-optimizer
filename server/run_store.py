@@ -237,7 +237,7 @@ def delete_sessions(sessions: list[str]) -> int:
                 f"DELETE FROM runs WHERE session IN ({','.join('?' * len(sessions))})",
                 tuple(sessions))
             n = cur.rowcount
-        from agent.helpers import remove_wal_residue
+        from agent.db_utils import remove_wal_residue
         remove_wal_residue(agent_config.RUNS_DB_PATH)
         return n
     finally:
@@ -251,7 +251,7 @@ def delete_all() -> int:
         with conn:
             cur = conn.execute("DELETE FROM runs")
             n = cur.rowcount
-        from agent.helpers import remove_wal_residue
+        from agent.db_utils import remove_wal_residue
         remove_wal_residue(agent_config.RUNS_DB_PATH)
         return n
     finally:

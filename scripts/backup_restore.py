@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from agent import config as agent_config  # noqa: E402
-from agent.helpers import db_schema_version, ensure_db_migrations  # noqa: E402
+from agent.db_utils import db_schema_version, ensure_db_migrations  # noqa: E402
 
 
 def _stores() -> list[tuple[str, Path]]:

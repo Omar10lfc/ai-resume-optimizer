@@ -44,7 +44,7 @@ def test_versioned_migration_table_in_stores(tmp_path, monkeypatch):
     created by the stores' _connect."""
     from server import profile_store, run_store
     import agent.graphs as graphs
-    from agent.helpers import db_schema_version
+    from agent.db_utils import db_schema_version
     profile, runs, ckpt = _tmp_stores(monkeypatch, tmp_path)
     profile_store._connect().close()
     run_store._connect().close()
@@ -66,7 +66,7 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     """Item 11: backup the three stores via the script, wipe the live
     files, restore --force, assert rows + schema versions come back."""
     from server import profile_store, run_store
-    from agent.helpers import db_schema_version
+    from agent.db_utils import db_schema_version
     profile, runs, ckpt = _tmp_stores(monkeypatch, tmp_path)
     # Seed: an application + a ledger row.
     run_id = profile_store.record_run("JD", "Resume", "sess-bk1",

@@ -8,13 +8,22 @@ _EXPORT_GROUPS = {
     ),
     ".helpers": (
         "_force_ascii", "_strip_emoji_for_pdf", "_strip_emoji_from_html",
-        "_strip_code_fences", "_filter_hallucinated_sections",
-        "_sanitize_html_for_pdf", "_html_to_pdf", "_tame_unicode_bullets",
+        "_strip_code_fences", "_tame_unicode_bullets", "normalize_resume_typography",
+    ),
+    ".fallback_pdf": ("_sanitize_html_for_pdf", "_html_to_pdf"),
+    ".resume_integrity": (
+        "ResumeIntegrityResult", "apply_resume_integrity",
+        "METRIC_TOKEN_RE", "metric_matches_evidence", "tidy_removal_residue",
+        "filter_hallucinated_sections", "_filter_hallucinated_sections",
         "find_unevidenced_metric_claims", "find_dropped_source_metrics",
         "find_unused_context_terms", "scrub_unsupported_content",
-        "preserve_contact_links", "normalize_markdown_links",
+        "preserve_contact_links", "extract_declined_requests",
+        "strip_placeholder_text",
+    ),
+    ".resume_normalization": (
+        "normalize_markdown_links", "markdown_link_targets",
         "split_markdown_sections", "canonical_feedback_section",
-        "merge_rewritten_sections", "extract_declined_requests",
+        "merge_rewritten_sections",
     ),
     ".ats": (
         "_extract_keywords", "_simple_stem", "_keyword_found_in_text",
@@ -88,10 +97,10 @@ _LAZY_EXPORTS = {
 }
 
 _SUBMODULES = frozenset({
-    "state", "helpers", "ats", "ats_assessment", "review_intake", "match", "bullet_impact", "bullet_sources",
+    "state", "helpers", "resume_integrity", "resume_normalization", "ats", "ats_assessment", "review_intake", "match", "bullet_impact", "bullet_sources",
     "url_fetch", "latex_render", "resume_parser", "html_render", "config",
     "tracing", "llms", "nodes", "provider", "resume_units", "graphs",
-    "tool_claims", "pdf_verify", "trim", "db_utils",
+    "tool_claims", "pdf_verify", "trim", "db_utils", "fallback_pdf",
 })
 
 __all__ = [
@@ -102,12 +111,19 @@ __all__ = [
     # BB1 Phase B resume units
     "ResumeUnits", "SourceUnit", "parse_resume_units",
     "assemble_resume_units", "improver_output_from_markdown",
-    # Helpers
+    # Helpers, resume integrity, normalization & PDF fallback
     "_force_ascii", "_strip_emoji_for_pdf", "_strip_emoji_from_html", "_strip_code_fences",
-    "_filter_hallucinated_sections", "_sanitize_html_for_pdf",
-    "find_unevidenced_metric_claims", "scrub_unsupported_content",
-    "split_markdown_sections", "canonical_feedback_section",
-    "merge_rewritten_sections", "extract_declined_requests",
+    "_tame_unicode_bullets", "normalize_resume_typography",
+    "_sanitize_html_for_pdf", "_html_to_pdf",
+    "ResumeIntegrityResult", "apply_resume_integrity", "METRIC_TOKEN_RE",
+    "metric_matches_evidence", "tidy_removal_residue",
+    "filter_hallucinated_sections", "_filter_hallucinated_sections",
+    "find_unevidenced_metric_claims", "find_dropped_source_metrics",
+    "find_unused_context_terms", "scrub_unsupported_content",
+    "preserve_contact_links", "strip_placeholder_text",
+    "extract_declined_requests", "normalize_markdown_links",
+    "markdown_link_targets", "split_markdown_sections",
+    "canonical_feedback_section", "merge_rewritten_sections",
     # BB2 HTML/CSS renderer (headless Chromium)
     "render_resume_html", "html_to_pdf", "render_density_tiers",
     "HTML_RENDERER_VERSION", "HAVE_BROWSER", "BROWSER_PATH",

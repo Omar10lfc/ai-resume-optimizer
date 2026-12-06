@@ -56,7 +56,7 @@ import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 
-from .helpers import find_unevidenced_metric_claims
+from .resume_integrity import find_unevidenced_metric_claims
 from .tracing import _redact_pii
 
 EVAL_DATASET_NAME = "resume-optimizer-evals"

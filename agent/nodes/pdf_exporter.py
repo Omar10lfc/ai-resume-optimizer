@@ -31,7 +31,9 @@ class PdfGeometryError(RuntimeError):
 from ..ats import compute_ats_match
 from ..config import OUTPUT_ROOT
 from ..state import AgentState
-from ..helpers import _safe_print, _html_to_pdf
+from ..fallback_pdf import _html_to_pdf
+from ..helpers import _safe_print, normalize_resume_typography
+from ..resume_integrity import strip_placeholder_text
 from ..pdf_verify import normalize_text, verify_pdf
 from ..trim import suggest_trims
 from .. import latex_render as _latex
@@ -49,7 +51,6 @@ def _export_resume_latex(resume_text: str, request_dir: Path,
     resume_compacted = False
     page_overflow_warning = ""
     target_pages = max(1, min(2, int(target_pages or 1)))
-    from ..helpers import normalize_resume_typography, strip_placeholder_text
     resume_text, _ = strip_placeholder_text(
         normalize_resume_typography(resume_text or "")
     )
@@ -122,7 +123,6 @@ def _export_resume_html(resume_text: str, request_dir: Path,
     if theme not in _html.THEMES:
         theme = _html.DEFAULT_THEME
     target_pages = max(1, min(2, int(target_pages or 1)))
-    from ..helpers import normalize_resume_typography, strip_placeholder_text
     resume_text, _ = strip_placeholder_text(
         normalize_resume_typography(resume_text or "")
     )
@@ -308,7 +308,6 @@ def export_documents(resume_text: str, cover_text: str, request_dir: Path,
     ``has_human_notes`` added content).
     """
     target_pages = max(1, min(2, int(target_pages or 1)))
-    from ..helpers import normalize_resume_typography, strip_placeholder_text
     resume_text, _ = strip_placeholder_text(
         normalize_resume_typography(resume_text or "")
     )

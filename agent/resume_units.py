@@ -29,8 +29,9 @@ from typing import NamedTuple, Optional
 
 from pydantic import BaseModel, Field
 
-from .helpers import (_strip_code_fences, canonical_feedback_section,
-                      extract_declined_requests, markdown_link_targets)
+from .helpers import _strip_code_fences
+from .resume_integrity import extract_declined_requests
+from .resume_normalization import canonical_feedback_section, markdown_link_targets
 
 # The whole-document unit id (heading-less pastes). The prompt offers it
 # verbatim and the test fakes key on "[id=\"Resume\"]" to mirror the offer.
