@@ -41,13 +41,14 @@ def _run_script(*args, env):
 
 def test_versioned_migration_table_in_stores(tmp_path, monkeypatch):
     """Item 11: every store carries the versioned _migrations table (v1),
-    created by the stores' _connect."""
-    from server import profile_store, run_store
+    created by the stores' connections."""
+    from server.workspace_store import default_workspace_store
     import agent.graphs as graphs
     from agent.db_utils import db_schema_version
     profile, runs, ckpt = _tmp_stores(monkeypatch, tmp_path)
-    profile_store._connect().close()
-    run_store._connect().close()
+    store = default_workspace_store()
+    store.connect_profile().close()
+    store.connect_runs().close()
     checkpointer = graphs._create_checkpointer()
     assert getattr(checkpointer, "conn", None) is not None
     checkpointer.conn.close()
@@ -65,17 +66,18 @@ def test_versioned_migration_table_in_stores(tmp_path, monkeypatch):
 def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     """Item 11: backup the three stores via the script, wipe the live
     files, restore --force, assert rows + schema versions come back."""
-    from server import profile_store, run_store
+    from server.workspace_store import default_workspace_store
     from agent.db_utils import db_schema_version
     profile, runs, ckpt = _tmp_stores(monkeypatch, tmp_path)
+    store = default_workspace_store()
     # Seed: an application + a ledger row.
-    run_id = profile_store.record_run("JD", "Resume", "sess-bk1",
-                                      {"type": "done",
-                                       "optimized_resume": "X"})
+    run_id = store.record_application_run("JD", "Resume", "sess-bk1",
+                                          {"type": "done",
+                                           "optimized_resume": "X"})
     assert run_id is not None
-    app_id = profile_store.list_applications()[0]["id"]
-    run_store.start("sess-bk1", "step2")
-    assert run_store.get("sess-bk1") is not None
+    app_id = store.list_applications()[0]["id"]
+    store.start_run("sess-bk1", "step2")
+    assert store.get_run("sess-bk1") is not None
     # Backup via the script.
     backup_dir = tmp_path / "backup"
     env = _script_env(profile, runs, ckpt)
@@ -91,13 +93,13 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     # would, so --force below overwrites it).
     profile.unlink(missing_ok=True)
     runs.unlink(missing_ok=True)
-    assert profile_store.get_application(app_id) is None
+    assert store.get_application(app_id) is None
     # Restore via the script.
     r = _run_script("restore", str(backup_dir), "--force", env=env)
     assert r.returncode == 0, r.stdout + r.stderr
-    detail = profile_store.get_application(app_id)
+    detail = store.get_application(app_id)
     assert detail is not None
     assert detail["resume_text"] == "Resume"
-    assert run_store.get("sess-bk1") is not None
+    assert store.get_run("sess-bk1") is not None
     assert db_schema_version(profile) == 1
     assert db_schema_version(runs) == 1

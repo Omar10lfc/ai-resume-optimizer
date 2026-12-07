@@ -43,7 +43,12 @@ import agent.review_intake as review_intake  # noqa: E402
 import agent.tracing  # noqa: E402
 import server.app as server_app  # noqa: E402
 import server.runners as runners  # noqa: E402
-from server import run_store  # noqa: E402
+from server.workspace_store import (  # noqa: E402
+    NullCheckpointDeleter,
+    WorkspaceStore,
+    default_workspace_store,
+    use_workspace_store,
+)
 
 JD = "Python engineer with Docker and Kubernetes experience."
 RESUME_TEXT = "Jane Roe\nPython developer with cloud exposure."
@@ -231,13 +236,16 @@ def test_step1_rejects_disabled_url_import_before_recording(client, monkeypatch)
                         lambda url: (_ for _ in ()).throw(
                             AssertionError("URL fetch must not run")))
     started = []
-    monkeypatch.setattr(runners.run_store, "start",
-                        lambda *args, **kwargs: started.append(args))
+
+    class _RecordingStore(WorkspaceStore):
+        def start_run(self, session_arg, step_arg):
+            started.append((session_arg, step_arg))
 
     session = "77777777-7777-7777-7777-777777777777"
-    r = client.post("/api/v1/step1",
-                    data={"job_description": "https://www.linkedin.com/jobs/view/123",
-                          "resume_text": RESUME_TEXT, "session": session})
+    with use_workspace_store(_RecordingStore()):
+        r = client.post("/api/v1/step1",
+                        data={"job_description": "https://www.linkedin.com/jobs/view/123",
+                              "resume_text": RESUME_TEXT, "session": session})
     events = parse_sse(r.text)
     assert [kind for kind, _ in events] == ["error"]
     assert "disabled" in events[0][1]["message"]
@@ -250,12 +258,15 @@ def test_step2_rejects_disabled_url_import_before_recording(client, monkeypatch)
 
     monkeypatch.setattr(url_fetch, "ALLOWED_JOB_URL_DOMAINS", set())
     started = []
-    monkeypatch.setattr(runners.run_store, "start",
-                        lambda *args, **kwargs: started.append(args))
 
-    r = client.post("/api/v1/step2",
-                    data={"job_description": "https://www.linkedin.com/jobs/view/123",
-                          "resume_text": RESUME_TEXT, "notes": ""})
+    class _RecordingStore(WorkspaceStore):
+        def start_run(self, session_arg, step_arg):
+            started.append((session_arg, step_arg))
+
+    with use_workspace_store(_RecordingStore()):
+        r = client.post("/api/v1/step2",
+                        data={"job_description": "https://www.linkedin.com/jobs/view/123",
+                              "resume_text": RESUME_TEXT, "notes": ""})
     events = parse_sse(r.text)
     assert [kind for kind, _ in events] == ["error"]
     assert "disabled" in events[0][1]["message"]
@@ -1457,27 +1468,28 @@ def test_runs_endpoint_unknown_or_invalid_session_is_404(client):
 def test_recover_interrupted_marks_running_rows_failed(runs_db):
     import sqlite3
 
-    run_store.start("11111111-1111-1111-1111-111111111111", "step2")
-    run_store.finish_scan("22222222-2222-2222-2222-222222222222",
-                          "- Kubernetes")
-    run_store.supersede("33333333-3333-3333-3333-333333333333", "done elsewhere")
+    store = default_workspace_store()
+    store.start_run("11111111-1111-1111-1111-111111111111", "step2")
+    store.finish_scan("22222222-2222-2222-2222-222222222222",
+                      "- Kubernetes")
+    store.supersede_run("33333333-3333-3333-3333-333333333333", "done elsewhere")
 
-    recovered = run_store.recover_interrupted()
+    recovered = store.recover_interrupted_runs()
     assert recovered == 1
-    dead = run_store.get("11111111-1111-1111-1111-111111111111")
+    dead = store.get_run("11111111-1111-1111-1111-111111111111")
     assert dead["status"] == "failed"
     assert "backend restart" in dead["error"]
 
     # the durable review checkpoint survives a restart UNtouched
-    alive = run_store.get("22222222-2222-2222-2222-222222222222")
+    alive = store.get_run("22222222-2222-2222-2222-222222222222")
     assert alive["status"] == "awaiting_notes"
     assert alive["missing_skills"] == "- Kubernetes"
     # superseded rows are never mistaken for interrupted work
-    assert run_store.get("33333333-3333-3333-3333-333333333333")["status"] \
+    assert store.get_run("33333333-3333-3333-3333-333333333333")["status"] \
         == "superseded"
 
     # second recovery is a no-op
-    assert run_store.recover_interrupted() == 0
+    assert store.recover_interrupted_runs() == 0
     with sqlite3.connect(str(runs_db)) as conn:
         assert conn.execute("SELECT COUNT(*) FROM runs WHERE status='running'"
                             ).fetchone()[0] == 0
@@ -1486,30 +1498,32 @@ def test_recover_interrupted_marks_running_rows_failed(runs_db):
 def test_run_store_purges_expired_rows(runs_db):
     import sqlite3
 
-    run_store.start("44444444-4444-4444-4444-444444444444", "step1")
+    store = default_workspace_store()
+    store.start_run("44444444-4444-4444-4444-444444444444", "step1")
     with sqlite3.connect(str(runs_db)) as conn:
         conn.execute("UPDATE runs SET created_at = 0, updated_at = 0"
                      " WHERE session = '44444444-4444-4444-4444-444444444444'")
 
-    run_store.start("55555555-5555-5555-5555-555555555555", "step2")
+    store.start_run("55555555-5555-5555-5555-555555555555", "step2")
 
-    assert run_store.get("44444444-4444-4444-4444-444444444444") is None
-    assert run_store.get("55555555-5555-5555-5555-555555555555") is not None
+    assert store.get_run("44444444-4444-4444-4444-444444444444") is None
+    assert store.get_run("55555555-5555-5555-5555-555555555555") is not None
 
 
 def test_run_store_concurrent_writes_all_rows(runs_db):
     """WAL + busy_timeout let several ledger connections write one SQLite file
     without losing a row to `database is locked`."""
     sessions = [f"concurrent-session-{i:02d}" for i in range(12)]
+    store = default_workspace_store()
 
     def write(session):
-        run_store._write(session, "done")
+        store.write_run(session, "done")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(write, sessions))
 
     for session in sessions:
-        row = run_store.get(session)
+        row = store.get_run(session)
         assert row is not None, session
         assert row["status"] == "done"
 
@@ -1768,7 +1782,7 @@ def test_step2_resume_writes_notes_without_reentering_the_graph(client,
 
 
 def test_profile_store_archives_submitted_materials(runs_db):
-    import server.profile_store as profile_store
+    store = default_workspace_store()
 
     artifacts = [
         {"kind": "resume_pdf", "filename": "Optimized_Resume.pdf",
@@ -1776,24 +1790,24 @@ def test_profile_store_archives_submitted_materials(runs_db):
         {"kind": "resume_docx", "filename": "Optimized_Resume.docx",
          "url": "api/v1/artifacts/uuid1/resume_docx?file=Optimized_Resume.docx"},
     ]
-    profile_store.record_run(JD, RESUME_TEXT, "sess-9", {
+    store.record_application_run(JD, RESUME_TEXT, "sess-9", {
         "score": 71,
         "cover_letter": "Dear Hiring Manager, I write to apply...",
         "artifacts": artifacts})
 
-    apps = profile_store.list_applications()
+    apps = store.list_applications()
     assert len(apps) == 1
 
-    detail = profile_store.get_application(apps[0]["id"])
+    detail = store.get_application(apps[0]["id"])
     assert detail["cover_letter_text"] == "Dear Hiring Manager, I write to apply..."
     assert [a["kind"] for a in detail["artifact_paths"]] == ["resume_pdf", "resume_docx"]
     assert detail["artifact_paths"][0]["url"] == artifacts[0]["url"]
     assert detail["artifact_paths"][0]["filename"] == "Optimized_Resume.pdf"
 
     # A repeat attempt on the same pair refreshes the archive with the latest materials.
-    profile_store.record_run(JD, RESUME_TEXT, "sess-10",
-                             {"cover_letter": "Second letter", "artifacts": []})
-    detail2 = profile_store.get_application(apps[0]["id"])
+    store.record_application_run(JD, RESUME_TEXT, "sess-10",
+                                 {"cover_letter": "Second letter", "artifacts": []})
+    detail2 = store.get_application(apps[0]["id"])
     assert detail2["cover_letter_text"] == "Second letter"
     assert detail2["artifact_paths"] == []
 
@@ -1801,7 +1815,6 @@ def test_profile_store_archives_submitted_materials(runs_db):
 def test_profile_store_migrates_archive_columns(runs_db):
     import sqlite3
     from agent import config
-    import server.profile_store as profile_store
 
     # A pre-archive database: the old applications schema without
     # cover_letter_text / artifact_paths (and a row written under it).
@@ -1823,7 +1836,7 @@ def test_profile_store_migrates_archive_columns(runs_db):
     conn.commit()
     conn.close()
 
-    conn2 = profile_store._connect()
+    conn2 = default_workspace_store().connect_profile()
     try:
         cols = {row[1] for row in
                 conn2.execute("PRAGMA table_info(applications)")}
@@ -1838,29 +1851,29 @@ def test_profile_store_migrates_archive_columns(runs_db):
 
 
 def test_profile_store_records_and_dedupes_by_pair(runs_db):
-    import server.profile_store as profile_store
+    store = default_workspace_store()
 
-    rid1 = profile_store.record_run(JD, RESUME_TEXT, "sess-1",
-                                    {"score": 71, "ats_percentage": 44.0,
-                                     "llm_quality_score": 85,
-                                     "review_failed": False,
-                                     "optimized_resume": "R1",
-                                     "requirement_matches": []})
+    rid1 = store.record_application_run(JD, RESUME_TEXT, "sess-1",
+                                        {"score": 71, "ats_percentage": 44.0,
+                                         "llm_quality_score": 85,
+                                         "review_failed": False,
+                                         "optimized_resume": "R1",
+                                         "requirement_matches": []})
     assert rid1 is not None
     # Same (JD, resume) pair -> the SAME application, a second attempt.
-    rid2 = profile_store.record_run(JD, RESUME_TEXT, "sess-2",
-                                    {"score": 76, "ats_percentage": 50.0,
-                                     "llm_quality_score": 88,
-                                     "review_failed": False,
-                                     "optimized_resume": "R2"})
-    apps = profile_store.list_applications()
+    rid2 = store.record_application_run(JD, RESUME_TEXT, "sess-2",
+                                        {"score": 76, "ats_percentage": 50.0,
+                                         "llm_quality_score": 88,
+                                         "review_failed": False,
+                                         "optimized_resume": "R2"})
+    apps = store.list_applications()
     assert len(apps) == 1
     assert apps[0]["attempts"] == 2
     assert apps[0]["best_score"] == 76
     assert apps[0]["title"].startswith("Python engineer")
     assert "resume_text" not in apps[0]  # summaries stay cheap
 
-    detail = profile_store.get_application(apps[0]["id"])
+    detail = store.get_application(apps[0]["id"])
     assert detail["job_text"] == JD
     assert detail["resume_text"] == RESUME_TEXT
     assert [r["id"] for r in detail["runs"]] == [rid2, rid1]  # newest first
@@ -1868,34 +1881,34 @@ def test_profile_store_records_and_dedupes_by_pair(runs_db):
     assert detail["runs"][-1]["result"]["optimized_resume"] == "R1"
 
     # A different resume is a different application (same posting).
-    profile_store.record_run(JD, RESUME_TEXT + "\nMore experience.", "sess-3",
-                             {"score": 60})
-    assert len(profile_store.list_applications()) == 2
+    store.record_application_run(JD, RESUME_TEXT + "\nMore experience.", "sess-3",
+                                 {"score": 60})
+    assert len(store.list_applications()) == 2
 
 
-def test_profile_store_nonfatal_and_disabled(runs_db, monkeypatch, capsys):
-    import server.profile_store as profile_store
-
+def test_profile_store_nonfatal_and_disabled(runs_db, capsys):
     # Store failure is non-fatal: warn + continue, never raise.
-    def broken_connect():
-        raise RuntimeError("disk full")
+    class _BrokenStore(WorkspaceStore):
+        def connect_profile(self):
+            raise RuntimeError("disk full")
 
-    monkeypatch.setattr(profile_store, "_connect", broken_connect)
-    assert profile_store.record_run(JD, RESUME_TEXT, "s", {"score": 1}) is None
-    assert profile_store.list_applications() == []
-    assert profile_store.get_application(1) is None
-    assert profile_store.delete_application(1) is False
+    broken = _BrokenStore(profile_enabled=True)
+    assert broken.record_application_run(JD, RESUME_TEXT, "s", {"score": 1}) is None
+    assert broken.list_applications() == []
+    assert broken.get_application(1) is None
+    assert broken.delete_application(1) is False
     assert "recording failed" in capsys.readouterr().out
 
     # Disabled posture (PROFILE_DB_PATH=off): nothing recorded, empty reads.
-    monkeypatch.setattr(agent.config, "PROFILE_DB_ENABLED", False)
-    monkeypatch.setattr(profile_store, "_connect",
-                        lambda: (_ for _ in ()).throw(
-                            AssertionError("must not open when disabled")))
-    assert profile_store.record_run(JD, RESUME_TEXT, "s", {"score": 1}) is None
-    assert profile_store.list_applications() == []
-    assert profile_store.get_application(1) is None
-    assert profile_store.delete_application(1) is False
+    class _DisabledMustNotOpen(WorkspaceStore):
+        def connect_profile(self):
+            raise AssertionError("must not open when disabled")
+
+    disabled = _DisabledMustNotOpen(profile_enabled=False)
+    assert disabled.record_application_run(JD, RESUME_TEXT, "s", {"score": 1}) is None
+    assert disabled.list_applications() == []
+    assert disabled.get_application(1) is None
+    assert disabled.delete_application(1) is False
 
 
 def test_applications_endpoints_roundtrip(client, fake_llms):
@@ -1997,7 +2010,7 @@ def test_regenerate_run_artifacts_from_stored_text(client, fake_llms, monkeypatc
 
 
 def test_regenerate_run_artifact_validation(client, monkeypatch, tmp_path):
-    import server.profile_store as profile_store
+    store = default_workspace_store()
 
     # Item 8: disable the per-app regenerate rate guard for this multi-call test.
     monkeypatch.setattr(server_app, "_REGEN_LIMIT_PER_APP_SECONDS", 0.0)
@@ -2007,7 +2020,7 @@ def test_regenerate_run_artifact_validation(client, monkeypatch, tmp_path):
     assert client.get(
         "/api/v1/applications/999/runs/1/artifacts/resume-pdf").status_code == 404
 
-    rid = profile_store.record_run(
+    rid = store.record_application_run(
         JD, RESUME_TEXT, "sess-x",
         {"score": 60, "ats_percentage": 40.0, "llm_quality_score": 70,
          "review_failed": False,
@@ -2021,8 +2034,8 @@ def test_regenerate_run_artifact_validation(client, monkeypatch, tmp_path):
         f"/api/v1/applications/1/runs/{rid}/artifacts/cover-pdf").status_code == 404
 
     # A run id from a DIFFERENT application is unknown (no cross-app leaks).
-    profile_store.record_run(JD, RESUME_TEXT + "\nMore experience.", "sess-y",
-                             {"score": 50})
+    store.record_application_run(JD, RESUME_TEXT + "\nMore experience.", "sess-y",
+                                 {"score": 50})
     assert client.get(
         f"/api/v1/applications/2/runs/{rid}/artifacts/resume-pdf").status_code == 404
 
@@ -2110,12 +2123,12 @@ def test_step2_pipeline_timeout_error_and_releases_lock(client, fake_llms,
 
 def test_regenerate_run_artifact_rate_guard(client):
     """Item 8: the regenerate endpoint has a per-app rate guard (429)."""
-    import server.profile_store as profile_store
-    run_id = profile_store.record_run("JD", "Resume", "regen-guard-1",
-                                      {"type": "done",
-                                       "optimized_resume": "Draft text"})
+    store = default_workspace_store()
+    run_id = store.record_application_run("JD", "Resume", "regen-guard-1",
+                                          {"type": "done",
+                                           "optimized_resume": "Draft text"})
     assert run_id is not None
-    app_id = profile_store.list_applications()[0]["id"]
+    app_id = store.list_applications()[0]["id"]
     url = f"/api/v1/applications/{app_id}/runs/{run_id}/artifacts/resume-pdf"
     client.get(url)  # first attempt - sets the per-app timestamp
     r2 = client.get(url)  # rapid repeat - rate guard
@@ -2139,20 +2152,18 @@ def test_delete_application_is_complete(client, fake_llms):
     """Item 7: deleting an application removes the profile row + cascade,
     the runs.sqlite3 ledger row, the checkpointer thread and the artifact
     directories named in the app row."""
-    import agent.graphs as graphs
-    import server.profile_store as profile_store
-    from server import run_store
+    store = default_workspace_store()
     r = client.post("/api/v1/step2",
                     data={"job_description": JD, "resume_text": RESUME_TEXT,
                           "notes": ""})
     assert parse_sse(r.text)[-1][0] == "result"
     session = parse_sse(r.text)[-1][1]["session"]
-    apps = profile_store.list_applications()
+    apps = store.list_applications()
     assert apps
     app_id = apps[0]["id"]
-    detail = profile_store.get_application(app_id)
+    detail = store.get_application(app_id)
     # Pre-delete: ledger row + checkpointer thread + artifact dirs exist.
-    assert run_store.get(session) is not None
+    assert store.get_run(session) is not None
     checkpointer = agent.agent_app.checkpointer
     conn = getattr(checkpointer, "conn", None)
     if conn is not None:
@@ -2170,8 +2181,8 @@ def test_delete_application_is_complete(client, fake_llms):
     r = client.delete(f"/api/v1/applications/{app_id}")
     assert r.status_code == 200
     # Post-delete: everything gone.
-    assert profile_store.get_application(app_id) is None
-    assert run_store.get(session) is None
+    assert store.get_application(app_id) is None
+    assert store.get_run(session) is None
     if conn is not None:
         assert conn.execute(
             "SELECT COUNT(*) FROM checkpoints WHERE thread_id = ?",
@@ -2182,7 +2193,7 @@ def test_delete_application_is_complete(client, fake_llms):
     assert not any((agent.config.OUTPUT_ROOT / d).exists()
                    for d in artifact_dirs)
     # Item 3 (gap): the profile.runs cascade is gone as well (SQL count).
-    conn = profile_store._connect()
+    conn = store.connect_profile()
     try:
         assert conn.execute(
             "SELECT COUNT(*) FROM runs WHERE application_id = ?",
@@ -2198,19 +2209,18 @@ def test_delete_application_is_complete(client, fake_llms):
 def test_delete_all_data(client, monkeypatch, tmp_path):
     """Item 7: DELETE /api/v1/data wipes applications, runs ledger,
     checkpointer threads and artifact dirs."""
-    import server.profile_store as profile_store
-    from server import run_store
     monkeypatch.setattr(agent.config, "PROFILE_DB_PATH",
                         str(tmp_path / "profile.sqlite3"))
     monkeypatch.setattr(agent.config, "RUNS_DB_PATH",
                         str(tmp_path / "runs.sqlite3"))
     monkeypatch.setattr(agent.config, "OUTPUT_ROOT", tmp_path)
-    run_id = profile_store.record_run("JD", "Resume", "del-all-1",
-                                      {"type": "done",
-                                       "optimized_resume": "X"})
+    store = default_workspace_store()
+    run_id = store.record_application_run("JD", "Resume", "del-all-1",
+                                          {"type": "done",
+                                           "optimized_resume": "X"})
     assert run_id is not None
-    run_store.start("del-all-1", "step2")
-    assert run_store.get("del-all-1") is not None
+    store.start_run("del-all-1", "step2")
+    assert store.get_run("del-all-1") is not None
     (tmp_path / "artifact-dir-1").mkdir()
     r = client.delete("/api/v1/data")
     assert r.status_code == 200
@@ -2218,8 +2228,8 @@ def test_delete_all_data(client, monkeypatch, tmp_path):
     assert body["applications"] == 1
     assert body["ledger_rows"] >= 1
     assert body["artifact_dirs"] == 1
-    assert profile_store.list_applications() == []
-    assert run_store.get("del-all-1") is None
+    assert store.list_applications() == []
+    assert store.get_run("del-all-1") is None
     assert not (tmp_path / "artifact-dir-1").exists()
     # Idempotent on a second call.
     r = client.delete("/api/v1/data")
@@ -2234,21 +2244,19 @@ def test_delete_all_data(client, monkeypatch, tmp_path):
 def test_delete_all_data_requires_auth_when_enabled(client, monkeypatch, tmp_path):
     """Item 3 (gap): DELETE /api/v1/data returns 401 without credentials
     when APP_AUTH_* is enabled (and succeeds with them)."""
-    import agent.graphs as graphs
     profile = tmp_path / "profile.sqlite3"
     runs = tmp_path / "runs.sqlite3"
-    monkeypatch.setattr(agent.config, "PROFILE_DB_PATH", str(profile))
-    monkeypatch.setattr(agent.config, "RUNS_DB_PATH", str(runs))
-    monkeypatch.setattr(agent.config, "OUTPUT_ROOT", tmp_path)
-    monkeypatch.setattr(agent.graphs, "CHECKPOINTER_DB_PATH",
-                        str(tmp_path / "ckpt.sqlite3"))
-    # Keep the real (long-lived) checkpointer out of the wipe.
-    monkeypatch.setattr(agent.graphs, "delete_all_checkpoint_threads",
-                        lambda: 0)
+    store = WorkspaceStore(
+        profile_db_path=profile,
+        runs_db_path=runs,
+        output_root=tmp_path,
+        checkpoint_deleter=NullCheckpointDeleter(),
+    )
     monkeypatch.setattr(server_app, "AUTH_CREDENTIALS", ("user", "pass"))
-    assert client.delete("/api/v1/data").status_code == 401
-    assert client.delete("/api/v1/data",
-                         auth=("user", "pass")).status_code == 200
+    with use_workspace_store(store):
+        assert client.delete("/api/v1/data").status_code == 401
+        assert client.delete("/api/v1/data",
+                             auth=("user", "pass")).status_code == 200
 
 
 def test_step1_state_keys_and_gap_triage_survive_into_step2_payload(

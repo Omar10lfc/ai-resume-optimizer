@@ -50,6 +50,13 @@ from agent.review_intake import (
     parse_review_decisions,
     resolve_review_intake,
 )
+from agent.state import (
+    ARTIFACT_KIND_STATE_KEYS,
+    initial_state,
+    merge_step2_snapshot,
+    project_result_fields,
+    recovery_reset_state,
+)
 from agent.tracing import (
     candidate_name_hint,
     log_pipeline_feedback,
@@ -57,7 +64,7 @@ from agent.tracing import (
     register_known_name,
 )
 from agent.url_fetch import job_url_preflight_error
-from server import profile_store, run_store
+from server.workspace_store import default_workspace_store
 
 # Redacted-tracing callbacks go with every invoke (empty list = tracing off)
 _INVOKE_CONFIG_BASE = {"callbacks": TRACE_CALLBACKS}
@@ -75,16 +82,7 @@ NODE_STATUS = {
     "pdf_exporter": "Exporting documents...",
 }
 
-# Artifact kind -> state key (only kinds whose file exists are reported)
-_ARTIFACT_KINDS = {
-    "resume-pdf": "resume_pdf_path",
-    "cover-pdf": "cover_letter_pdf_path",
-    "resume-docx": "resume_docx_path",
-    "resume-tex": "resume_tex_path",
-    # Round 14: the adopted page html persisted by the HTML export path -
-    # the print preview IS the shipped PDF's source page.
-    "resume-html": "resume_html_path",
-}
+# Artifact kind -> state key lives in agent.state.ARTIFACT_KIND_STATE_KEYS
 
 
 def _thread_config(thread_id: str, run_id: str | None = None,
@@ -105,45 +103,6 @@ def _thread_config(thread_id: str, run_id: str | None = None,
     if callbacks:
         cfg["callbacks"] = [*callbacks, *TRACE_CALLBACKS]
     return cfg
-
-
-def _recovery_reset() -> dict:
-    """Per-run channels cleared for a mid-pipeline recovery (MR3).
-
-    A crashed attempt leaves its scoring snapshot (best_result / score /
-    ats_*) in the checkpoint; resuming from there ships the stale numbers
-    with whatever the recovery produced. Recovery rewinds to the human
-    checkpoint and resets every per-run channel so the redone segment
-    recomputes scoring on ITS OWN drafts. Loader outputs (resume_text /
-    job_text / output_dir / request_id) are deliberately kept: the
-    uploaded temp file is already deleted when recovery runs, so the
-    checkpointed parsed text is the only durable copy. prompt_versions is
-    not reset - it is reducer-merged (cannot be cleared) and its stamps
-    are re-emitted identically by the re-run nodes.
-    """
-    return {
-        "optimized_resume": "", "feedback": "", "score": 0,
-        "llm_quality_score": 0, "ats_percentage": 0.0,
-        "review_failed": False, "iteration": 0, "ats_result": "",
-        "best_result": {}, "cover_letter": "", "interview_questions": "",
-        "resume_pdf_path": "", "cover_letter_pdf_path": "",
-        "resume_docx_path": "", "resume_tex_path": "",
-        "resume_html_path": "",
-        "resume_pages": 0, "resume_compacted": False,
-        "page_overflow_warning": "", "guardrail_warnings": [],
-        "pdf_checks": [], "trim_suggestions": [],
-        "render_engine": "",
-        "scrub_removals": [], "unevidenced_metrics": [],
-        "declined_requests": [], "requirement_matches": [],
-        "unfilled_gaps": [], "ats_ceiling": 0, "ats_potential": 0,
-        "gap_potentials": [], "low_fit_warning": False,
-        "ats_assessment_computed": False,
-        "bullet_impact": [], "bullet_sources": [],
-        "feedback_sections": [], "polish_sections_targeted": [],
-        "cover_letter_metrics": [],
-        "cover_letter_unevidenced_tools": [],
-        "human_notes": "", "missing_skills": "",
-    }
 
 
 def _trace_notes_injection(session: str, human_notes: str,
@@ -181,44 +140,45 @@ def _recorded(runner):
     (completed-thread reuse) re-points the recording and marks the
     superseded row. Events pass through untouched; errors, crashes, and
     client disconnects are RECORDED, never masked. Ledger failures are
-    non-fatal by contract (run_store prints and continues)."""
+    non-fatal by contract (workspace_store prints and continues)."""
     @functools.wraps(runner)
     def wrapper(*args, **kwargs):
         bound = inspect.signature(runner).bind(*args, **kwargs)
         bound.apply_defaults()
         session = str(bound.arguments.get("session") or uuid4())
         bound.arguments["session"] = session
-        run_store.start(session, "step1" if runner is _stream_step1 else "step2")
+        store = default_workspace_store()
+        store.start_run(session, "step1" if runner is _stream_step1 else "step2")
         gen = runner(*bound.args, **bound.kwargs)
         try:
             for event in gen:
                 etype = event.get("type")
                 if etype == "session" and event.get("session"):
-                    run_store.supersede(
+                    store.supersede_run(
                         session,
                         "Superseded - a fresh session was started because"
                         " this one already held a completed run.")
                     session = event["session"]
-                    run_store.start(session, "step2")
+                    store.start_run(session, "step2")
                 elif etype == "status" and event.get("node"):
-                    run_store.step(session, event["node"])
+                    store.record_step(session, event["node"])
                 elif etype == "done":
-                    run_store.finish_scan(
+                    store.finish_scan(
                         session, str(event.get("missing_skills") or ""))
                 elif etype == "result":
-                    run_store.finish(session, event)
+                    store.finish_run(session, event)
                 elif etype == "error":
-                    run_store.fail(session, str(event.get("message") or "error"))
+                    store.fail_run(session, str(event.get("message") or "error"))
                 yield event
         except GeneratorExit:
             # Client disconnected mid-stream: the LLM work stops at the next
             # checkpoint and the row must not linger as 'running' (it would
             # only be fixed by the next backend restart).
-            run_store.fail(session,
+            store.fail_run(session,
                            "Client disconnected mid-run - run Step 2 again.")
             raise
         except Exception as exc:  # backstop: record, never mask
-            run_store.fail(session, f"Pipeline crashed: {exc}")
+            store.fail_run(session, f"Pipeline crashed: {exc}")
             raise
     return wrapper
 
@@ -243,20 +203,6 @@ def _pipeline_timeout_message() -> str:
 def _check_pipeline_deadline(deadline: float) -> bool:
     """True when the run's total deadline is exceeded (Item 8)."""
     return time.monotonic() > deadline
-
-
-def _initial_inputs(job_input: str, resume_source: str) -> dict:
-    return {
-        "job_description": job_input.strip(),
-        "original_resume": resume_source,
-        "human_notes": "", "missing_skills": "",
-        "resume_text": "", "job_text": "", "optimized_resume": "",
-        "feedback": "", "score": 0, "iteration": 0,
-        "llm_quality_score": 0, "ats_percentage": 0.0, "review_failed": False,
-        "cover_letter": "", "interview_questions": "", "ats_result": "",
-        "resume_pdf_path": "", "cover_letter_pdf_path": "",
-        "resume_docx_path": "", "resume_tex_path": ""
-    }
 
 
 def resolve_resume_source(resume_path: str | None, resume_text: str | None):
@@ -326,7 +272,7 @@ def _stream_step1(job_description: str, resume_source: str,
 
         yield _status("Loading documents...")
         try:
-            for update in agent_app.stream(_initial_inputs(job_description, resume_source),
+            for update in agent_app.stream(initial_state(job_description, resume_source),
                                            config=config, stream_mode="updates",
                                            subgraphs=False):
                 if _check_pipeline_deadline(deadline):
@@ -361,16 +307,12 @@ def _stream_step1(job_description: str, resume_source: str,
 
 
 def _extract_results(final_state: dict) -> dict:
-    """Maps final graph state into the frontend result payload, mirroring the
-    Gradio extraction (safe fallbacks, existence-checked artifact files)."""
+    """Map final graph state into the frontend result payload."""
     artifacts = []
-    for kind, key in _ARTIFACT_KINDS.items():
+    for kind, key in ARTIFACT_KIND_STATE_KEYS.items():
         path = final_state.get(key) or ""
         if path:
             file_path = Path(path)
-            # PDFs/DOCX/TEX live in the per-request dir (loader's request_id,
-            # independent of the thread session id): the URL segment is the
-            # file's actual parent name, validated as a UUID by the endpoint.
             if file_path.exists():
                 artifacts.append({
                     "kind": kind,
@@ -381,94 +323,18 @@ def _extract_results(final_state: dict) -> dict:
             else:
                 print(f"[Warning] Artifact path does not exist: {path}")
 
-    score_val = final_state.get("score", 0)
-    ats_pct = final_state.get("ats_percentage", 0)
-    review_failed = bool(final_state.get("review_failed"))
-    score_label = final_state.get("score_label") or (
-        "ATS-only (review unavailable)" if review_failed else ""
-    )
-    gap_triage = final_state.get("gap_triage") or []
+    projected = project_result_fields(final_state)
+    score_val = projected["score"]
+    ats_pct = projected["ats_percentage"]
+    review_failed = projected["review_failed"]
     ats_metrics = project_ats_metrics(final_state)
-    unfilled_gaps = ats_metrics["unfilled_gaps"]
-    ceiling = ats_metrics["ats_ceiling"]
-    potential = ats_metrics["ats_potential"]
-    gap_potentials = ats_metrics["gap_potentials"]
-    low_fit_warning = ats_metrics["low_fit_warning"]
     score_class = ("good" if score_val >= agent_config.SCORE_THRESHOLD
                    else "warn" if score_val >= 60 else "bad")
     return {
-        "optimized_resume": final_state.get("optimized_resume") or "No resume generated.",
-        "score": score_val,
-        "score_class": score_class,
-        "feedback": final_state.get("feedback") or "No feedback provided.",
-        "cover_letter": final_state.get("cover_letter") or "No cover letter generated.",
-        "ats_result": final_state.get("ats_result") or "ATS analysis not available.",
-        "interview_questions": final_state.get("interview_questions")
-        or "No interview questions generated.",
-        "ats_percentage": ats_pct,
-        "llm_quality_score": int(final_state.get("llm_quality_score") or 0),
-        "review_failed": review_failed,
-        "score_label": score_label,
-        "reviewer_model": final_state.get("reviewer_model") or "",
-        "reviewer_method": final_state.get("reviewer_method") or "",
-        "reviewer_fallback_used": bool(final_state.get("reviewer_fallback_used")),
-        "polish_decision": final_state.get("polish_decision") or "",
-        "best_of_decision": final_state.get("best_of_decision") or "",
-        "gap_triage": gap_triage,
-        "unfilled_gaps": unfilled_gaps,
-        "ats_ceiling": ceiling,
-        "ats_potential": potential,
-        "gap_potentials": gap_potentials,
-        "low_fit_warning": low_fit_warning,
-        "prompt_prevention_failures": final_state.get("prompt_prevention_failures") or [],
+        **projected,
+        **ats_metrics,
         "artifacts": artifacts,
-        # QW3: the integrity channels the results UI renders as a dedicated
-        # view (the SSE "integrity check" warning stays as the live banner);
-        # QW1/QW2: forensic prompt stamps + the writer's declined requests.
-        "removals": final_state.get("scrub_removals") or [],
-        "unevidenced_metrics": final_state.get("unevidenced_metrics") or [],
-        "declined_requests": final_state.get("declined_requests") or [],
-        # Cover-letter integrity scan (live run 22e943c6): the letter's own
-        # unevidenced numbers, rendered by the results Integrity tab.
-        "cover_letter_metrics": final_state.get("cover_letter_metrics") or [],
-        # Nov 20 2026 (run 4afa44cb): tool names deterministically removed
-        # from the letter, rendered beside the metric findings in the
-        # results Integrity tab.
-        "cover_letter_unevidenced_tools":
-            final_state.get("cover_letter_unevidenced_tools") or [],
-        "prompt_versions": final_state.get("prompt_versions") or {},
-        # BB2: which engine produced the resume PDF (html-chromium@1 /
-        # latex@1 / xhtml2pdf@1) - the renderer stamp beside the prompt
-        # stamps, one lookup for "which engine produced this run".
-        "render_engine": final_state.get("render_engine") or "",
-        # Posting integrity gate (loader): hidden HTML / invisible Unicode /
-        # instruction-shaped lines removed from the job posting before the
-        # pipeline read it. Advisory rows rendered by the Integrity tab.
-        "job_posting_findings": final_state.get("job_posting_findings") or [],
-        # Page-target auto-detection & user override outcome
-        "page_overflow_warning": final_state.get("page_overflow_warning") or "",
-        "target_pages": int(final_state.get("target_pages") or 1),
-        "input_pages": int(final_state.get("input_pages") or 0),
-        "page_target_expanded": bool(final_state.get("page_target_expanded")),
-        # PDF text-layer gate (pdf_exporter): what an ATS parser reads back.
-        "pdf_checks": final_state.get("pdf_checks") or [],
-        # Relevance-weighted trim suggestions (pdf_exporter): the cheapest
-        # lines to cut when the one-page contract still fails. Empty otherwise.
-        "trim_suggestions": final_state.get("trim_suggestions") or [],
-        # MR2: deterministic requirement-level fit table (covered/partial/gap
-        # rows with evidence terms and human reasons).
-        "requirement_matches": final_state.get("requirement_matches") or [],
-        # Round 13 (roadmap 12): the deterministic XYZ bullet-impact audit
-        # (high/medium/low grades + human reasons per achievement bullet).
-        "bullet_impact": final_state.get("bullet_impact") or [],
-        # Round 16: per-bullet typed source rows (provenance: which original
-        # bullet each optimized bullet came from + dropped metrics).
-        "bullet_sources": final_state.get("bullet_sources") or [],
-        # Round 14: the resolved resume look (classic | serif | modern) -
-        # the invocation input echoed so the UI's picker and the shipped
-        # PDF agree (the LaTeX path ignores it and prints the classic look;
-        # render_engine disambiguates).
-        "resume_theme": final_state.get("resume_theme") or "",
+        "score_class": score_class,
         "weights": {
             "ats": agent_config.ATS_SCORE_WEIGHT,
             "llm": agent_config.LLM_SCORE_WEIGHT,
@@ -597,7 +463,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     yield {"type": "session", "session": session}
                     yield _status("Starting a fresh run...")
                 # Step 1 was skipped: run loader -> scanner up to the interrupt
-                for update in agent_app.stream(_initial_inputs(job_description, resume_source),
+                for update in agent_app.stream(initial_state(job_description, resume_source),
                                                config=config, stream_mode="updates"):
                     if _check_pipeline_deadline(deadline):
                         yield {"type": "error",
@@ -616,7 +482,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             # the crashed attempt's injected gap lines; the ledger's step-1
             # snapshot is the durable pristine source there.
             if rewound:
-                row = run_store.get(session)
+                row = default_workspace_store().get_run(session)
                 pristine_missing = str((row or {}).get("missing_skills") or "")
             else:
                 pristine_missing = str((state.values or {}).get("missing_skills") or "")
@@ -662,11 +528,11 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             page_override = {"target_pages": int(target_pages)} if target_pages in (1, 2) else {}
             if rewound:
                 agent_app.update_state(config, {
-                    **_recovery_reset(),
+                    **recovery_reset_state(),
                     "human_notes": evidence_lines,
                     "missing_skills": gap_lines,
                     # Round 14: the look rides the SAME checkpoint advance -
-                    # deliberately NOT in _recovery_reset (an invocation
+                    # deliberately NOT in recovery reset (an invocation
                     # input, so a rewind keeps the user's choice).
                     "resume_theme": theme,
                     **page_override,
@@ -702,73 +568,20 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             yield {"type": "error", "message": f"Optimization failed: {e}"}
             return
 
-        # Reducer channels (prompt_versions, prompt_prevention_failures, ...) and
-        # Step 1 outputs (gap_triage, missing_skills, input_pages, target_pages,
-        # job_posting_findings) must be pulled from the authoritative snapshot so
-        # Step 1 state and concurrent fan-out reducers reach _extract_results.
         snapshot = agent_app.get_state(config)
         snapshot_vals = snapshot.values or {}
-        for snap_key in (
-            "prompt_versions",
-            "prompt_prevention_failures",
-            "gap_triage",
-            "missing_skills",
-            "declined_requests",
-            "ats_keywords",
-            "resume_text",
-            "human_notes",
-            "job_text",
-            "input_pages",
-            "target_pages",
-            "scrub_removals",
-            "unevidenced_metrics",
-            "guardrail_warnings",
-            "review_failed",
-            "score_label",
-            "unfilled_gaps",
-            "ats_ceiling",
-            "ats_potential",
-            "gap_potentials",
-            "low_fit_warning",
-            "ats_assessment_computed",
-        ):
-            snap_val = snapshot_vals.get(snap_key)
-            if snap_val is not None and (
-                snap_key not in final_state
-                or snap_key in (
-                    "prompt_versions",
-                    "prompt_prevention_failures",
-                    "gap_triage",
-                    "scrub_removals",
-                    "unevidenced_metrics",
-                    "guardrail_warnings",
-                )
-            ):
-                final_state[snap_key] = snap_val
+        final_state = merge_step2_snapshot(final_state, snapshot_vals, resume_theme=theme)
 
-        # Posting findings are a LOADER output (step 1), never a delta of this
-        # segment, so on the step1 -> step2 resume path they exist only in the
-        # authoritative snapshot. Seed the payload from there and warn once
-        # more for runs that skipped step 1 entirely.
-        posting_findings = snapshot_vals.get("job_posting_findings") or []
+        posting_findings = final_state.get("job_posting_findings") or []
         if posting_findings:
-            final_state["job_posting_findings"] = posting_findings
             yield {"type": "warning",
                    "message": _posting_warning(posting_findings)}
-
-        if not final_state:
-            final_state = snapshot_vals
 
         log_pipeline_feedback(final_state, resume_run_id)
         log_rate_limit_metadata(resume_run_id, rate_limits.totals())
         for warning_event in _collect_step2_warnings(final_state):
             yield warning_event
 
-        # Round 14: resume_theme is a run INPUT written via update_state
-        # (never a node delta), so final_state does not accumulate it on the
-        # step1->step2 resume path - seed the resolved value for the echo
-        # BEFORE the payload build.
-        final_state["resume_theme"] = theme
         results_payload = _extract_results(final_state)
         if include_original:
             results_payload["original_resume"] = str(
@@ -833,13 +646,13 @@ def _collect_step2_warnings(final_state: dict) -> list[dict]:
 
 def _record_step2_profile(snapshot_values: dict, job_description: str,
                           session: str, results_payload: dict) -> None:
-    """Persist completed run metadata to the profile store (non-fatal)."""
+    """Persist completed run metadata to the workspace store (non-fatal)."""
     try:
-        profile_store.record_run(
+        default_workspace_store().record_application_run(
             str(snapshot_values.get("job_text") or job_description or ""),
             str(snapshot_values.get("resume_text") or ""),
             session, results_payload)
-    except Exception as exc:  # belt & braces: record_run never raises
+    except Exception as exc:  # belt & braces: record_application_run never raises
         print(f"[Profile] recording skipped (non-fatal): {exc}")
 
 

@@ -48,7 +48,9 @@ from agent import logging_config
 from agent.llm_gateway import check_models_status, check_provider_health
 from agent.document_export import export_documents
 from agent.review_intake import classify_note_lines, parse_review_decisions
-from server import profile_store, run_store, runners
+from agent.state import ARTIFACT_KIND_STATE_KEYS, RESULT_PLACEHOLDERS
+from server import runners
+from server.workspace_store import default_workspace_store
 
 # ---------------------------------------------------------------------------
 # Pipeline queue: Gradio-equivalent serialization (also the quota protector)
@@ -58,21 +60,6 @@ _QUEUE_MAX = 5          # max waiters, mirrors demo.queue(max_size=5)
 _QUEUE_LEN = 0          # current waiters holding a queue slot
 _QUEUE_LOCK = threading.Lock()
 _RUN_LOCK = threading.Lock()   # one pipeline at a time
-
-def _delete_output_root_dirs() -> int:
-    """Deletes every directory under OUTPUT_ROOT (artifact/request dirs and
-    the uploads dir) - Item 7 delete-everything. Best-effort; the 24h
-    sweep remains the periodic backstop for strays."""
-    import shutil
-    root = agent_config.OUTPUT_ROOT
-    if not root.is_dir():
-        return 0
-    removed = 0
-    for entry in root.iterdir():
-        if entry.is_dir():
-            shutil.rmtree(entry, ignore_errors=True)
-            removed += 1
-    return removed
 
 
 # Item 8: per-app rate guard for the regenerate endpoint (app_id -> last attempt).
@@ -329,7 +316,7 @@ async def lifespan(app: FastAPI):
     # way Dossier's recoverInterruptedJobs() does, instead of letting a
     # silent band-aid resume stitch half-completed state. 'awaiting_notes'
     # rows survive: the review checkpoint is durable by design.
-    recovered = run_store.recover_interrupted()
+    recovered = default_workspace_store().recover_interrupted_runs()
     if recovered:
         print(f"[Runs] Marked {recovered} interrupted run(s) as failed - retry from Step 2.")
 
@@ -493,7 +480,7 @@ def create_app() -> FastAPI:
             UUID(session)
         except ValueError:
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown session.") from None
-        if kind not in runners._ARTIFACT_KINDS:
+        if kind not in ARTIFACT_KIND_STATE_KEYS:
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown artifact kind.")
         base = (agent_config.OUTPUT_ROOT / session).resolve()
         candidate = (base / Path(file).name).resolve()
@@ -515,7 +502,7 @@ def create_app() -> FastAPI:
             UUID(session)
         except ValueError:
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown session.") from None
-        row = run_store.get(session)
+        row = default_workspace_store().get_run(session)
         if row is None:
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown session.")
         return row
@@ -527,20 +514,20 @@ def create_app() -> FastAPI:
     def list_applications(limit: int = Query(default=50, ge=1, le=200)) -> dict:
         """Newest-first application summaries (no resume/job text - the
         detail endpoint carries it). Empty list when recording is off."""
-        return {"applications": profile_store.list_applications(limit)}
+        return {"applications": default_workspace_store().list_applications(limit)}
 
     @app.get("/api/v1/applications/{app_id}")
     def get_application(app_id: int) -> dict:
         """One application: its evidence texts plus every recorded run
         (newest first, result payloads parsed) - the Fit history data."""
-        row = profile_store.get_application(app_id)
+        row = default_workspace_store().get_application(app_id)
         if row is None:
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown application.")
         return row
 
     @app.delete("/api/v1/applications/{app_id}")
     def delete_application(app_id: int) -> dict:
-        if not profile_store.delete_application(app_id):
+        if not default_workspace_store().delete_application(app_id):
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown application.")
         return {"deleted": app_id}
 
@@ -551,13 +538,7 @@ def create_app() -> FastAPI:
         residue cleaned). Local trace copies (traces/, new-traces/,
         langsmith_export/) are NOT touched - they are audit exports, not
         app data. Requires auth when APP_AUTH_* is enabled."""
-        from agent import graphs
-        apps = profile_store.wipe()
-        ledger = run_store.delete_all()
-        threads = graphs.delete_all_checkpoint_threads()
-        dirs = _delete_output_root_dirs()
-        return {"applications": apps, "ledger_rows": ledger,
-                "checkpoint_threads": threads, "artifact_dirs": dirs}
+        return default_workspace_store().delete_all_data()
 
     # BB1 Phase B (PB2): history re-download. Stored run text outlives the
     # 24h artifact sweep, so regenerating from it is the honest "versions /
@@ -576,7 +557,7 @@ def create_app() -> FastAPI:
         export_key = _REGENERATE_KINDS.get(kind)
         if export_key is None:
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown artifact kind.")
-        status, run = profile_store.get_run_for_app(app_id, run_id)
+        status, run = default_workspace_store().get_run_for_app(app_id, run_id)
         if status == "missing_app":
             raise HTTPException(HTTP_404_NOT_FOUND, "Unknown application.")
         if status == "missing_run" or run is None:
@@ -595,9 +576,9 @@ def create_app() -> FastAPI:
         optimized = result.get("optimized_resume") or ""
         cover = result.get("cover_letter") or ""
         # _extract_results' placeholder strings are not exportable text.
-        if optimized == "No resume generated.":
+        if optimized == RESULT_PLACEHOLDERS["optimized_resume"]:
             optimized = ""
-        if cover == "No cover letter generated.":
+        if cover == RESULT_PLACEHOLDERS["cover_letter"]:
             cover = ""
         needed_text = optimized if kind.startswith("resume-") else cover
         if not needed_text.strip():

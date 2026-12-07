@@ -1,7 +1,43 @@
-"""Agent state definition, Pydantic models, and prompt constants."""
-from typing import Annotated, NotRequired, TypedDict, Optional, List
+"""Agent state definition, lifecycle rules, Pydantic models, and prompt constants."""
+from dataclasses import dataclass
+from typing import Annotated, Any, Callable, List, Literal, NotRequired, Optional, TypedDict
 
 from pydantic import BaseModel, Field
+
+
+_UNSET = object()
+
+
+def _fresh_default(val: Any) -> Any:
+    return val() if callable(val) else val
+
+
+@dataclass(frozen=True)
+class StateFieldSpec:
+    """Single source of truth for an AgentState key's lifecycle and result projection."""
+
+    name: str
+    lifecycle: Literal["input", "step1_durable", "review_input", "step2_derived", "reducer"]
+    default: Any = ""
+    in_initial: bool = False
+    snapshot_wins: bool = False
+    result_key: str | None = None
+    result_default: Any = _UNSET
+    result_coerce: Callable[[Any], Any] | None = None
+
+
+RESULT_PLACEHOLDERS: dict[str, str] = {
+    "optimized_resume": "No resume generated.",
+    "cover_letter": "No cover letter generated.",
+}
+
+ARTIFACT_KIND_STATE_KEYS: dict[str, str] = {
+    "resume-pdf": "resume_pdf_path",
+    "cover-pdf": "cover_letter_pdf_path",
+    "resume-docx": "resume_docx_path",
+    "resume-tex": "resume_tex_path",
+    "resume-html": "resume_html_path",
+}
 
 
 SYSTEM_GUARDRAIL = """You are a truthful career-document assistant.
@@ -193,6 +229,204 @@ class AgentState(TypedDict):
     gap_triage: NotRequired[list]
     prompt_prevention_failures: NotRequired[Annotated[list, _accumulate_list]]
     prompt_versions: NotRequired[Annotated[dict, _merge_prompt_versions]]
+
+
+STATE_FIELDS: tuple[StateFieldSpec, ...] = (
+    # Invocations / inputs (survive recovery rewind)
+    StateFieldSpec("job_description", "input", "", in_initial=True),
+    StateFieldSpec("original_resume", "input", "", in_initial=True),
+    StateFieldSpec("resume_theme", "input", "", result_key="resume_theme"),
+    StateFieldSpec(
+        "target_pages", "input", 0,
+        result_key="target_pages", result_default=1, result_coerce=int,
+    ),
+    # Step 1 durable artifacts (survive recovery rewind)
+    StateFieldSpec("resume_text", "step1_durable", "", in_initial=True),
+    StateFieldSpec("job_text", "step1_durable", "", in_initial=True),
+    StateFieldSpec("request_id", "step1_durable", ""),
+    StateFieldSpec("output_dir", "step1_durable", ""),
+    StateFieldSpec(
+        "input_pages", "step1_durable", 0,
+        result_key="input_pages", result_coerce=int,
+    ),
+    StateFieldSpec(
+        "job_posting_findings", "step1_durable", list,
+        snapshot_wins=True, result_key="job_posting_findings",
+    ),
+    StateFieldSpec(
+        "gap_triage", "step1_durable", list,
+        snapshot_wins=True, result_key="gap_triage",
+    ),
+    # Human-review gate inputs (cleared during recovery before fresh notes injection)
+    StateFieldSpec("missing_skills", "review_input", "", in_initial=True),
+    StateFieldSpec("human_notes", "review_input", "", in_initial=True),
+    # Reducer channels (never cleared; authoritative snapshot always wins)
+    StateFieldSpec(
+        "prompt_prevention_failures", "reducer", list,
+        snapshot_wins=True, result_key="prompt_prevention_failures",
+    ),
+    StateFieldSpec(
+        "prompt_versions", "reducer", dict,
+        snapshot_wins=True, result_key="prompt_versions",
+    ),
+    # Step 2 derived outputs (ALL cleared together on mid-pipeline recovery rewind)
+    StateFieldSpec(
+        "optimized_resume", "step2_derived", "", in_initial=True,
+        result_key="optimized_resume", result_default=RESULT_PLACEHOLDERS["optimized_resume"],
+    ),
+    StateFieldSpec(
+        "feedback", "step2_derived", "", in_initial=True,
+        result_key="feedback", result_default="No feedback provided.",
+    ),
+    StateFieldSpec("score", "step2_derived", 0, in_initial=True, result_key="score"),
+    StateFieldSpec(
+        "llm_quality_score", "step2_derived", 0, in_initial=True,
+        result_key="llm_quality_score", result_coerce=int,
+    ),
+    StateFieldSpec(
+        "ats_percentage", "step2_derived", 0.0, in_initial=True,
+        result_key="ats_percentage", result_default=0,
+    ),
+    StateFieldSpec(
+        "review_failed", "step2_derived", False, in_initial=True,
+        result_key="review_failed", result_coerce=bool,
+    ),
+    StateFieldSpec("score_label", "step2_derived", "", result_key="score_label"),
+    StateFieldSpec("iteration", "step2_derived", 0, in_initial=True),
+    StateFieldSpec(
+        "cover_letter", "step2_derived", "", in_initial=True,
+        result_key="cover_letter", result_default=RESULT_PLACEHOLDERS["cover_letter"],
+    ),
+    StateFieldSpec(
+        "interview_questions", "step2_derived", "", in_initial=True,
+        result_key="interview_questions", result_default="No interview questions generated.",
+    ),
+    StateFieldSpec(
+        "ats_result", "step2_derived", "", in_initial=True,
+        result_key="ats_result", result_default="ATS analysis not available.",
+    ),
+    StateFieldSpec("resume_pdf_path", "step2_derived", "", in_initial=True),
+    StateFieldSpec("cover_letter_pdf_path", "step2_derived", "", in_initial=True),
+    StateFieldSpec("resume_docx_path", "step2_derived", "", in_initial=True),
+    StateFieldSpec("resume_tex_path", "step2_derived", "", in_initial=True),
+    StateFieldSpec("resume_html_path", "step2_derived", ""),
+    StateFieldSpec("resume_pages", "step2_derived", 0),
+    StateFieldSpec(
+        "page_target_expanded", "step2_derived", False,
+        result_key="page_target_expanded", result_coerce=bool,
+    ),
+    StateFieldSpec("resume_compacted", "step2_derived", False),
+    StateFieldSpec("page_overflow_warning", "step2_derived", "", result_key="page_overflow_warning"),
+    StateFieldSpec("pdf_checks", "step2_derived", list, result_key="pdf_checks"),
+    StateFieldSpec("trim_suggestions", "step2_derived", list, result_key="trim_suggestions"),
+    StateFieldSpec("render_engine", "step2_derived", "", result_key="render_engine"),
+    StateFieldSpec("best_result", "step2_derived", dict),
+    StateFieldSpec("guardrail_warnings", "step2_derived", list, snapshot_wins=True),
+    StateFieldSpec(
+        "scrub_removals", "step2_derived", list,
+        snapshot_wins=True, result_key="removals",
+    ),
+    StateFieldSpec(
+        "unevidenced_metrics", "step2_derived", list,
+        snapshot_wins=True, result_key="unevidenced_metrics",
+    ),
+    StateFieldSpec("declined_requests", "step2_derived", list, result_key="declined_requests"),
+    StateFieldSpec("context_weave_attempted", "step2_derived", False),
+    StateFieldSpec("feedback_sections", "step2_derived", list),
+    StateFieldSpec("polish_sections_targeted", "step2_derived", list),
+    StateFieldSpec("requirement_matches", "step2_derived", list, result_key="requirement_matches"),
+    StateFieldSpec("bullet_impact", "step2_derived", list, result_key="bullet_impact"),
+    StateFieldSpec("bullet_sources", "step2_derived", list, result_key="bullet_sources"),
+    StateFieldSpec("cover_letter_metrics", "step2_derived", list, result_key="cover_letter_metrics"),
+    StateFieldSpec(
+        "cover_letter_unevidenced_tools", "step2_derived", list,
+        result_key="cover_letter_unevidenced_tools",
+    ),
+    StateFieldSpec("layout_findings", "step2_derived", list),
+    StateFieldSpec("polish_decision", "step2_derived", "", result_key="polish_decision"),
+    StateFieldSpec("best_of_decision", "step2_derived", "", result_key="best_of_decision"),
+    StateFieldSpec("ats_keywords", "step2_derived", list),
+    StateFieldSpec("unfilled_gaps", "step2_derived", list),
+    StateFieldSpec("ats_ceiling", "step2_derived", 0),
+    StateFieldSpec("ats_potential", "step2_derived", 0),
+    StateFieldSpec("gap_potentials", "step2_derived", list),
+    StateFieldSpec("low_fit_warning", "step2_derived", False),
+    StateFieldSpec("ats_assessment_computed", "step2_derived", False),
+    StateFieldSpec("polisher_timings", "step2_derived", dict),
+    StateFieldSpec("polisher_token_usage", "step2_derived", dict),
+    StateFieldSpec("reviewer_model", "step2_derived", "", result_key="reviewer_model"),
+    StateFieldSpec("reviewer_method", "step2_derived", "", result_key="reviewer_method"),
+    StateFieldSpec(
+        "reviewer_fallback_used", "step2_derived", False,
+        result_key="reviewer_fallback_used", result_coerce=bool,
+    ),
+)
+
+
+def initial_state(job_input: str, resume_source: Any) -> dict[str, Any]:
+    """Build initial graph input dict for a new Step 1 or Step 2 run."""
+    state = {
+        spec.name: _fresh_default(spec.default)
+        for spec in STATE_FIELDS
+        if spec.in_initial
+    }
+    state["job_description"] = (job_input or "").strip()
+    state["original_resume"] = resume_source
+    return state
+
+
+def recovery_reset_state() -> dict[str, Any]:
+    """Per-run channels cleared together on mid-pipeline crash recovery."""
+    return {
+        spec.name: _fresh_default(spec.default)
+        for spec in STATE_FIELDS
+        if spec.lifecycle in ("step2_derived", "review_input")
+    }
+
+
+def merge_step2_snapshot(
+    stream_state: dict[str, Any],
+    snapshot_values: dict[str, Any] | None,
+    *,
+    resume_theme: str = "",
+) -> dict[str, Any]:
+    """Combine streamed Step 2 deltas with authoritative checkpoint snapshot channels."""
+    merged = dict(stream_state or {})
+    snap = snapshot_values or {}
+    for spec in STATE_FIELDS:
+        snap_val = snap.get(spec.name)
+        if snap_val is not None and (spec.name not in merged or spec.snapshot_wins):
+            merged[spec.name] = snap_val
+    if not merged and snap:
+        merged = dict(snap)
+    if resume_theme:
+        merged["resume_theme"] = resume_theme
+    return merged
+
+
+def project_result_fields(final_state: dict[str, Any]) -> dict[str, Any]:
+    """Project AgentState keys onto frontend result-payload fields."""
+    out: dict[str, Any] = {}
+    for spec in STATE_FIELDS:
+        if spec.result_key is None:
+            continue
+        fallback = (
+            _fresh_default(spec.default)
+            if spec.result_default is _UNSET
+            else _fresh_default(spec.result_default)
+        )
+        if spec.result_coerce is bool:
+            val = bool(final_state.get(spec.name))
+        elif spec.result_coerce is int:
+            val = int(final_state.get(spec.name) or fallback)
+        elif spec.name in ("score", "ats_percentage"):
+            val = final_state.get(spec.name, fallback)
+        else:
+            val = final_state.get(spec.name) or fallback
+        out[spec.result_key] = val
+    if not out["score_label"] and out["review_failed"]:
+        out["score_label"] = "ATS-only (review unavailable)"
+    return out
 
 
 class ReviewOutput(BaseModel):

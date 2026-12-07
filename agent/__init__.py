@@ -5,6 +5,10 @@ _EXPORT_GROUPS = {
     ".state": (
         "AgentState", "ReviewOutput", "SemanticVerdict", "SemanticReview",
         "SYSTEM_GUARDRAIL", "_untrusted",
+        "StateFieldSpec", "STATE_FIELDS",
+        "ARTIFACT_KIND_STATE_KEYS", "RESULT_PLACEHOLDERS",
+        "initial_state", "recovery_reset_state",
+        "merge_step2_snapshot", "project_result_fields",
     ),
     ".helpers": (
         "_force_ascii", "_strip_emoji_for_pdf", "_strip_emoji_from_html",
@@ -121,6 +125,10 @@ __all__ = [
     "AgentState", "ReviewOutput", "SemanticVerdict", "SemanticReview",
     "ImproverOutput", "ImproverSection",
     "SYSTEM_GUARDRAIL", "_untrusted",
+    "StateFieldSpec", "STATE_FIELDS",
+    "ARTIFACT_KIND_STATE_KEYS", "RESULT_PLACEHOLDERS",
+    "initial_state", "recovery_reset_state",
+    "merge_step2_snapshot", "project_result_fields",
     # BB1 Phase B resume units
     "ResumeUnits", "SourceUnit", "parse_resume_units",
     "assemble_resume_units", "improver_output_from_markdown",
