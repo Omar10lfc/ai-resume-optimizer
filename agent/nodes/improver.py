@@ -30,7 +30,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 # skipped units ship verbatim, unknown ids are dropped with a visible
 # integrity note, and a total writer failure falls back to the source
 # verbatim instead of killing the run.
-IMPROVER_PROMPT_VERSION = "improver@4"
+# improver@5: adds Canto authentic human voice and humanizer structural
+# anti-AI-slop rules plus 2-sentence grounded Professional Summary guidance.
+IMPROVER_PROMPT_VERSION = "improver@5"
 
 # Round 11 (Nov 13 2026): the deterministic context weave-in. When the
 # post-processing tail finds notes-sourced terms the final draft dropped,
@@ -92,7 +94,7 @@ def _build_improver_prompt(state: AgentState, units) -> str:
 
     BODY FORMAT (the delivery code wraps every returned body in its '## '
     heading - the body itself must NOT repeat the heading line):
-    - Professional Summary: 2-3 impactful sentences summarizing qualifications, target domain, and core strengths.
+    - Professional Summary: 2 crisp, grounded sentences a real candidate would say out loud summarizing qualifications, target domain, and core strengths.
     - Technical Skills: **Category 1**: Skill A, Skill B, Skill C (always this format).
     - Experience: **Job Title** | Company Name | Location | Date Range on the first line, then bullets starting with strong action verbs and quantified outcomes.
     - Projects: **Project Name** [Live Demo](URL) [GitHub](URL) | Technologies Used | Date Range on the title line (keep names concise, 2-4 words; descriptions go in bullets). NEVER put links as standalone bullet points (do NOT write "- [GitHub](URL)" as a bullet item).
@@ -150,6 +152,27 @@ def _build_improver_prompt(state: AgentState, units) -> str:
        user as "requests the writer declined"; they exist so silence can
        never hide an omission. (If you answer in prose instead of the tool,
        "DECLINED: <item>" lines are parsed the same way.)
+    9. AUTHENTIC HUMAN VOICE: write plain, direct prose a real hiring
+       manager trusts.
+       - Banned AI buzzwords: never use "spearheaded", "leveraged",
+         "orchestrated", "championed", "utilized", "synergistic", "dynamic",
+         "results-driven", "detail-oriented", "cutting-edge", "transformative",
+         "seamless", "passionate", "fostered", "delved", "tapestry",
+         "robust", "supercharge", or "revolutionize".
+       - Banned structural tells: avoid stacked adjectives, forced
+         three-part filler lists ("A, B, and C" added only for rhythm),
+         em-dash chains, "not just X, but Y" contrasts that invent a
+         strawman, inflated "serves as", "stands as", or "boasts" phrasing,
+         and shallow "-ing" participial tack-ons at bullet ends
+         ("highlighting...", "underscoring...", "showcasing...", "ensuring..."
+         without a real concrete result).
+       - Plain-English craft: start bullets with concrete verbs ("built",
+         "cut", "migrated", "fixed", "shipped", "automated", "tested",
+         "designed", "reduced") paired with real artifacts and evidenced
+         outcomes.
+       - Protect exact facts: keep candidate numbers, exact tool and product
+         names, titles, direct quotes, and dates verbatim instead of
+         smoothing them into vague claims.
 
     {_untrusted('SOURCE RESUME UNITS', units_block)}
 

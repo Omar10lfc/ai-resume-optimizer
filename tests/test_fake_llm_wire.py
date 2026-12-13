@@ -59,12 +59,12 @@ RESUME_TEXT = "Jane Roe\nPython developer with cloud exposure."
 # payload merged (QW1's snapshot-pull handles the concurrent cover/prep fan-out).
 EXPECTED_PROMPT_VERSIONS = {
     "scanner": "scanner@1",
-    "improver": "improver@4",
+    "improver": "improver@5",
     "polisher": "polisher-full@1",
     "reviewer": "reviewer@2",
     "ats-semantic": "ats-semantic@1",
-    "cover-letter": "cover-letter@2",
-    "interview-prep": "interview-prep@1",
+    "cover-letter": "cover-letter@3",
+    "interview-prep": "interview-prep@2",
 }
 
 # Deterministic first segment of a FRESH step-2 run (no session): the gate sees
@@ -431,7 +431,7 @@ def test_step2_over_the_wire_survives_full_rewrite_fallback(client, wire_llms, m
     assert events[-1][0] == "result"
     result = events[-1][1]
     assert result["prompt_versions"]["polisher"] == "polisher-full@1"
-    assert "polisher-target@2" not in result["prompt_versions"].values()
+    assert "polisher-target@3" not in result["prompt_versions"].values()
     # ...and the fake server saw both writer passes as STRUCTURED calls
     # (BB1 Phase B: the improver and the polisher's full-rewrite fallback
     # return typed section units through the bound ImproverOutput tool),

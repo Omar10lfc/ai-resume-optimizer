@@ -35,14 +35,16 @@ from ..resume_normalization import (
 from .improver import _full_rewrite, _postprocess_draft
 from langchain_core.messages import HumanMessage, SystemMessage
 
-# Full mode rides the improver's structured units path (improver@4, BB1
+# Full mode rides the improver's structured units path (improver@5, BB1
 # Phase B); the version below marks the polisher's own decision (which mode
 # shipped) for the prompt_versions stamp.
 # polisher-target@2 (round 7, Nov 12 2026): section rewrites must keep
 # claims the USER CONTEXT supports - a targeted rewrite of the section
 # holding the pasted context's bullets could otherwise drop them silently.
+# polisher-target@3: adds authentic human voice anti-AI-slop rules and
+# 2-sentence Professional Summary cap.
 POLISHER_FULL_VERSION = "polisher-full@1"
-POLISHER_TARGET_VERSION = "polisher-target@2"
+POLISHER_TARGET_VERSION = "polisher-target@3"
 
 # Hard cap keeps the worst-case pass bound: a reviewer that lists five
 # sections on one pass costs five small calls, capped here.
@@ -178,7 +180,7 @@ def _build_section_prompt(state: AgentState, header_line: str, section_body: str
     source_evidence = _extract_section_evidence(state.get("resume_text") or "", target_canon)
     other_outline = _summarize_other_sections(rest_of_draft)
     notes_compact = _safe_truncate((state.get("human_notes") or "").strip(), 600, "User notes (polisher)") or "(none)"
-    return f"""You are an expert Resume Writer making a SURGICAL REVISION of ONE resume section.
+    return f"""You are a Resume Writer making a SURGICAL REVISION of ONE resume section.
 
 REVISION TARGET (return the full replacement of this section only):
 {header_line}
@@ -186,22 +188,23 @@ REVISION TARGET (return the full replacement of this section only):
 {_untrusted('CURRENT SECTION TEXT', section_body or '(empty)')}
 
 REVIEWER FEEDBACK: "{feedback}"
-MATCHED ATS KEYWORDS TO PRESERVE: {kw_hint}
+ATS KEYWORDS TO KEEP: {kw_hint}
 
 RULES:
-1. Preserve every TRUE claim, tool, employer, link, and metric in the current section or USER CONTEXT; sharpen only what the feedback asks.
-2. Brevity: do not repeat other sections. For Professional Summary, keep 2-3 sentences (max ~55 words).
-3. Truthfulness: use ONLY SOURCE EVIDENCE + USER CONTEXT below. Never add unevidenced tools, employers, credentials, or numbers, and NEVER transfer or merge one project's metrics onto a different project or role.
-4. Keep "- " bullets and inline markdown links; no code fences, no extra sections, and no placeholders ("not specified", "N/A", "TBD", "unknown", "[...]").
+1. Keep true claims, tools, employers, links, and metrics in this section or USER CONTEXT; address only the feedback.
+2. No repetition across sections. Summary: 2 crisp sentences (max ~55 words).
+3. Truthfulness: use ONLY SOURCE EVIDENCE + USER CONTEXT below; never add unevidenced tools, employers, credentials, or numbers, and NEVER transfer or merge one project's metrics.
+4. Keep "- " bullets and inline markdown links; no code fences, extra sections, or placeholders ("not specified", "N/A", "TBD", "unknown", "[...]").
+5. AUTHENTIC HUMAN VOICE: use plain verbs (built, cut, migrated, shipped, reduced) grounded in real facts; ban AI buzzwords (spearheaded, leveraged, orchestrated, synergistic, transformative, cutting-edge, dynamic, robust, seamless, delve, tapestry), stacked adjectives, forced three-part filler lists, shallow -ing tack-ons (highlighting, showcasing), and em-dash chains.
 
-OTHER SECTIONS OUTLINE (do not rewrite or transfer their metrics):
+OTHER SECTIONS (do not rewrite or copy metrics):
 {other_outline}
 
 {_untrusted('SOURCE EVIDENCE', source_evidence)}
 
 USER CONTEXT: {notes_compact}
 
-Return ONLY the replacement section starting verbatim with "{header_line}" followed by the rewritten body."""
+Return ONLY "{header_line}" followed by the rewritten body."""
 
 
 def _extract_section_body(response_text: str, header_line: str) -> str | None:
