@@ -22,25 +22,32 @@ Transport notes:
   a gated allowlist, and resolve strictly inside OUTPUT_ROOT.
 """
 
+import hashlib
 import inspect
 import json
+import math
 import os
 import secrets
 import tempfile
 import threading
 import time
+import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Path as FastAPIPath, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
-from starlette.status import (HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND,
+from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND,
+                              HTTP_409_CONFLICT,
                               HTTP_413_CONTENT_TOO_LARGE,
+                              HTTP_422_UNPROCESSABLE_CONTENT,
                               HTTP_429_TOO_MANY_REQUESTS)
 
 from agent import config as agent_config
@@ -50,6 +57,28 @@ from agent.document_export import export_documents
 from agent.review_intake import classify_note_lines, parse_review_decisions
 from agent.state import ARTIFACT_KIND_STATE_KEYS, RESULT_PLACEHOLDERS
 from server import runners
+from server.schemas import (
+    ApplicationDetailResponse,
+    ApplicationListResponse,
+    ApplicationStatusFilter,
+    ApplicationSummaryResponse,
+    ClassifyNotesRequest,
+    ClassifyNotesResponse,
+    CreateApplicationRequest,
+    DeleteAllDataResponse,
+    DeleteApplicationResponse,
+    DeleteProofItemResponse,
+    HealthResponse,
+    JourneyInsightsResponse,
+    ProofItemCreateRequest,
+    ProofItemListResponse,
+    ProofItemResponse,
+    ProofItemUpdateRequest,
+    RunStatusResponse,
+    UpdateApplicationRequest,
+    VaultMatchRequest,
+    VaultMatchResponse,
+)
 from server.workspace_store import default_workspace_store
 
 # ---------------------------------------------------------------------------
@@ -87,12 +116,135 @@ AUTH_CREDENTIALS = _load_auth()
 
 # Header carrying a client's own Groq key (browser-extension BYOK support).
 _CLIENT_GROQ_KEY_HEADER = "X-Groq-Api-Key"
+_IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
+
+_STATUS_DEFAULT_CODES = {
+    400: "INVALID_INPUT",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    413: "PAYLOAD_TOO_LARGE",
+    422: "VALIDATION_ERROR",
+    429: "RATE_LIMITED",
+    500: "INTERNAL_ERROR",
+}
 
 
-class _ClassifyNotesRequest(BaseModel):
-    free_text: str = ""
-    chip_labels: list[str] = Field(default_factory=list)
-    overrides: dict[str, str] = Field(default_factory=dict)
+class APIHTTPException(HTTPException):
+    """Structured HTTP error carrying a stable machine code alongside ``detail``."""
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        code: str | None = None,
+        details: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(status_code=status_code, detail=detail, headers=headers)
+        self.code = code or _STATUS_DEFAULT_CODES.get(status_code, "INTERNAL_ERROR")
+        self.details = details
+
+
+def _error_body(code: str, message: str, *, details: Any = None, detail: Any = None) -> dict[str, Any]:
+    return {
+        "error": {
+            "code": code,
+            "message": message,
+            "details": details,
+        },
+        "detail": message if detail is None else detail,
+    }
+
+
+def _cleanup_paths(paths: list[str]) -> None:
+    for path in paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _parse_idempotency_key(request: Request) -> str | None:
+    """Validate optional ``Idempotency-Key`` header at the API boundary."""
+    for header_name, raw_val in request.headers.items():
+        if header_name.lower() == _IDEMPOTENCY_KEY_HEADER.lower():
+            key = raw_val.strip()
+            if not key or len(key) > 255:
+                raise APIHTTPException(
+                    HTTP_400_BAD_REQUEST,
+                    "Idempotency-Key must be a non-empty string up to 255 characters.",
+                    code="INVALID_IDEMPOTENCY_KEY",
+                )
+            return key
+    return None
+
+
+def _hash_step_request(
+    endpoint: str,
+    fields: dict[str, Any],
+    resume_path: str | None,
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint over form fields + uploaded bytes."""
+    h = hashlib.sha256()
+    canonical = json.dumps({"endpoint": endpoint, "fields": fields}, sort_keys=True, ensure_ascii=False)
+    h.update(canonical.encode("utf-8"))
+    if resume_path:
+        h.update(b"|file:")
+        with open(resume_path, "rb") as fh:
+            while chunk := fh.read(64 * 1024):
+                h.update(chunk)
+    else:
+        h.update(b"|nofile")
+    return h.hexdigest()
+
+
+def _claim_or_replay_idempotency(
+    key: str,
+    endpoint: str,
+    request_hash: str,
+    temp_paths: list[str],
+    terminal_event: str,
+) -> StreamingResponse | None:
+    """Atomically claim ``key`` or turn duplicate states into replay / 409 / 422."""
+    claim = default_workspace_store().claim_idempotency_key(key, endpoint, request_hash)
+    if claim.status == "acquired":
+        return None
+
+    _cleanup_paths(temp_paths)
+
+    if claim.status == "succeeded" and claim.response is not None:
+        return StreamingResponse(
+            iter([_sse_line(terminal_event, claim.response)]),
+            media_type="text/event-stream",
+            headers={**_SSE_HEADERS, "Idempotency-Replayed": "true"},
+        )
+    if claim.status == "payload_mismatch":
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            "Idempotency key reused with a different payload.",
+            code="IDEMPOTENCY_KEY_REUSED",
+        )
+    if claim.status == "in_progress":
+        raise APIHTTPException(
+            HTTP_409_CONFLICT,
+            "A request with this Idempotency-Key is currently in progress.",
+            code="IDEMPOTENCY_KEY_IN_FLIGHT",
+            headers={"Retry-After": "5"},
+        )
+    if claim.status == "failed":
+        raise APIHTTPException(
+            HTTP_409_CONFLICT,
+            f"Previous request for this Idempotency-Key failed: {claim.error_message}",
+            code="IDEMPOTENCY_PREVIOUSLY_FAILED",
+        )
+    raise APIHTTPException(
+        HTTP_409_CONFLICT,
+        f"Previous request outcome is unknown ({claim.error_message}). Use a fresh Idempotency-Key if safe to re-run.",
+        code="IDEMPOTENCY_OUTCOME_UNKNOWN",
+    )
 
 
 def _client_groq_key(request: Request) -> str | None:
@@ -141,9 +293,10 @@ def require_auth(
     if AUTH_CREDENTIALS is None:
         return
     if credentials is None:
-        raise HTTPException(
+        raise APIHTTPException(
             status_code=401,
             detail="Unauthorized",
+            code="UNAUTHORIZED",
             headers={"WWW-Authenticate": "Basic realm=resume-optimizer"},
         )
     user, password = AUTH_CREDENTIALS
@@ -152,9 +305,10 @@ def require_auth(
     pass_ok = secrets.compare_digest(credentials.password.encode("utf-8"),
                                      password.encode("utf-8"))
     if not (user_ok and pass_ok):
-        raise HTTPException(
+        raise APIHTTPException(
             status_code=401,
             detail="Unauthorized",
+            code="UNAUTHORIZED",
             headers={"WWW-Authenticate": "Basic realm=resume-optimizer"},
         )
 
@@ -163,17 +317,25 @@ def _sse_line(event: str, payload: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _wrapped_pipeline(gen, temp_paths: list[str]):
-    """Queues one pipeline run and cleans up temp upload files afterwards.
+def _wrapped_pipeline(
+    gen,
+    temp_paths: list[str],
+    *,
+    idempotency_key: str | None = None,
+    terminal_event: str | None = None,
+):
+    """Queues one pipeline run, updates optional idempotency record, and cleans temp uploads.
 
     Queue semantics mirror the retired Gradio queue: max 5 waiters, runs
     strictly one at a time. Client-visible wait happens as regular status
     events. On disconnect mid-stream the generator is closed: the finally
-    blocks release the run lock and delete temp files (the pipeline's LLM
-    spend, once started, completes as before).
+    blocks release the run lock, transition unresolved idempotency keys to
+    ``unknown``, and delete temp files.
     """
     global _QUEUE_LEN
     queued = False
+    terminal_recorded = False
+    store = default_workspace_store() if idempotency_key else None
     try:
         with _QUEUE_LOCK:
             if _QUEUE_LEN >= _QUEUE_MAX:
@@ -183,9 +345,14 @@ def _wrapped_pipeline(gen, temp_paths: list[str]):
                 queued = True
                 full = False
         if full:
+            msg = f"Pipeline queue is full ({_QUEUE_MAX} waiting). Try again shortly."
+            if idempotency_key and store is not None:
+                store.fail_idempotency_key(idempotency_key, msg)
+                terminal_recorded = True
             yield _sse_line("error", {
                 "type": "error",
-                "message": f"Pipeline queue is full ({_QUEUE_MAX} waiting). Try again shortly.",
+                "code": "QUEUE_FULL",
+                "message": msg,
             })
             return
 
@@ -199,18 +366,31 @@ def _wrapped_pipeline(gen, temp_paths: list[str]):
 
         _RUN_LOCK.acquire()
         try:
-            yield from (_sse_line(e["type"], e) for e in gen)
+            for event in gen:
+                etype = event.get("type")
+                if idempotency_key and store is not None and not terminal_recorded:
+                    if terminal_event and etype == terminal_event:
+                        store.complete_idempotency_key(idempotency_key, event)
+                        terminal_recorded = True
+                    elif etype == "error":
+                        store.fail_idempotency_key(
+                            idempotency_key,
+                            str(event.get("message") or "Pipeline error"),
+                        )
+                        terminal_recorded = True
+                yield _sse_line(etype, event)
         finally:
             _RUN_LOCK.release()
     finally:
+        if idempotency_key and store is not None and not terminal_recorded:
+            store.mark_idempotency_unknown(
+                idempotency_key,
+                "Request stream ended before completion.",
+            )
         if queued:
             with _QUEUE_LOCK:
                 _QUEUE_LEN = max(0, _QUEUE_LEN - 1)
-        for path in temp_paths:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        _cleanup_paths(temp_paths)
 
 
 _SSE_HEADERS = {
@@ -227,9 +407,11 @@ def _save_upload(upload: UploadFile) -> str:
     """
     suffix = Path(upload.filename or "").suffix.lower()
     if suffix not in _UPLOAD_SUFFIXES:
-        raise HTTPException(
+        raise APIHTTPException(
             HTTP_400_BAD_REQUEST,
-            "Unsupported resume file type (PDF or DOCX only).")
+            "Unsupported resume file type (PDF or DOCX only).",
+            code="UNSUPPORTED_FILE_TYPE",
+        )
     max_bytes = agent_config.MAX_PDF_BYTES
     upload_dir = agent_config.OUTPUT_UPLOAD_DIR
     upload_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -241,9 +423,11 @@ def _save_upload(upload: UploadFile) -> str:
             while chunk := upload.file.read(64 * 1024):
                 written += len(chunk)
                 if written > max_bytes:
-                    raise HTTPException(
+                    raise APIHTTPException(
                         HTTP_413_CONTENT_TOO_LARGE,
-                        f"Resume file exceeds the {max_bytes // (1024 * 1024)} MB limit.")
+                        f"Resume file exceeds the {max_bytes // (1024 * 1024)} MB limit.",
+                        code="PAYLOAD_TOO_LARGE",
+                    )
                 tmp.write(chunk)
         return tmp.name
     except BaseException:
@@ -256,28 +440,37 @@ def _save_upload(upload: UploadFile) -> str:
 
 def _validate_step_common(job_description: str, resume_text: str,
                           resume_file: UploadFile | None) -> tuple[str, str | None]:
-    """Validation ported from the Gradio step handlers (HTTP 400s)."""
+    """Validation ported from the Gradio step handlers (HTTP 400s / 413s)."""
     if not job_description or not job_description.strip():
-        raise HTTPException(HTTP_400_BAD_REQUEST,
-                            "Please provide a Job Description (text or URL).")
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "Please provide a Job Description (text or URL).",
+            code="MISSING_JOB_DESCRIPTION",
+        )
     # Item 8: HTTP-edge size caps - the pipeline already caps job_description
     # (runners._capped_job_description); cap the edge so oversized input is
     # rejected with 413 before any work starts.
     if len(job_description) > agent_config.MAX_JOB_CHARS:
-        raise HTTPException(
+        raise APIHTTPException(
             HTTP_413_CONTENT_TOO_LARGE,
             f"Job description exceeds the {agent_config.MAX_JOB_CHARS} "
-            "character limit.")
+            "character limit.",
+            code="PAYLOAD_TOO_LARGE",
+        )
     resume_path = _save_upload(resume_file) if resume_file else None
     if resume_path is None and not (resume_text or "").strip():
-        raise HTTPException(
+        raise APIHTTPException(
             HTTP_400_BAD_REQUEST,
-            "Please upload a resume PDF or paste your resume text.")
+            "Please upload a resume PDF or paste your resume text.",
+            code="MISSING_RESUME",
+        )
     if resume_path is None and len(resume_text) > agent_config.MAX_RESUME_CHARS:
-        raise HTTPException(
+        raise APIHTTPException(
             HTTP_413_CONTENT_TOO_LARGE,
             f"Resume text exceeds the {agent_config.MAX_RESUME_CHARS} "
-            "character limit.")
+            "character limit.",
+            code="PAYLOAD_TOO_LARGE",
+        )
     return job_description, resume_path
 
 
@@ -288,7 +481,31 @@ def _safeguard_session(session: str | None) -> str | None:
     try:
         return str(UUID(session))
     except ValueError as exc:
-        raise HTTPException(HTTP_400_BAD_REQUEST, "Invalid session id.") from exc
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "Invalid session id.",
+            code="INVALID_SESSION_ID",
+        ) from exc
+
+
+def _require_profile_enabled(store) -> None:
+    """Reject profile-store writes cleanly with 409 when local persistence is off."""
+    if not store._is_profile_enabled():
+        raise APIHTTPException(
+            HTTP_409_CONFLICT,
+            "Local profile storage is disabled.",
+            code="CONFLICT",
+        )
+
+
+def _require_application_exists(store, app_id: int) -> None:
+    """Ensure referenced ``source_app_id`` exists before writing to SQLite."""
+    if store.get_application(app_id) is None:
+        raise APIHTTPException(
+            HTTP_404_NOT_FOUND,
+            "Unknown application.",
+            code="UNKNOWN_APPLICATION",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +557,7 @@ def create_app() -> FastAPI:
     # docs/schema routes disabled: FastAPI's built-in docs do NOT inherit
     # app-level auth dependencies, so they would expose the API schema
     # unauthenticated. The Next.js BFF owns the public contract instead.
-    app = FastAPI(title="AI Resume Optimizer Agent API",
+    app = FastAPI(title="Canto API",
                   version="2.0.0",
                   docs_url=None,
                   redoc_url=None,
@@ -357,9 +574,49 @@ def create_app() -> FastAPI:
             "EXTENSION_ORIGINS", r"^chrome-extension://[a-p0-9]{32}$"),
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Idempotency-Replayed", "Retry-After"],
     )
 
-    @app.get("/api/v1/health")
+    @app.exception_handler(HTTPException)
+    async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+        code = (
+            exc.code
+            if isinstance(exc, APIHTTPException)
+            else _STATUS_DEFAULT_CODES.get(exc.status_code, "INTERNAL_ERROR")
+        )
+        details = exc.details if isinstance(exc, APIHTTPException) else None
+        message = str(exc.detail) if exc.detail is not None else code
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_error_body(code, message, details=details, detail=exc.detail),
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        errs = jsonable_encoder(exc.errors())
+        first = errs[0] if errs else None
+        summary = "Request validation failed."
+        if isinstance(first, dict) and first.get("msg"):
+            loc = ".".join(str(part) for part in (first.get("loc") or ()))
+            summary = f"{loc}: {first['msg']}" if loc else str(first["msg"])
+        return JSONResponse(
+            status_code=HTTP_422_UNPROCESSABLE_CONTENT,
+            content=_error_body("VALIDATION_ERROR", summary, details=errs, detail=errs),
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        traceback.print_exc()
+        msg = "An unexpected internal error occurred."
+        return JSONResponse(
+            status_code=500,
+            content=_error_body("INTERNAL_ERROR", msg, detail=msg),
+        )
+
+    @app.get("/api/v1/health", response_model=HealthResponse)
     def get_health(request: Request) -> dict:
         # BYOK clients verify THEIR key, not the server's (one cheap /models
         # call, zero generation tokens).
@@ -381,35 +638,56 @@ def create_app() -> FastAPI:
               resume_text: str = Form(""),
               resume_file: UploadFile | None = File(None),
               session: str = Form("")) -> StreamingResponse:
+        idem_key = _parse_idempotency_key(request)
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
-        session = _safeguard_session(session)
+        temp = [resume_path] if resume_path else []
+        try:
+            session = _safeguard_session(session)
+            if idem_key:
+                req_hash = _hash_step_request(
+                    "step1",
+                    {
+                        "job_description": job_description,
+                        "resume_text": "" if resume_path else resume_text,
+                        "session": session or "",
+                    },
+                    resume_path,
+                )
+                replay = _claim_or_replay_idempotency(
+                    idem_key, "step1", req_hash, temp, "done"
+                )
+                if replay is not None:
+                    return replay
+        except BaseException:
+            _cleanup_paths(temp)
+            raise
         gen = runners.stream_step1(job_description,
                                    runners.resolve_resume_source(resume_path, resume_text),
                                    session, groq_api_key=_client_groq_key(request))
-        temp = [resume_path] if resume_path else []
         return StreamingResponse(
-            _wrapped_pipeline(gen, temp),
+            _wrapped_pipeline(
+                gen, temp, idempotency_key=idem_key, terminal_event="done"
+            ),
             media_type="text/event-stream", headers=_SSE_HEADERS)
 
-    @app.post("/api/v1/review/classify")
-    def classify_review(payload: _ClassifyNotesRequest) -> dict:
+    @app.post("/api/v1/review/classify", response_model=ClassifyNotesResponse)
+    def classify_review(payload: ClassifyNotesRequest) -> dict:
         if len(payload.free_text or "") > agent_config.MAX_NOTES_CHARS:
-            raise HTTPException(
+            raise APIHTTPException(
                 HTTP_413_CONTENT_TOO_LARGE,
                 f"Notes exceed the {agent_config.MAX_NOTES_CHARS} character limit.",
+                code="PAYLOAD_TOO_LARGE",
             )
         if len(payload.chip_labels) > 200:
-            raise HTTPException(
+            raise APIHTTPException(
                 HTTP_400_BAD_REQUEST,
                 "chip_labels exceeds the 200 item limit.",
+                code="INVALID_INPUT",
             )
         parsed_overrides: dict[int, str] = {}
         for k, v in (payload.overrides or {}).items():
-            try:
-                parsed_overrides[int(k)] = v
-            except (TypeError, ValueError):
-                continue
+            parsed_overrides[int(k)] = v
         lines = classify_note_lines(
             payload.free_text,
             payload.chip_labels,
@@ -426,34 +704,75 @@ def create_app() -> FastAPI:
               review_decisions: str = Form(""),
               session: str = Form(""),
               resume_theme: str = Form(""),
-              target_pages: int = Form(0),
-              include_diff: str = Query("")) -> StreamingResponse:
-        # BB1 Phase B (PB3): include_diff=original asks the server to echo the
-        # PARSED original resume in the result payload - DiffView then works
-        # for uploads too (the SPA never parsed PDFs client-side).
-        # resume_theme (round 14): the resume look (classic | serif |
-        # modern); empty = the RESUME_THEME env knob, else the default.
+              target_pages: int = Form(0, ge=0, le=2),
+              include_diff: str = Query(""),
+              include_diff_form: str = Form("", alias="include_diff")) -> StreamingResponse:
+        # BB1 Phase B (PB3): include_diff=original (accepted via query OR form
+        # so multipart clients never drift) asks the server to echo the PARSED
+        # original resume in the result payload.
+        # resume_theme (round 14): the resume look (classic | serif | modern);
+        # empty = the RESUME_THEME env knob, else the default.
+        idem_key = _parse_idempotency_key(request)
+        effective_include_diff = (include_diff or include_diff_form or "").strip()
+        if effective_include_diff not in ("", "original"):
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT,
+                "include_diff must be 'original' or omitted.",
+                code="VALIDATION_ERROR",
+            )
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
-        # Item 8: HTTP-edge cap on the step-2 notes text.
-        if len(notes or "") > agent_config.MAX_NOTES_CHARS:
-            raise HTTPException(
-                HTTP_413_CONTENT_TOO_LARGE,
-                f"Notes exceed the {agent_config.MAX_NOTES_CHARS} character limit.")
-        if len(review_decisions or "") > agent_config.MAX_NOTES_CHARS * 2:
-            raise HTTPException(
-                HTTP_413_CONTENT_TOO_LARGE,
-                "review_decisions payload exceeds character limit.",
-            )
+        temp = [resume_path] if resume_path else []
         try:
-            parsed_decisions = (
-                parse_review_decisions(review_decisions)
-                if (review_decisions or "").strip()
-                else None
-            )
-        except ValueError as exc:
-            raise HTTPException(HTTP_400_BAD_REQUEST, str(exc)) from None
-        session = _safeguard_session(session)
+            # Item 8: HTTP-edge cap on the step-2 notes text.
+            if len(notes or "") > agent_config.MAX_NOTES_CHARS:
+                raise APIHTTPException(
+                    HTTP_413_CONTENT_TOO_LARGE,
+                    f"Notes exceed the {agent_config.MAX_NOTES_CHARS} character limit.",
+                    code="PAYLOAD_TOO_LARGE",
+                )
+            if len(review_decisions or "") > agent_config.MAX_NOTES_CHARS * 2:
+                raise APIHTTPException(
+                    HTTP_413_CONTENT_TOO_LARGE,
+                    "review_decisions payload exceeds character limit.",
+                    code="PAYLOAD_TOO_LARGE",
+                )
+            try:
+                parsed_decisions = (
+                    parse_review_decisions(review_decisions)
+                    if (review_decisions or "").strip()
+                    else None
+                )
+            except ValueError as exc:
+                raise APIHTTPException(
+                    HTTP_400_BAD_REQUEST,
+                    str(exc),
+                    code="INVALID_REVIEW_DECISIONS",
+                ) from None
+            session = _safeguard_session(session)
+            if idem_key:
+                req_hash = _hash_step_request(
+                    "step2",
+                    {
+                        "job_description": job_description,
+                        "resume_text": "" if resume_path else resume_text,
+                        "notes": notes,
+                        "review_decisions": review_decisions,
+                        "session": session or "",
+                        "resume_theme": resume_theme,
+                        "target_pages": target_pages,
+                        "include_diff": effective_include_diff,
+                    },
+                    resume_path,
+                )
+                replay = _claim_or_replay_idempotency(
+                    idem_key, "step2", req_hash, temp, "result"
+                )
+                if replay is not None:
+                    return replay
+        except BaseException:
+            _cleanup_paths(temp)
+            raise
         step2_params = inspect.signature(runners.stream_step2).parameters
         accepts_varkw = any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in step2_params.values()
@@ -466,12 +785,13 @@ def create_app() -> FastAPI:
         gen = runners.stream_step2(job_description,
                                    runners.resolve_resume_source(resume_path, resume_text),
                                    notes, session, groq_api_key=_client_groq_key(request),
-                                   include_original=include_diff == "original",
+                                   include_original=effective_include_diff == "original",
                                    resume_theme=resume_theme,
                                    **stream_kwargs)
-        temp = [resume_path] if resume_path else []
         return StreamingResponse(
-            _wrapped_pipeline(gen, temp),
+            _wrapped_pipeline(
+                gen, temp, idempotency_key=idem_key, terminal_event="result"
+            ),
             media_type="text/event-stream", headers=_SSE_HEADERS)
 
     @app.get("/api/v1/artifacts/{session}/{kind}")
@@ -479,20 +799,30 @@ def create_app() -> FastAPI:
         try:
             UUID(session)
         except ValueError:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown session.") from None
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown session.", code="UNKNOWN_SESSION"
+            ) from None
         if kind not in ARTIFACT_KIND_STATE_KEYS:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown artifact kind.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND,
+                "Unknown artifact kind.",
+                code="UNKNOWN_ARTIFACT_KIND",
+            )
         base = (agent_config.OUTPUT_ROOT / session).resolve()
         candidate = (base / Path(file).name).resolve()
         if (not base.is_dir() or candidate.parent != base
                 or not candidate.is_file()):
-            raise HTTPException(HTTP_404_NOT_FOUND, "Artifact not available.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND,
+                "Artifact not available.",
+                code="ARTIFACT_NOT_AVAILABLE",
+            )
         content_type = _ARTIFACT_CONTENT_TYPES.get(
             candidate.suffix.lower(), "application/octet-stream")
         return FileResponse(candidate, media_type=content_type,
                             filename=candidate.name)
 
-    @app.get("/api/v1/runs/{session}")
+    @app.get("/api/v1/runs/{session}", response_model=RunStatusResponse)
     def get_run(session: str) -> dict:
         """MR3 reattach contract: the durable status of a session's latest
         run (status / last step / error / step-1 chips / the full result
@@ -501,43 +831,181 @@ def create_app() -> FastAPI:
         try:
             UUID(session)
         except ValueError:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown session.") from None
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown session.", code="UNKNOWN_SESSION"
+            ) from None
         row = default_workspace_store().get_run(session)
         if row is None:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown session.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown session.", code="UNKNOWN_SESSION"
+            )
         return row
 
     # BB1 Phase A: the persistent profile store - application history with
     # their optimization attempts (auto-recorded on every completed run).
 
-    @app.get("/api/v1/applications")
-    def list_applications(limit: int = Query(default=50, ge=1, le=200)) -> dict:
-        """Newest-first application summaries (no resume/job text - the
-        detail endpoint carries it). Empty list when recording is off."""
-        return {"applications": default_workspace_store().list_applications(limit)}
+    @app.get("/api/v1/applications", response_model=ApplicationListResponse)
+    def list_applications(
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        status: ApplicationStatusFilter | None = Query(default=None),
+    ) -> dict:
+        """Paginated newest-first application summaries (optional status filter).
 
-    @app.get("/api/v1/applications/{app_id}")
-    def get_application(app_id: int) -> dict:
-        """One application: its evidence texts plus every recorded run
-        (newest first, result payloads parsed) - the Fit history data."""
+        Returns ``applications`` alongside ``pagination`` metadata (``limit``,
+        ``offset``, ``total_items``, ``has_more``). Empty when recording is off.
+        """
+        items, total_items = default_workspace_store().list_applications_page(
+            limit=limit, offset=offset, status=status
+        )
+        return {
+            "applications": items,
+            "pagination": {
+                "limit": limit,
+                "offset": offset,
+                "total_items": total_items,
+                "has_more": (offset + len(items)) < total_items,
+            },
+        }
+
+    @app.post(
+        "/api/v1/applications",
+        status_code=HTTP_201_CREATED,
+        response_model=ApplicationSummaryResponse,
+    )
+    def create_application(payload: CreateApplicationRequest) -> JSONResponse:
+        """Bookmark a job description as a ``saved`` chapter (deduped by JD)."""
+        if len(payload.job_text) > agent_config.MAX_JOB_CHARS:
+            raise APIHTTPException(
+                HTTP_413_CONTENT_TOO_LARGE,
+                f"Job Description exceeds the {agent_config.MAX_JOB_CHARS:,} character limit.",
+                code="PAYLOAD_TOO_LARGE",
+            )
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        row, created = store.save_application_bookmark(
+            payload.job_text, title=payload.title, note=payload.note
+        )
+        return JSONResponse(
+            status_code=HTTP_201_CREATED if created else 200,
+            content=ApplicationSummaryResponse.model_validate(row).model_dump(),
+        )
+
+    @app.get("/api/v1/applications/{app_id}", response_model=ApplicationDetailResponse)
+    def get_application(app_id: int = FastAPIPath(..., ge=1)) -> dict:
+        """One application: public evidence texts plus every recorded run
+        (newest first, result payloads parsed) - omits internal hashes."""
         row = default_workspace_store().get_application(app_id)
         if row is None:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown application.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            )
         return row
 
-    @app.delete("/api/v1/applications/{app_id}")
-    def delete_application(app_id: int) -> dict:
+    @app.patch("/api/v1/applications/{app_id}", response_model=ApplicationSummaryResponse)
+    def update_application(
+        payload: UpdateApplicationRequest,
+        app_id: int = FastAPIPath(..., ge=1),
+    ) -> dict:
+        """Update an application's stage and/or personal note."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        row = store.update_application(
+            app_id, status=payload.status, note=payload.note
+        )
+        if row is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            )
+        return row
+
+    @app.delete("/api/v1/applications/{app_id}", response_model=DeleteApplicationResponse)
+    def delete_application(app_id: int = FastAPIPath(..., ge=1)) -> dict:
         if not default_workspace_store().delete_application(app_id):
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown application.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            )
         return {"deleted": app_id}
 
-    @app.delete("/api/v1/data")
+    @app.get("/api/v1/journey/insights", response_model=JourneyInsightsResponse)
+    def get_journey_insights() -> dict:
+        """Aggregate weekly effort, stage distribution, and recurring field gaps."""
+        return default_workspace_store().get_journey_insights()
+
+    @app.get("/api/v1/vault", response_model=ProofItemListResponse)
+    def list_vault_items(
+        q: str = Query(default="", max_length=200),
+        skill: str = Query(default="", max_length=120),
+    ) -> dict:
+        """List Proof Vault stories newest-first, optionally filtered by query or skill."""
+        return {"items": default_workspace_store().list_proof_items(q=q, skill=skill)}
+
+    @app.post(
+        "/api/v1/vault",
+        status_code=HTTP_201_CREATED,
+        response_model=ProofItemResponse,
+    )
+    def create_vault_item(payload: ProofItemCreateRequest) -> dict:
+        """Create a Proof Vault story, deduping exact stripped ``(title, story)`` pairs."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if payload.source_app_id is not None:
+            _require_application_exists(store, payload.source_app_id)
+        return store.create_proof_item(
+            payload.title,
+            payload.story,
+            payload.skills,
+            source_app_id=payload.source_app_id,
+        )
+
+    @app.post("/api/v1/vault/match", response_model=VaultMatchResponse)
+    def match_vault_items(payload: VaultMatchRequest) -> dict:
+        """Match Proof Vault stories deterministically against gap labels."""
+        return {
+            "matches": default_workspace_store().match_proof_items_to_gaps(
+                payload.gap_labels
+            )
+        }
+
+    @app.patch("/api/v1/vault/{item_id}", response_model=ProofItemResponse)
+    def update_vault_item(
+        payload: ProofItemUpdateRequest,
+        item_id: int = FastAPIPath(..., ge=1),
+    ) -> dict:
+        """Partially update an existing Proof Vault story."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if payload.source_app_id is not None:
+            _require_application_exists(store, payload.source_app_id)
+        row = store.update_proof_item(
+            item_id,
+            title=payload.title,
+            story=payload.story,
+            skills=payload.skills,
+            source_app_id=payload.source_app_id,
+        )
+        if row is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown proof item.", code="UNKNOWN_PROOF_ITEM"
+            )
+        return row
+
+    @app.delete("/api/v1/vault/{item_id}", response_model=DeleteProofItemResponse)
+    def delete_vault_item(item_id: int = FastAPIPath(..., ge=1)) -> dict:
+        """Delete one Proof Vault story."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if not store.delete_proof_item(item_id):
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown proof item.", code="UNKNOWN_PROOF_ITEM"
+            )
+        return {"deleted": item_id}
+
+    @app.delete("/api/v1/data", response_model=DeleteAllDataResponse)
     def delete_all_data() -> dict:
-        """Item 7: 'delete everything' - applications + runs (profile,
-        runs.sqlite3 ledger, checkpointer threads) + artifact dirs (WAL
-        residue cleaned). Local trace copies (traces/, new-traces/,
-        langsmith_export/) are NOT touched - they are audit exports, not
-        app data. Requires auth when APP_AUTH_* is enabled."""
+        """Item 7: 'delete everything' - proof items + applications + runs + idempotency
+        cache + checkpointer threads + artifact dirs. Local trace copies (traces/,
+        new-traces/, langsmith_export/) are audit exports and stay untouched."""
         return default_workspace_store().delete_all_data()
 
     # BB1 Phase B (PB2): history re-download. Stored run text outlives the
@@ -553,24 +1021,41 @@ def create_app() -> FastAPI:
     }
 
     @app.get("/api/v1/applications/{app_id}/runs/{run_id}/artifacts/{kind}")
-    def regenerate_run_artifact(app_id: int, run_id: int, kind: str) -> FileResponse:
+    def regenerate_run_artifact(
+        kind: str,
+        app_id: int = FastAPIPath(..., ge=1),
+        run_id: int = FastAPIPath(..., ge=1),
+    ) -> FileResponse:
         export_key = _REGENERATE_KINDS.get(kind)
         if export_key is None:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown artifact kind.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND,
+                "Unknown artifact kind.",
+                code="UNKNOWN_ARTIFACT_KIND",
+            )
         status, run = default_workspace_store().get_run_for_app(app_id, run_id)
         if status == "missing_app":
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown application.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            )
         if status == "missing_run" or run is None:
-            raise HTTPException(HTTP_404_NOT_FOUND, "Unknown run.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown run.", code="UNKNOWN_RUN"
+            )
         # Item 8: per-app rate guard on regenerate. Ownership above is
         # already validated (app + run); the guard limits repeated
         # regenerate spam to one attempt per app per minute.
         with _REGEN_LIMITS_LOCK:
             last = _REGEN_LIMITS.get(app_id, 0.0)
-            if time.time() - last < _REGEN_LIMIT_PER_APP_SECONDS:
-                raise HTTPException(
+            elapsed = time.time() - last
+            if elapsed < _REGEN_LIMIT_PER_APP_SECONDS:
+                retry_after = max(1, math.ceil(_REGEN_LIMIT_PER_APP_SECONDS - elapsed))
+                raise APIHTTPException(
                     HTTP_429_TOO_MANY_REQUESTS,
-                    "Regenerate rate limit exceeded - try again shortly.")
+                    "Regenerate rate limit exceeded - try again shortly.",
+                    code="REGENERATE_RATE_LIMITED",
+                    headers={"Retry-After": str(retry_after)},
+                )
             _REGEN_LIMITS[app_id] = time.time()
         result = run.get("result") or {}
         optimized = result.get("optimized_resume") or ""
@@ -582,15 +1067,20 @@ def create_app() -> FastAPI:
             cover = ""
         needed_text = optimized if kind.startswith("resume-") else cover
         if not needed_text.strip():
-            raise HTTPException(
+            raise APIHTTPException(
                 HTTP_404_NOT_FOUND,
-                "Stored run text not available for regeneration.")
+                "Stored run text not available for regeneration.",
+                code="ARTIFACT_REGEN_UNAVAILABLE",
+            )
         request_dir = agent_config.OUTPUT_ROOT / str(uuid4())
         exported = export_documents(optimized, cover, request_dir)
         path = Path(exported.get(export_key) or "")
         if not path.is_file():
-            raise HTTPException(
-                HTTP_404_NOT_FOUND, "Artifact could not be regenerated.")
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND,
+                "Artifact could not be regenerated.",
+                code="ARTIFACT_REGEN_UNAVAILABLE",
+            )
         content_type = _ARTIFACT_CONTENT_TYPES.get(
             path.suffix.lower(), "application/octet-stream")
         return FileResponse(path, media_type=content_type,
@@ -607,4 +1097,4 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
-__all__ = ["app", "create_app", "require_auth", "runners"]
+__all__ = ["APIHTTPException", "app", "create_app", "require_auth", "runners"]

@@ -1,0 +1,425 @@
+"""Typed HTTP/SSE API contracts for the Job Application Optimizer server boundary.
+
+Imports only stdlib and ``pydantic`` so boundary validation and response serialization
+stay independent of LangGraph/FastAPI internals.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+ErrorCode = Literal[
+    "INVALID_INPUT",
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+    "NOT_FOUND",
+    "CONFLICT",
+    "PAYLOAD_TOO_LARGE",
+    "VALIDATION_ERROR",
+    "RATE_LIMITED",
+    "INTERNAL_ERROR",
+    "QUEUE_FULL",
+    "PIPELINE_TIMEOUT",
+    "URL_IMPORT_BLOCKED",
+    "PIPELINE_ERROR",
+    "UNSUPPORTED_FILE_TYPE",
+    "MISSING_JOB_DESCRIPTION",
+    "MISSING_RESUME",
+    "INVALID_SESSION_ID",
+    "INVALID_REVIEW_DECISIONS",
+    "INVALID_IDEMPOTENCY_KEY",
+    "IDEMPOTENCY_KEY_REUSED",
+    "IDEMPOTENCY_KEY_IN_FLIGHT",
+    "IDEMPOTENCY_OUTCOME_UNKNOWN",
+    "IDEMPOTENCY_PREVIOUSLY_FAILED",
+    "UNKNOWN_SESSION",
+    "UNKNOWN_ARTIFACT_KIND",
+    "ARTIFACT_NOT_AVAILABLE",
+    "UNKNOWN_APPLICATION",
+    "UNKNOWN_RUN",
+    "UNKNOWN_PROOF_ITEM",
+    "REGENERATE_RATE_LIMITED",
+    "ARTIFACT_REGEN_UNAVAILABLE",
+]
+
+ApplicationStatusFilter = Literal[
+    "saved",
+    "tailored",
+    "applied",
+    "interviewing",
+    "offer",
+    "archived",
+    "active",
+    "rejected",
+]
+
+
+class APIErrorDetail(BaseModel):
+    """Machine-readable error object carried inside every JSON error response."""
+
+    code: str
+    message: str
+    details: Any = None
+
+
+class APIErrorEnvelope(BaseModel):
+    """Unified JSON error envelope; keeps ``detail`` for FastAPI client compatibility."""
+
+    error: APIErrorDetail
+    detail: Any = None
+
+
+class UrlImportConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    allowed_domains: list[str]
+
+
+class EdgeLimits(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    resume_chars: int
+    job_chars: int
+    notes_chars: int
+    pipeline_timeout_seconds: int
+
+
+class HealthResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    ok: bool | None
+    message: str
+    url_import: UrlImportConfig
+    limits: EdgeLimits
+
+
+class ClassifyNotesRequest(BaseModel):
+    free_text: str = ""
+    chip_labels: list[str] = Field(default_factory=list)
+    overrides: dict[str, Literal["experience", "gap"]] = Field(default_factory=dict)
+
+    @field_validator("chip_labels")
+    @classmethod
+    def _validate_chip_labels(cls, labels: list[str]) -> list[str]:
+        for idx, item in enumerate(labels):
+            if len(item) > 300:
+                raise ValueError(
+                    f"chip_labels[{idx}] exceeds the 300 character limit."
+                )
+        return labels
+
+    @field_validator("overrides")
+    @classmethod
+    def _validate_override_keys(
+        cls, overrides: dict[str, Literal["experience", "gap"]]
+    ) -> dict[str, Literal["experience", "gap"]]:
+        for key in overrides:
+            if not key.isdigit():
+                raise ValueError(
+                    f"Invalid override index {key!r}: must be a non-negative integer."
+                )
+        return overrides
+
+
+class ClassifiedNoteLineModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    index: int
+    raw: str
+    defaultClass: Literal["experience", "gap"]
+    effectiveClass: Literal["experience", "gap"]
+    overridden: bool
+    matchedGapTools: list[str]
+    requiresTruthConfirmation: bool
+
+
+class ClassifyNotesResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    lines: list[ClassifiedNoteLineModel]
+
+
+class RunStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    session: str
+    status: str
+    step: str = ""
+    error: str = ""
+    missing_skills: str = ""
+    result: dict[str, Any] | None = None
+    created_at: float
+    updated_at: float
+
+
+class PaginationMeta(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    limit: int
+    offset: int
+    total_items: int
+    has_more: bool
+
+
+class ApplicationSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    title: str
+    status: str
+    note: str = ""
+    applied_at: float | None = None
+    created_at: float
+    updated_at: float
+    attempts: int
+    best_score: float | None = None
+    last_run_at: float | None = None
+
+
+class ApplicationListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    applications: list[ApplicationSummaryResponse]
+    pagination: PaginationMeta
+
+
+class ArtifactRefResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str
+    filename: str = ""
+    url: str = ""
+
+
+class ApplicationRunResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    application_id: int | None = None
+    session: str
+    score: float
+    ats_percentage: float
+    llm_score: float
+    review_failed: int
+    result: dict[str, Any] | None = None
+    created_at: float
+    updated_at: float | None = None
+
+
+class ApplicationDetailResponse(BaseModel):
+    """Public application detail view; strips internal ``jd_hash`` and ``resume_hash``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    title: str
+    status: str
+    note: str = ""
+    applied_at: float | None = None
+    job_text: str
+    resume_text: str
+    cover_letter_text: str = ""
+    artifact_paths: list[ArtifactRefResponse] = Field(default_factory=list)
+    created_at: float
+    updated_at: float
+    runs: list[ApplicationRunResponse] = Field(default_factory=list)
+
+
+class CreateApplicationRequest(BaseModel):
+    """Bookmark-first application creation payload."""
+
+    title: str | None = Field(default=None, max_length=120)
+    job_text: str
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("job_text")
+    @classmethod
+    def _validate_job_text(cls, value: str) -> str:
+        if not (value or "").strip():
+            raise ValueError("job_text cannot be empty.")
+        return value
+
+
+class UpdateApplicationRequest(BaseModel):
+    """Partial application stage and/or personal note update."""
+
+    status: ApplicationStatusFilter | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class DeleteApplicationResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    deleted: int
+
+
+class DeleteAllDataResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    applications: int
+    proof_items: int = 0
+    ledger_rows: int
+    checkpoint_threads: int
+    artifact_dirs: int
+
+
+class WeeklyEffortResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    crafted_7d: int
+    applied_7d: int
+    stories_total: int
+    active_chapters: int
+
+
+class StageCountsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    saved: int
+    tailored: int
+    applied: int
+    interviewing: int
+    offer: int
+    archived: int
+
+
+class FieldGapInsightResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    skill: str
+    role_count: int
+    example_roles: list[str] = Field(default_factory=list)
+    covered_in_vault: bool
+
+
+class JourneyInsightsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    weekly_effort: WeeklyEffortResponse
+    stage_counts: StageCountsResponse
+    field_gaps: list[FieldGapInsightResponse] = Field(default_factory=list)
+
+
+def _validate_trimmed_text(value: str, field_name: str, *, max_length: int) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} cannot be empty.")
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} exceeds the {max_length} character limit.")
+    return cleaned
+
+
+def _validate_skills_list(skills: list[str]) -> list[str]:
+    for idx, item in enumerate(skills):
+        if len((item or "").strip()) > 120:
+            raise ValueError(f"skills[{idx}] exceeds the 120 character limit.")
+    return skills
+
+
+class ProofItemCreateRequest(BaseModel):
+    """Create a reusable Proof Vault story."""
+
+    title: str
+    story: str
+    skills: list[str] = Field(default_factory=list, max_length=20)
+    source_app_id: int | None = Field(default=None, ge=1)
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str) -> str:
+        return _validate_trimmed_text(value, "title", max_length=120)
+
+    @field_validator("story")
+    @classmethod
+    def _validate_story(cls, value: str) -> str:
+        return _validate_trimmed_text(value, "story", max_length=1500)
+
+    @field_validator("skills")
+    @classmethod
+    def _validate_skills(cls, skills: list[str]) -> list[str]:
+        return _validate_skills_list(skills)
+
+
+class ProofItemUpdateRequest(BaseModel):
+    """Partially update an existing Proof Vault story."""
+
+    title: str | None = None
+    story: str | None = None
+    skills: list[str] | None = Field(default=None, max_length=20)
+    source_app_id: int | None = Field(default=None, ge=1)
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_trimmed_text(value, "title", max_length=120)
+
+    @field_validator("story")
+    @classmethod
+    def _validate_story(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_trimmed_text(value, "story", max_length=1500)
+
+    @field_validator("skills")
+    @classmethod
+    def _validate_skills(cls, skills: list[str] | None) -> list[str] | None:
+        if skills is None:
+            return None
+        return _validate_skills_list(skills)
+
+
+class ProofItemResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    title: str
+    story: str
+    skills: list[str] = Field(default_factory=list)
+    source_app_id: int | None = None
+    created_at: float
+    updated_at: float
+
+
+class ProofItemListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    items: list[ProofItemResponse]
+
+
+class DeleteProofItemResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    deleted: int
+
+
+class VaultMatchRequest(BaseModel):
+    gap_labels: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("gap_labels")
+    @classmethod
+    def _validate_gap_labels(cls, labels: list[str]) -> list[str]:
+        for idx, item in enumerate(labels):
+            if len(item) > 300:
+                raise ValueError(
+                    f"gap_labels[{idx}] exceeds the 300 character limit."
+                )
+        return labels
+
+
+class VaultMatchItemResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    item: ProofItemResponse
+    matched_gaps: list[str] = Field(default_factory=list)
+
+
+class VaultMatchResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    matches: list[VaultMatchItemResponse]

@@ -1,0 +1,107 @@
+# Canto: HTTP & SSE API Contract (`/api/v1`)
+
+All JSON request/response schemas are enforced at the FastAPI boundary and defined in `server/schemas.py`, with matching TypeScript definitions in `frontend/src/types.ts` and client helpers in `frontend/src/api.ts`.
+
+Runtime schema routes (`/openapi.json`, `/docs`, `/redoc`) are intentionally disabled (`404`) because FastAPI's built-in docs routes do not inherit app-level Basic Auth dependencies (`tests/test_server.py:test_api_documentation_not_exposed`). This document and `server/schemas.py` serve as the authoritative contract.
+
+---
+
+## Authentication, Headers & CORS
+
+| Header | Direction | Purpose |
+|---|---|---|
+| `Authorization: Basic ...` | Request | Required on every `/api/v1/*` route when both `APP_AUTH_USERNAME` and `APP_AUTH_PASSWORD` are set. Missing/invalid credentials return `401 Unauthorized` (`UNAUTHORIZED`) with `WWW-Authenticate: Basic realm=resume-optimizer`. |
+| `X-Groq-Api-Key` | Request | Optional client-supplied (BYOK) Groq API key for per-request inference or health check (`<= 512` chars trimmed). Never persisted server-side. |
+| `Idempotency-Key` | Request | Optional unique per-intent key (`1..255` non-whitespace chars) on `POST /api/v1/step1` and `POST /api/v1/step2`. |
+| `Idempotency-Replayed` | Response (CORS exposed) | Set to `true` when an SSE response is replayed from a completed idempotent run without re-invoking the pipeline. |
+| `Retry-After` | Response (CORS exposed) | Present in seconds on `409 IDEMPOTENCY_KEY_IN_FLIGHT` (`5`) and `429 REGENERATE_RATE_LIMITED` (remaining cooldown seconds). |
+
+---
+
+## Unified Error Envelope
+
+Every non-2xx JSON error (`400`, `401`, `404`, `409`, `413`, `422`, `429`, `500`) uses one structure (`APIErrorEnvelope` in `server/schemas.py`), preserving `detail` for FastAPI compatibility alongside structured `error`:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "query.offset: Input should be greater than or equal to 0",
+    "details": [...]
+  },
+  "detail": [...]
+}
+```
+
+Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side only and return a generic message without internal details.
+
+### Error Codes (HTTP & SSE)
+
+| Code | Transport | Meaning |
+|---|---|---|
+| `UNAUTHORIZED` | HTTP `401` | Missing or invalid Basic Auth credentials |
+| `MISSING_JOB_DESCRIPTION` | HTTP `400` | `job_description` missing/blank |
+| `MISSING_RESUME` | HTTP `400` | Neither `resume_file` nor non-empty `resume_text` provided |
+| `UNSUPPORTED_FILE_TYPE` | HTTP `400` | Uploaded file extension is not `.pdf` or `.docx` |
+| `INVALID_SESSION_ID` | HTTP `400` | `session` is not a valid UUID |
+| `INVALID_REVIEW_DECISIONS` | HTTP `400` | `review_decisions` is malformed JSON or wrong shape |
+| `INVALID_IDEMPOTENCY_KEY` | HTTP `400` | `Idempotency-Key` header is blank or `> 255` chars |
+| `PAYLOAD_TOO_LARGE` | HTTP `413` | File (`> MAX_PDF_BYTES`), JD (`> MAX_JOB_CHARS`), resume (`> MAX_RESUME_CHARS`), or notes/decisions exceeded limits |
+| `VALIDATION_ERROR` | HTTP `422` / SSE | Schema/parameter validation failed |
+| `IDEMPOTENCY_KEY_REUSED` | HTTP `422` | Same `Idempotency-Key` reused with a different endpoint or payload SHA-256 |
+| `IDEMPOTENCY_KEY_IN_FLIGHT` | HTTP `409` | Concurrent duplicate request is still running (`Retry-After: 5`) |
+| `IDEMPOTENCY_PREVIOUSLY_FAILED` | HTTP `409` | Earlier request for this key ended in error; use a new key to retry |
+| `IDEMPOTENCY_OUTCOME_UNKNOWN` | HTTP `409` | Earlier request disconnected or server restarted mid-stream; inspect history or retry with a fresh key |
+| `CONFLICT` | HTTP `409` | Local profile storage is disabled (`PROFILE_DB_PATH=off`) |
+| `UNKNOWN_SESSION` | HTTP `404` | Session UUID invalid or not present on disk/ledger |
+| `UNKNOWN_APPLICATION` | HTTP `404` | Application id does not exist |
+| `UNKNOWN_RUN` | HTTP `404` | Run id does not belong to the specified application |
+| `UNKNOWN_PROOF_ITEM` | HTTP `404` | Proof Vault item id does not exist |
+| `UNKNOWN_ARTIFACT_KIND` | HTTP `404` | Unsupported artifact kind |
+| `ARTIFACT_NOT_AVAILABLE` | HTTP `404` | Artifact file missing or path traversal rejected |
+| `ARTIFACT_REGEN_UNAVAILABLE` | HTTP `404` | Stored run has no exportable text for the requested artifact |
+| `REGENERATE_RATE_LIMITED` | HTTP `429` | Per-application 60s regeneration cooldown active (`Retry-After` set) |
+| `QUEUE_FULL` | SSE `error` | Pipeline queue (`max 5` waiters) full |
+| `URL_IMPORT_BLOCKED` | SSE `error` | Non-HTTPS URL, disabled URL import, or host off `ALLOWED_JOB_URL_DOMAINS` |
+| `PIPELINE_TIMEOUT` | SSE `error` | Total run exceeded `MAX_PIPELINE_TIMEOUT_SECONDS` |
+| `PIPELINE_ERROR` | SSE `error` | Unhandled graph execution failure |
+| `INTERNAL_ERROR` | HTTP `500` | Unexpected unhandled server exception |
+
+---
+
+## Endpoints Overview (`/api/v1`)
+
+| Method & Path | Idempotent / Retry Safe | Request | Response (`200`) |
+|---|---|---|---|
+| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds } }` |
+| `POST /api/v1/review/classify` | Yes (pure function) | `ClassifyNotesRequest`: `{ free_text, chip_labels, overrides }` (`chip_labels <= 200`, each `<= 300` chars; `overrides` keys are non-negative integers, values `"experience" \| "gap"`) | `ClassifyNotesResponse`: `{ lines: ClassifiedNoteLineModel[] }` |
+| `POST /api/v1/step1` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, optional `session` (UUID); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `error` (`{ type, code, message }`), `done` (`{ type: "done", session, missing_skills, gap_items, gap_triage, ... }`) |
+| `POST /api/v1/step2` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, `notes`, `review_decisions` (JSON), `session`, `resume_theme`, `target_pages` (`0..2`), and `include_diff` (`""` or `"original"`, accepted via query `?include_diff=original` or form field); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `session`, `error` (`{ type, code, message }`), `result` (`{ type: "result", session, score, optimized_resume, cover_letter, ... }`) |
+| `GET /api/v1/runs/{session}` | Yes (`GET`) | Path `session` (UUID) | `RunStatusResponse`: durable run status & step-1/result snapshot (`runs.sqlite3`) |
+| `GET /api/v1/artifacts/{session}/{kind}?file=...` | Yes (`GET`) | Path `session` (UUID), `kind`, query `file` (basename) | Binary `FileResponse` (`application/pdf`, `.docx`, `.tex`, `.html`) |
+| `GET /api/v1/applications` | Yes (`GET`) | Query `limit` (`1..200`, default `50`), `offset` (`>= 0`, default `0`), `status` (`saved \| tailored \| applied \| interviewing \| offer \| archived \| active \| rejected`; `tailored` and `active` both match `tailored` and legacy `active` rows) | `ApplicationListResponse`: `{ applications: ApplicationSummaryResponse[], pagination: { limit, offset, total_items, has_more } }` (`ApplicationSummaryResponse` includes `note`, `applied_at`) |
+| `POST /api/v1/applications` | Deduped by normalized JD | `CreateApplicationRequest`: `{ title?: string (<= 120), job_text: string (non-blank, <= MAX_JOB_CHARS), note?: string (<= 1000) }` | `ApplicationSummaryResponse`: `201` when created as `saved`, `200` with existing `saved` row when normalized JD already exists (`409 CONFLICT` if profile storage is disabled) |
+| `GET /api/v1/applications/{app_id}` | Yes (`GET`) | Path `app_id` (`>= 1`) | `ApplicationDetailResponse` (strips internal `jd_hash` and `resume_hash`; includes `note`, `applied_at`, and `runs` newest-first) |
+| `PATCH /api/v1/applications/{app_id}` | Yes (partial update) | Path `app_id` (`>= 1`); `UpdateApplicationRequest`: `{ status?: saved \| tailored \| applied \| interviewing \| offer \| archived \| active \| rejected, note?: string (<= 1000) }` | `ApplicationSummaryResponse` (stamps `applied_at` once on first move to `applied`, `interviewing`, or `offer`; `404 UNKNOWN_APPLICATION` if missing; `409 CONFLICT` if profile storage is disabled) |
+| `DELETE /api/v1/applications/{app_id}` | Fails `404` on second delete | Path `app_id` (`>= 1`) | `DeleteApplicationResponse`: `{ deleted: app_id }` (wipes profile row + runs + checkpoints + artifact dirs) |
+| `GET /api/v1/journey/insights` | Yes (`GET`) | None | `JourneyInsightsResponse`: `{ weekly_effort: { crafted_7d, applied_7d, stories_total, active_chapters }, stage_counts: { saved, tailored, applied, interviewing, offer, archived }, field_gaps: [{ skill, role_count, example_roles, covered_in_vault }] }` |
+| `GET /api/v1/vault` | Yes (`GET`) | Query `q` (`<= 200` chars), `skill` (`<= 120` chars) | `ProofItemListResponse`: `{ items: ProofItemResponse[] }` (newest-first) |
+| `POST /api/v1/vault` | Safe retry for identical `(title, story)` | `ProofItemCreateRequest`: `{ title: string (1..120 trimmed), story: string (1..1500 trimmed), skills?: string[] (<= 20, each <= 120 trimmed chars), source_app_id?: int (>= 1) }` | `ProofItemResponse` (`201`; dedups exact stripped `(title, story)` pairs and returns existing row; `404 UNKNOWN_APPLICATION` if `source_app_id` missing; `409 CONFLICT` if profile storage is disabled) |
+| `POST /api/v1/vault/match` | Yes (deterministic) | `VaultMatchRequest`: `{ gap_labels: string[] (<= 100, each <= 300 chars) }` | `VaultMatchResponse`: `{ matches: [{ item: ProofItemResponse, matched_gaps: string[] }] }` |
+| `PATCH /api/v1/vault/{item_id}` | Yes (partial update) | Path `item_id` (`>= 1`); `ProofItemUpdateRequest`: `{ title?: string (1..120 trimmed), story?: string (1..1500 trimmed), skills?: string[] (<= 20, each <= 120 trimmed chars), source_app_id?: int (>= 1) }` | `ProofItemResponse` (`404 UNKNOWN_PROOF_ITEM` if missing; `404 UNKNOWN_APPLICATION` if `source_app_id` missing; `409 CONFLICT` if profile storage is disabled) |
+| `DELETE /api/v1/vault/{item_id}` | Fails `404` on second delete | Path `item_id` (`>= 1`) | `DeleteProofItemResponse`: `{ deleted: item_id }` (`404 UNKNOWN_PROOF_ITEM` if missing; `409 CONFLICT` if profile storage is disabled) |
+| `DELETE /api/v1/data` | Yes (idempotent `DELETE`) | None | `DeleteAllDataResponse`: `{ applications, proof_items, ledger_rows, checkpoint_threads, artifact_dirs }` (also clears `idempotency_keys`) |
+| `GET /api/v1/applications/{app_id}/runs/{run_id}/artifacts/{kind}` | Rate-limited (`1 / 60s / app`) | Path `app_id >= 1`, `run_id >= 1`, `kind` (`resume-pdf \| resume-docx \| resume-tex \| cover-pdf`) | Binary `FileResponse` regenerated from stored text |
+
+---
+
+## `Idempotency-Key` Protocol (`POST /api/v1/step1` & `POST /api/v1/step2`)
+
+1. **Key Ownership:** Clients derive one key per user submission intent (for example via `crypto.randomUUID()`), reuse it on double-clicks or network retries of that exact submission, and mint a new key when inputs change or when explicitly retrying after a failure.
+2. **Atomic Claim:** Claims execute inside a SQLite `BEGIN IMMEDIATE` transaction inserting into `idempotency_keys(key PRIMARY KEY, ...)` (`state = 'in_progress'`). `IntegrityError` deterministically resolves duplicates without check-then-act races.
+3. **Payload Guard:** Request fields plus a streamed SHA-256 digest of any uploaded `resume_file` are hashed into `request_hash`. Reusing a key with a different endpoint or payload fails loudly with `422 IDEMPOTENCY_KEY_REUSED`.
+4. **Three Outcomes (Success, Failure, Unknown):**
+   - Terminal `"done"` / `"result"` transitions the row to `state = 'succeeded'` and caches the terminal event JSON so retries replay it with `Idempotency-Replayed: true` and zero additional LLM calls.
+   - Terminal `"error"` transitions the row to `state = 'failed'` (`409 IDEMPOTENCY_PREVIOUSLY_FAILED`).
+   - Mid-stream disconnects (`GeneratorExit`), unexpected crashes, or server restarts (`recover_interrupted_runs()`) transition `in_progress` rows to `state = 'unknown'` (`409 IDEMPOTENCY_OUTCOME_UNKNOWN`).
+5. **Retention & Privacy Wipe:** Keys default to `IDEMPOTENCY_RETENTION_HOURS = 168` (7 days), are pruned alongside expired runs, and are purged immediately by `DELETE /api/v1/data`.
