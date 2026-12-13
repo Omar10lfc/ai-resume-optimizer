@@ -222,6 +222,7 @@ def test_workspace_store_isolated_4store_delete_and_wipe(tmp_path):
     summary = store.delete_all_data()
     assert summary == {
         "applications": 1,
+        "proof_items": 0,
         "ledger_rows": 1,
         "checkpoint_threads": 3,
         "artifact_dirs": 1,

@@ -52,15 +52,17 @@ def test_versioned_migration_table_in_stores(tmp_path, monkeypatch):
     checkpointer = graphs._create_checkpointer()
     assert getattr(checkpointer, "conn", None) is not None
     checkpointer.conn.close()
-    for p in (profile, runs, ckpt):
-        assert db_schema_version(p) == 1, p
+    for p, expected_version in ((profile, 2), (runs, 2), (ckpt, 1)):
+        assert db_schema_version(p) == expected_version, p
         conn = sqlite3.connect(str(p))
         try:
             row = conn.execute(
-                "SELECT version, applied_at FROM _migrations").fetchone()
+                "SELECT version, applied_at FROM _migrations WHERE version = ?",
+                (expected_version,),
+            ).fetchone()
         finally:
             conn.close()
-        assert row[0] == 1 and row[1]
+        assert row is not None and row[0] == expected_version and row[1]
 
 
 def test_backup_restore_roundtrip(tmp_path, monkeypatch):
@@ -76,6 +78,16 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
                                            "optimized_resume": "X"})
     assert run_id is not None
     app_id = store.list_applications()[0]["id"]
+    updated = store.update_application(
+        app_id, status="applied", note="Strong culture fit"
+    )
+    assert updated is not None and updated["applied_at"] is not None
+    proof = store.create_proof_item(
+        "API latency cut",
+        "Reduced checkout latency by 40% with Redis caching.",
+        ["Redis", "Python"],
+        source_app_id=app_id,
+    )
     store.start_run("sess-bk1", "step2")
     assert store.get_run("sess-bk1") is not None
     # Backup via the script.
@@ -88,7 +100,7 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     assert set(manifest["stores"]) >= {"profile", "runs"}
     assert (backup_dir / "profile.sqlite3").exists()
     assert (backup_dir / "runs.sqlite3").exists()
-    assert manifest["stores"]["profile"]["schema_version"] == 1
+    assert manifest["stores"]["profile"]["schema_version"] == 2
     # Wipe the live files (the reads above recreated profile, as the app
     # would, so --force below overwrites it).
     profile.unlink(missing_ok=True)
@@ -100,6 +112,14 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     detail = store.get_application(app_id)
     assert detail is not None
     assert detail["resume_text"] == "Resume"
+    assert detail["status"] == "applied"
+    assert detail["note"] == "Strong culture fit"
+    assert detail["applied_at"] is not None
+    restored_proof = store.list_proof_items()
+    assert len(restored_proof) == 1
+    assert restored_proof[0]["id"] == proof["id"]
+    assert restored_proof[0]["title"] == "API latency cut"
+    assert restored_proof[0]["skills"] == ["Redis", "Python"]
     assert store.get_run("sess-bk1") is not None
-    assert db_schema_version(profile) == 1
-    assert db_schema_version(runs) == 1
+    assert db_schema_version(profile) == 2
+    assert db_schema_version(runs) == 2

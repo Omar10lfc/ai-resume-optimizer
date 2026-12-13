@@ -9,24 +9,82 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator, Protocol
+from typing import Callable, Iterator, Literal, Protocol
 
 from agent import config as agent_config
 from agent.db_utils import ensure_db_migrations, remove_wal_residue
 
 
-_RUNS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    session       TEXT PRIMARY KEY,
-    status        TEXT NOT NULL,
-    step          TEXT NOT NULL DEFAULT '',
-    error         TEXT NOT NULL DEFAULT '',
-    missing_skills TEXT NOT NULL DEFAULT '',
-    result_json   TEXT,
-    created_at    REAL NOT NULL,
-    updated_at    REAL NOT NULL
+_RUNS_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS runs (
+        session       TEXT PRIMARY KEY,
+        status        TEXT NOT NULL,
+        step          TEXT NOT NULL DEFAULT '',
+        error         TEXT NOT NULL DEFAULT '',
+        missing_skills TEXT NOT NULL DEFAULT '',
+        result_json   TEXT,
+        created_at    REAL NOT NULL,
+        updated_at    REAL NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+        key           TEXT PRIMARY KEY,
+        endpoint      TEXT NOT NULL,
+        request_hash  TEXT NOT NULL,
+        state         TEXT NOT NULL,
+        response_json TEXT,
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at    REAL NOT NULL,
+        updated_at    REAL NOT NULL,
+        expires_at    REAL NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_idempotency_expires
+        ON idempotency_keys(expires_at)
+    """,
 )
+
+
+@dataclass(frozen=True)
+class IdempotencyClaim:
+    """Outcome of atomically claiming a client ``Idempotency-Key``."""
+
+    status: Literal[
+        "acquired",
+        "payload_mismatch",
+        "in_progress",
+        "succeeded",
+        "failed",
+        "unknown",
+    ]
+    response: dict | None = None
+    error_message: str = ""
+
+ALLOWED_APPLICATION_STATUSES = frozenset({
+    "saved",
+    "tailored",
+    "applied",
+    "interviewing",
+    "offer",
+    "archived",
+    "active",
+    "rejected",
+})
+APPLIED_STAGE_STATUSES = frozenset({"applied", "interviewing", "offer"})
+
+_APPLICATION_SUMMARY_SELECT = """
+    SELECT a.id, a.title, a.status, a.note, a.applied_at,
+           a.created_at, a.updated_at,
+           COUNT(r.id)       AS attempts,
+           MAX(r.score)      AS best_score,
+           MAX(r.created_at) AS last_run_at
+    FROM applications a LEFT JOIN runs r
+      ON r.application_id = a.id
 """
 
 _PROFILE_SCHEMA = """
@@ -37,7 +95,9 @@ CREATE TABLE IF NOT EXISTS applications (
     title       TEXT NOT NULL DEFAULT '',
     job_text    TEXT NOT NULL DEFAULT '',
     resume_text TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'active',
+    status      TEXT NOT NULL DEFAULT 'tailored',
+    note        TEXT NOT NULL DEFAULT '',
+    applied_at  REAL,
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
     cover_letter_text TEXT NOT NULL DEFAULT '',
@@ -59,6 +119,17 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_application
     ON runs(application_id, created_at);
+CREATE TABLE IF NOT EXISTS proof_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT NOT NULL,
+    story         TEXT NOT NULL,
+    skills_json   TEXT NOT NULL DEFAULT '[]',
+    source_app_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proof_items_updated
+    ON proof_items(updated_at DESC);
 """
 
 
@@ -95,19 +166,133 @@ def connect_sqlite(
 
 
 def _migrate_applications(conn: sqlite3.Connection) -> None:
-    """Add submitted-materials archive columns onto pre-archive databases."""
+    """Idempotently add archive, note, and applied_at columns onto legacy databases."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)")}
-    defaults = {"cover_letter_text": "''", "artifact_paths": "'[]'"}
-    for name in ("cover_letter_text", "artifact_paths"):
+    migrations = (
+        ("cover_letter_text", "TEXT NOT NULL DEFAULT ''"),
+        ("artifact_paths", "TEXT NOT NULL DEFAULT '[]'"),
+        ("note", "TEXT NOT NULL DEFAULT ''"),
+        ("applied_at", "REAL"),
+    )
+    for name, col_def in migrations:
         if name in columns:
             continue
         try:
-            conn.execute(
-                f"ALTER TABLE applications ADD COLUMN {name}"
-                f" TEXT NOT NULL DEFAULT {defaults[name]}"
-            )
+            conn.execute(f"ALTER TABLE applications ADD COLUMN {name} {col_def}")
         except sqlite3.Error:
             pass
+
+
+def _status_filter_clause(status: str | None) -> tuple[str, tuple]:
+    """Build SQL WHERE clause using alias ``a`` with ``tailored``/``active`` aliasing."""
+    if status is None:
+        return "", ()
+    if status in ("tailored", "active"):
+        return "WHERE a.status IN ('tailored', 'active') ", ()
+    return "WHERE a.status = ? ", (status,)
+
+
+def _fetch_application_summary(
+    conn: sqlite3.Connection, app_id: int
+) -> dict | None:
+    """Fetch public summary projection for one application row."""
+    row = conn.execute(
+        f"{_APPLICATION_SUMMARY_SELECT} WHERE a.id = ? GROUP BY a.id",
+        (app_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _normalize_skills(skills: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Trim, drop blanks, case-insensitively deduplicate, and cap at 20 skills."""
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in skills or ():
+        item = str(raw).strip()
+        if not item:
+            continue
+        key = item.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(item)
+        if len(cleaned) >= 20:
+            break
+    return cleaned
+
+
+def _parse_skills_json(raw) -> list[str]:
+    """Parse ``proof_items.skills_json`` tolerantly."""
+    try:
+        rows = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [str(item).strip() for item in rows if str(item).strip()]
+
+
+def _proof_row_to_dict(row: sqlite3.Row) -> dict:
+    """Project a ``proof_items`` row to its public dict representation."""
+    return {
+        "id": int(row["id"]),
+        "title": str(row["title"]),
+        "story": str(row["story"]),
+        "skills": _parse_skills_json(row["skills_json"]),
+        "source_app_id": row["source_app_id"],
+        "created_at": float(row["created_at"]),
+        "updated_at": float(row["updated_at"]),
+    }
+
+
+def _normalize_gap_term(term: object) -> str:
+    return " ".join(str(term or "").strip().lower().split())
+
+
+def _extract_app_gap_terms(result: dict) -> set[str]:
+    """Collect normalized unique missing terms from one run result payload."""
+    terms: set[str] = set()
+    req_matches = result.get("requirement_matches")
+    if isinstance(req_matches, list) and req_matches:
+        for row in req_matches:
+            if not isinstance(row, dict):
+                continue
+            missing_list = row.get("missing")
+            if isinstance(missing_list, (list, tuple)):
+                for missing in missing_list:
+                    norm = _normalize_gap_term(missing)
+                    if norm:
+                        terms.add(norm)
+        return terms
+    gap_potentials = result.get("gap_potentials")
+    if isinstance(gap_potentials, list):
+        for gap in gap_potentials:
+            if not isinstance(gap, dict):
+                continue
+            norm = _normalize_gap_term(gap.get("label"))
+            if norm:
+                terms.add(norm)
+    return terms
+
+
+def _empty_journey_insights() -> dict:
+    return {
+        "weekly_effort": {
+            "crafted_7d": 0,
+            "applied_7d": 0,
+            "stories_total": 0,
+            "active_chapters": 0,
+        },
+        "stage_counts": {
+            "saved": 0,
+            "tailored": 0,
+            "applied": 0,
+            "interviewing": 0,
+            "offer": 0,
+            "archived": 0,
+        },
+        "field_gaps": [],
+    }
 
 
 def _hash_text(text: str) -> str:
@@ -232,16 +417,31 @@ class WorkspaceStore:
     # ------------------------------------------------------------------
 
     def connect_runs(self) -> sqlite3.Connection:
-        return connect_sqlite(self._runs_db_path(), (_RUNS_SCHEMA,), schema_version=1)
+        return connect_sqlite(self._runs_db_path(), _RUNS_SCHEMA, schema_version=2)
 
     def connect_profile(self) -> sqlite3.Connection:
         return connect_sqlite(
             self._profile_db_path(),
             _PROFILE_SCHEMA.split(";"),
-            schema_version=1,
+            schema_version=2,
             migrate_fn=_migrate_applications,
             foreign_keys=True,
         )
+
+    @contextmanager
+    def _profile_write_tx(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect_profile()
+        try:
+            conn.isolation_level = None
+            self._begin_write(conn)
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------
     # Runs ledger (transient per-session run status & recovery snapshot)
@@ -330,13 +530,15 @@ class WorkspaceStore:
         print("[Runs] ledger write still locked after retries (non-fatal).")
 
     def start_run(self, session: str, step: str) -> None:
-        """Open a run row and purge expired rows older than the retention window."""
-        cutoff = time.time() - self._retention_hours() * 3600
+        """Open a run row and purge expired run/idempotency rows."""
+        now = time.time()
+        cutoff = now - self._retention_hours() * 3600
         try:
             conn = self.connect_runs()
             try:
                 with conn:
                     conn.execute("DELETE FROM runs WHERE created_at < ?", (cutoff,))
+                    conn.execute("DELETE FROM idempotency_keys WHERE expires_at <= ?", (now,))
             finally:
                 conn.close()
         except Exception as exc:
@@ -384,8 +586,9 @@ class WorkspaceStore:
         return data
 
     def recover_interrupted_runs(self) -> int:
-        """Mark leftover ``running`` rows failed on startup while preserving ``awaiting_notes``."""
+        """Mark leftover ``running`` rows failed and in-flight idempotency keys unknown."""
         try:
+            now = time.time()
             conn = self.connect_runs()
             try:
                 with conn:
@@ -393,7 +596,13 @@ class WorkspaceStore:
                         "UPDATE runs SET status = 'failed',"
                         " error = 'Interrupted by a backend restart - run Step 2 again.',"
                         " updated_at = ? WHERE status = 'running'",
-                        (time.time(),),
+                        (now,),
+                    )
+                    conn.execute(
+                        "UPDATE idempotency_keys SET state = 'unknown',"
+                        " error_message = 'Interrupted by a backend restart before completion.',"
+                        " updated_at = ? WHERE state = 'in_progress'",
+                        (now,),
                     )
                 return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             finally:
@@ -424,6 +633,7 @@ class WorkspaceStore:
         try:
             with conn:
                 cur = conn.execute("DELETE FROM runs")
+                conn.execute("DELETE FROM idempotency_keys")
                 n = cur.rowcount
         finally:
             conn.close()
@@ -431,15 +641,280 @@ class WorkspaceStore:
         return n
 
     # ------------------------------------------------------------------
+    # Atomic Idempotency-Key coordination (runs DB v2)
+    # ------------------------------------------------------------------
+
+    def _idempotency_ttl_hours(self, ttl_hours: float | None = None) -> float:
+        if ttl_hours is not None:
+            return float(ttl_hours)
+        return float(getattr(agent_config, "IDEMPOTENCY_RETENTION_HOURS", 168.0))
+
+    def _claim_idempotency_once(
+        self,
+        key: str,
+        endpoint: str,
+        request_hash: str,
+        ttl_hours: float,
+    ) -> IdempotencyClaim:
+        now = time.time()
+        expires_at = now + ttl_hours * 3600.0
+        conn = self.connect_runs()
+        try:
+            conn.isolation_level = None
+            self._begin_write(conn)
+            try:
+                conn.execute(
+                    "DELETE FROM idempotency_keys WHERE key = ? AND expires_at <= ?",
+                    (key, now),
+                )
+                try:
+                    conn.execute(
+                        """INSERT INTO idempotency_keys(
+                               key, endpoint, request_hash, state,
+                               response_json, error_message, created_at,
+                               updated_at, expires_at)
+                           VALUES(?,?,?,'in_progress',NULL,'',?,?,?)""",
+                        (key, endpoint, request_hash, now, now, expires_at),
+                    )
+                    conn.commit()
+                    return IdempotencyClaim(status="acquired")
+                except sqlite3.IntegrityError:
+                    row = conn.execute(
+                        "SELECT endpoint, request_hash, state, response_json,"
+                        " error_message FROM idempotency_keys WHERE key = ?",
+                        (key,),
+                    ).fetchone()
+                    conn.commit()
+                    if row is None:
+                        raise
+                    if row["endpoint"] != endpoint or row["request_hash"] != request_hash:
+                        return IdempotencyClaim(status="payload_mismatch")
+                    state = row["state"]
+                    if state == "in_progress":
+                        return IdempotencyClaim(status="in_progress")
+                    if state == "succeeded":
+                        parsed = None
+                        if row["response_json"]:
+                            try:
+                                parsed = json.loads(row["response_json"])
+                            except (TypeError, ValueError):
+                                parsed = None
+                        if parsed is None:
+                            return IdempotencyClaim(
+                                status="unknown",
+                                error_message="Stored idempotent response could not be decoded.",
+                            )
+                        return IdempotencyClaim(status="succeeded", response=parsed)
+                    if state == "failed":
+                        return IdempotencyClaim(
+                            status="failed",
+                            error_message=row["error_message"] or "Previous request failed.",
+                        )
+                    return IdempotencyClaim(
+                        status="unknown",
+                        error_message=row["error_message"]
+                        or "Previous request outcome is unknown.",
+                    )
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
+
+    def claim_idempotency_key(
+        self,
+        key: str,
+        endpoint: str,
+        request_hash: str,
+        *,
+        ttl_hours: float | None = None,
+    ) -> IdempotencyClaim:
+        """Atomically claim ``key`` or inspect existing state inside one write transaction."""
+        ttl = self._idempotency_ttl_hours(ttl_hours)
+        for attempt in range(6):
+            try:
+                return self._claim_idempotency_once(key, endpoint, request_hash, ttl)
+            except sqlite3.OperationalError as exc:
+                if "database is locked" not in str(exc).lower():
+                    raise
+                time.sleep(min(0.05 * (2 ** attempt), 0.5))
+        return self._claim_idempotency_once(key, endpoint, request_hash, ttl)
+
+    def _update_idempotency_state(
+        self,
+        key: str,
+        state: Literal["succeeded", "failed", "unknown"],
+        *,
+        response: dict | None = None,
+        error_message: str = "",
+    ) -> None:
+        rj = json.dumps(response, ensure_ascii=False) if response is not None else None
+        for attempt in range(6):
+            try:
+                conn = self.connect_runs()
+                try:
+                    conn.isolation_level = None
+                    self._begin_write(conn)
+                    try:
+                        conn.execute(
+                            "UPDATE idempotency_keys"
+                            " SET state = ?, response_json = COALESCE(?, response_json),"
+                            " error_message = ?, updated_at = ?"
+                            " WHERE key = ?",
+                            (state, rj, error_message, time.time(), key),
+                        )
+                        conn.commit()
+                    except BaseException:
+                        conn.rollback()
+                        raise
+                finally:
+                    conn.close()
+                return
+            except sqlite3.OperationalError as exc:
+                if "database is locked" not in str(exc).lower():
+                    print(f"[Idempotency] state update failed (non-fatal): {exc}")
+                    return
+                time.sleep(min(0.05 * (2 ** attempt), 0.5))
+            except Exception as exc:
+                print(f"[Idempotency] state update failed (non-fatal): {exc}")
+                return
+
+    def complete_idempotency_key(self, key: str, response: dict) -> None:
+        self._update_idempotency_state(key, "succeeded", response=response)
+
+    def fail_idempotency_key(self, key: str, error_message: str) -> None:
+        self._update_idempotency_state(key, "failed", error_message=error_message)
+
+    def mark_idempotency_unknown(self, key: str, error_message: str) -> None:
+        self._update_idempotency_state(key, "unknown", error_message=error_message)
+
+    # ------------------------------------------------------------------
     # Persistent application history & submitted-materials archive
     # ------------------------------------------------------------------
 
-    def record_application_run(
-        self, job_text: str, resume_text: str, session: str, result: dict
-    ) -> int | None:
-        """Record one completed attempt deduped by normalized ``(job_text, resume_text)``."""
+    def save_application_bookmark(
+        self, job_text: str, title: str | None = None, note: str = ""
+    ) -> tuple[dict, bool]:
+        """Bookmark a job posting as a ``saved`` chapter, deduped by normalized JD."""
+        if not self._is_profile_enabled():
+            raise RuntimeError("Profile persistence is disabled.")
+        job_text = job_text or ""
+        jd_hash = _hash_text(job_text)
+        clean_title = (title or "").strip()[:120] or _title_from(job_text)
+        clean_note = note or ""
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            existing = conn.execute(
+                "SELECT id FROM applications"
+                " WHERE jd_hash = ? AND resume_hash = '' LIMIT 1",
+                (jd_hash,),
+            ).fetchone()
+            if existing is not None:
+                summary = _fetch_application_summary(conn, int(existing["id"]))
+                return summary or {}, False
+            cur = conn.execute(
+                "INSERT INTO applications(jd_hash, resume_hash,"
+                " title, job_text, resume_text, status, note, applied_at,"
+                " cover_letter_text, artifact_paths, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    jd_hash,
+                    "",
+                    clean_title,
+                    job_text,
+                    "",
+                    "saved",
+                    clean_note,
+                    None,
+                    "",
+                    "[]",
+                    now,
+                    now,
+                ),
+            )
+            summary = _fetch_application_summary(conn, int(cur.lastrowid))
+            return summary or {}, True
+
+    def update_application(
+        self,
+        app_id: int,
+        *,
+        status: str | None = None,
+        note: str | None = None,
+    ) -> dict | None:
+        """Update an application's stage and/or personal note, stamping ``applied_at`` once."""
+        if status is not None and status not in ALLOWED_APPLICATION_STATUSES:
+            raise ValueError(f"Unsupported application status: {status}")
         if not self._is_profile_enabled():
             return None
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            row = conn.execute(
+                "SELECT id FROM applications WHERE id = ?", (app_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            sets = ["updated_at = ?"]
+            params: list = [now]
+            if status is not None:
+                sets.append("status = ?")
+                params.append(status)
+                if status in APPLIED_STAGE_STATUSES:
+                    sets.append("applied_at = COALESCE(applied_at, ?)")
+                    params.append(now)
+            if note is not None:
+                sets.append("note = ?")
+                params.append(note)
+            params.append(app_id)
+            conn.execute(
+                f"UPDATE applications SET {', '.join(sets)} WHERE id = ?",
+                tuple(params),
+            )
+            return _fetch_application_summary(conn, app_id)
+
+    def _resolve_application_target(
+        self,
+        conn: sqlite3.Connection,
+        application_id: int | None,
+        jd_hash: str,
+        resume_hash: str,
+    ) -> sqlite3.Row | None:
+        """Resolve application row by explicit id, exact pair, or saved JD stub."""
+        if application_id is not None:
+            row = conn.execute(
+                "SELECT id, jd_hash, resume_hash, title, status, note"
+                " FROM applications WHERE id = ?",
+                (int(application_id),),
+            ).fetchone()
+            if row is not None:
+                return row
+        row = conn.execute(
+            "SELECT id, jd_hash, resume_hash, title, status, note"
+            " FROM applications WHERE jd_hash = ? AND resume_hash = ?",
+            (jd_hash, resume_hash),
+        ).fetchone()
+        if row is not None:
+            return row
+        return conn.execute(
+            "SELECT id, jd_hash, resume_hash, title, status, note"
+            " FROM applications"
+            " WHERE jd_hash = ? AND resume_hash = '' AND status = 'saved'"
+            " ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (jd_hash,),
+        ).fetchone()
+
+    def record_application_attempt(
+        self,
+        job_text: str,
+        resume_text: str,
+        session: str,
+        result: dict,
+        *,
+        application_id: int | None = None,
+    ) -> tuple[int | None, int | None]:
+        """Record one completed attempt, upgrading saved stubs or merging collisions."""
+        if not self._is_profile_enabled():
+            return None, None
         try:
             job_text = job_text or ""
             resume_text = resume_text or ""
@@ -454,115 +929,190 @@ class WorkspaceStore:
                 if k not in ("type", "session", "original_resume")
             }
             now = time.time()
-            conn = self.connect_profile()
-            try:
-                cover_letter_text = str(result.get("cover_letter") or "")
-                artifact_paths = json.dumps(
-                    [
-                        {
-                            "kind": a.get("kind"),
-                            "filename": a.get("filename"),
-                            "url": a.get("url"),
-                        }
-                        for a in (result.get("artifacts") or [])
-                        if isinstance(a, dict) and a.get("kind")
-                    ],
-                    ensure_ascii=False,
+            cover_letter_text = str(result.get("cover_letter") or "")
+            artifact_paths = json.dumps(
+                [
+                    {
+                        "kind": a.get("kind"),
+                        "filename": a.get("filename"),
+                        "url": a.get("url"),
+                    }
+                    for a in (result.get("artifacts") or [])
+                    if isinstance(a, dict) and a.get("kind")
+                ],
+                ensure_ascii=False,
+            )
+            with self._profile_write_tx() as conn:
+                target = self._resolve_application_target(
+                    conn, application_id, jd_hash, resume_hash
                 )
-                conn.isolation_level = None
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    row = conn.execute(
-                        "SELECT id, title FROM applications"
-                        " WHERE jd_hash = ? AND resume_hash = ?",
-                        (jd_hash, resume_hash),
-                    ).fetchone()
-                    if row is None:
-                        title = _title_from(job_text)
-                        cur = conn.execute(
-                            "INSERT INTO applications(jd_hash, resume_hash,"
-                            " title, job_text, resume_text, status,"
-                            " cover_letter_text, artifact_paths,"
-                            " created_at, updated_at)"
-                            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                            (
-                                jd_hash,
-                                resume_hash,
-                                title,
-                                job_text,
-                                resume_text,
-                                "active",
-                                cover_letter_text,
-                                artifact_paths,
-                                now,
-                                now,
-                            ),
-                        )
-                        app_id = cur.lastrowid
-                    else:
-                        app_id = row["id"]
-                        conn.execute(
-                            "UPDATE applications SET updated_at = ?"
-                            " , cover_letter_text = COALESCE(NULLIF(?, ''),"
-                            " cover_letter_text)"
-                            " , artifact_paths = COALESCE(NULLIF(?, ''),"
-                            " artifact_paths)"
-                            " WHERE id = ?",
-                            (now, cover_letter_text, artifact_paths, app_id),
-                        )
+                if target is None:
                     cur = conn.execute(
-                        "INSERT INTO runs(application_id, session, score,"
-                        " ats_percentage, llm_score, review_failed, result_json,"
+                        "INSERT INTO applications(jd_hash, resume_hash,"
+                        " title, job_text, resume_text, status, note, applied_at,"
+                        " cover_letter_text, artifact_paths,"
                         " created_at, updated_at)"
-                        " VALUES(?,?,?,?,?,?,?,?,?)",
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
-                            app_id,
-                            session or "",
-                            score,
-                            ats,
-                            llm,
-                            failed,
-                            json.dumps(payload, ensure_ascii=False),
+                            jd_hash,
+                            resume_hash,
+                            _title_from(job_text),
+                            job_text,
+                            resume_text,
+                            "tailored",
+                            "",
+                            None,
+                            cover_letter_text,
+                            artifact_paths,
                             now,
                             now,
                         ),
                     )
-                    run_id = cur.lastrowid
-                    conn.commit()
-                except BaseException:
-                    conn.rollback()
-                    raise
-            finally:
-                conn.close()
-            return run_id
+                    app_id = int(cur.lastrowid)
+                else:
+                    collision = conn.execute(
+                        "SELECT id, note FROM applications"
+                        " WHERE jd_hash = ? AND resume_hash = ? AND id != ?",
+                        (jd_hash, resume_hash, target["id"]),
+                    ).fetchone()
+                    if collision is not None:
+                        app_id = int(collision["id"])
+                        conn.execute(
+                            "UPDATE applications SET"
+                            " note = COALESCE(NULLIF(note, ''), ?),"
+                            " status = CASE WHEN status = 'saved' THEN 'tailored' ELSE status END,"
+                            " updated_at = ?,"
+                            " cover_letter_text = COALESCE(NULLIF(?, ''), cover_letter_text),"
+                            " artifact_paths = COALESCE(NULLIF(?, ''), artifact_paths)"
+                            " WHERE id = ?",
+                            (
+                                target["note"] or "",
+                                now,
+                                cover_letter_text,
+                                artifact_paths,
+                                app_id,
+                            ),
+                        )
+                        if target["resume_hash"] == "":
+                            conn.execute(
+                                "DELETE FROM applications WHERE id = ?",
+                                (target["id"],),
+                            )
+                    else:
+                        app_id = int(target["id"])
+                        conn.execute(
+                            "UPDATE applications SET"
+                            " jd_hash = ?, resume_hash = ?,"
+                            " job_text = ?, resume_text = ?,"
+                            " status = CASE WHEN status = 'saved' THEN 'tailored' ELSE status END,"
+                            " updated_at = ?,"
+                            " cover_letter_text = COALESCE(NULLIF(?, ''), cover_letter_text),"
+                            " artifact_paths = COALESCE(NULLIF(?, ''), artifact_paths)"
+                            " WHERE id = ?",
+                            (
+                                jd_hash,
+                                resume_hash,
+                                job_text,
+                                resume_text,
+                                now,
+                                cover_letter_text,
+                                artifact_paths,
+                                app_id,
+                            ),
+                        )
+                cur = conn.execute(
+                    "INSERT INTO runs(application_id, session, score,"
+                    " ats_percentage, llm_score, review_failed, result_json,"
+                    " created_at, updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        app_id,
+                        session or "",
+                        score,
+                        ats,
+                        llm,
+                        failed,
+                        json.dumps(payload, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+                run_id = int(cur.lastrowid)
+            return app_id, run_id
         except Exception as exc:
             print(f"[Profile] recording failed (non-fatal): {exc}")
-            return None
+            return None, None
 
-    def list_applications(self, limit: int = 50) -> list[dict]:
+    def record_application_run(
+        self,
+        job_text: str,
+        resume_text: str,
+        session: str,
+        result: dict,
+        *,
+        application_id: int | None = None,
+    ) -> int | None:
+        """Record one completed attempt deduped by normalized ``(job_text, resume_text)``."""
+        _, run_id = self.record_application_attempt(
+            job_text,
+            resume_text,
+            session,
+            result,
+            application_id=application_id,
+        )
+        return run_id
+
+    def list_applications(
+        self, limit: int = 50, offset: int = 0, status: str | None = None
+    ) -> list[dict]:
+        items, _ = self.list_applications_page(limit=limit, offset=offset, status=status)
+        return items
+
+    def count_applications(self, status: str | None = None) -> int:
         if not self._is_profile_enabled():
-            return []
+            return 0
         try:
             conn = self.connect_profile()
             try:
+                where_sql, params = _status_filter_clause(status)
+                row = conn.execute(
+                    f"SELECT COUNT(*) FROM applications a {where_sql}",
+                    params,
+                ).fetchone()
+            finally:
+                conn.close()
+            return int(row[0] or 0) if row else 0
+        except Exception as exc:
+            print(f"[Profile] count failed (non-fatal): {exc}")
+            return 0
+
+    def list_applications_page(
+        self, limit: int = 50, offset: int = 0, status: str | None = None
+    ) -> tuple[list[dict], int]:
+        if not self._is_profile_enabled():
+            return [], 0
+        try:
+            conn = self.connect_profile()
+            try:
+                where_sql, filter_params = _status_filter_clause(status)
+                total_row = conn.execute(
+                    f"SELECT COUNT(*) FROM applications a {where_sql}",
+                    filter_params,
+                ).fetchone()
+                total_items = int(total_row[0] or 0) if total_row else 0
                 rows = conn.execute(
-                    """SELECT a.id, a.title, a.status, a.created_at, a.updated_at,
-                              COUNT(r.id)              AS attempts,
-                              MAX(r.score)             AS best_score,
-                              MAX(r.created_at)        AS last_run_at
-                       FROM applications a LEFT JOIN runs r
-                         ON r.application_id = a.id
-                       GROUP BY a.id
-                       ORDER BY a.updated_at DESC
-                       LIMIT ?""",
-                    (int(limit),),
+                    f"""{_APPLICATION_SUMMARY_SELECT}
+                        {where_sql}GROUP BY a.id
+                        ORDER BY a.updated_at DESC, a.id DESC
+                        LIMIT ? OFFSET ?""",
+                    (*filter_params, int(limit), max(0, int(offset))),
                 ).fetchall()
             finally:
                 conn.close()
-            return [dict(r) for r in rows]
+            return [dict(r) for r in rows], total_items
         except Exception as exc:
             print(f"[Profile] listing failed (non-fatal): {exc}")
-            return []
+            return [], 0
 
     def get_application(self, app_id: int) -> dict | None:
         if not self._is_profile_enabled():
@@ -648,6 +1198,363 @@ class WorkspaceStore:
             return 0
 
     # ------------------------------------------------------------------
+    # Journey insights & Living Proof Vault
+    # ------------------------------------------------------------------
+
+    def get_journey_insights(self) -> dict:
+        """Aggregate weekly effort, stage distribution, and top recurring field gaps."""
+        insights = _empty_journey_insights()
+        if not self._is_profile_enabled():
+            return insights
+        cutoff = time.time() - 7 * 86400
+        try:
+            conn = self.connect_profile()
+            try:
+                crafted_7d = conn.execute(
+                    "SELECT COUNT(*) FROM runs WHERE created_at >= ?", (cutoff,)
+                ).fetchone()[0]
+                applied_7d = conn.execute(
+                    "SELECT COUNT(*) FROM applications"
+                    " WHERE applied_at IS NOT NULL AND applied_at >= ?",
+                    (cutoff,),
+                ).fetchone()[0]
+                stories_total = conn.execute(
+                    "SELECT COUNT(*) FROM proof_items"
+                ).fetchone()[0]
+                active_chapters = conn.execute(
+                    "SELECT COUNT(*) FROM applications"
+                    " WHERE status NOT IN ('archived', 'rejected')"
+                ).fetchone()[0]
+
+                stage_rows = conn.execute(
+                    "SELECT status, COUNT(*) AS cnt FROM applications GROUP BY status"
+                ).fetchall()
+                for row in stage_rows:
+                    bucket = "tailored" if row["status"] == "active" else row["status"]
+                    if bucket in insights["stage_counts"]:
+                        insights["stage_counts"][bucket] += int(row["cnt"] or 0)
+
+                latest_runs = conn.execute(
+                    """SELECT a.title, r.result_json
+                       FROM applications a
+                       JOIN runs r ON r.id = (
+                           SELECT r2.id FROM runs r2
+                           WHERE r2.application_id = a.id
+                           ORDER BY r2.created_at DESC, r2.id DESC
+                           LIMIT 1
+                       )
+                       WHERE a.status != 'archived'
+                       ORDER BY a.updated_at DESC, a.id DESC"""
+                ).fetchall()
+                proof_rows = conn.execute(
+                    "SELECT title, story, skills_json FROM proof_items"
+                ).fetchall()
+            finally:
+                conn.close()
+
+            insights["weekly_effort"] = {
+                "crafted_7d": int(crafted_7d or 0),
+                "applied_7d": int(applied_7d or 0),
+                "stories_total": int(stories_total or 0),
+                "active_chapters": int(active_chapters or 0),
+            }
+
+            gap_counts: dict[str, int] = {}
+            gap_roles: dict[str, list[str]] = {}
+            for row in latest_runs:
+                raw_json = row["result_json"]
+                if not raw_json:
+                    continue
+                try:
+                    result = json.loads(raw_json)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(result, dict):
+                    continue
+                app_title = str(row["title"] or "").strip()
+                for skill in _extract_app_gap_terms(result):
+                    gap_counts[skill] = gap_counts.get(skill, 0) + 1
+                    roles = gap_roles.setdefault(skill, [])
+                    if app_title and app_title not in roles and len(roles) < 3:
+                        roles.append(app_title)
+
+            if gap_counts:
+                vault_blob = " ".join(
+                    f"{p['title']} {p['story']} {' '.join(_parse_skills_json(p['skills_json']))}"
+                    for p in proof_rows
+                ).strip().lower()
+                from agent.ats import _keyword_found_in_text
+
+                ranked = sorted(
+                    gap_counts.items(), key=lambda kv: (-kv[1], kv[0])
+                )[:5]
+                insights["field_gaps"] = [
+                    {
+                        "skill": skill,
+                        "role_count": count,
+                        "example_roles": gap_roles.get(skill, []),
+                        "covered_in_vault": (
+                            bool(vault_blob)
+                            and _keyword_found_in_text(skill, vault_blob)[0]
+                        ),
+                    }
+                    for skill, count in ranked
+                ]
+            return insights
+        except Exception as exc:
+            print(f"[Profile] journey insights failed (non-fatal): {exc}")
+            return _empty_journey_insights()
+
+    def list_proof_items(self, q: str = "", skill: str = "") -> list[dict]:
+        """List Proof Vault items newest-first, optionally filtered by query or exact skill."""
+        if not self._is_profile_enabled():
+            return []
+        q_norm = (q or "").strip().lower()
+        skill_norm = (skill or "").strip().lower()
+        try:
+            conn = self.connect_profile()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM proof_items ORDER BY updated_at DESC, id DESC"
+                ).fetchall()
+            finally:
+                conn.close()
+            items = [_proof_row_to_dict(r) for r in rows]
+            if skill_norm:
+                items = [
+                    it
+                    for it in items
+                    if any(s.lower() == skill_norm for s in it["skills"])
+                ]
+            if q_norm:
+                items = [
+                    it
+                    for it in items
+                    if q_norm in it["title"].lower()
+                    or q_norm in it["story"].lower()
+                    or any(q_norm in s.lower() for s in it["skills"])
+                ]
+            return items
+        except Exception as exc:
+            print(f"[Profile] vault list failed (non-fatal): {exc}")
+            return []
+
+    def get_proof_items_by_ids(self, item_ids: list[int]) -> list[dict]:
+        """Fetch Proof Vault items by IDs preserving requested order and skipping missing."""
+        if not self._is_profile_enabled() or not item_ids:
+            return []
+        ordered_ids: list[int] = []
+        seen: set[int] = set()
+        for raw in item_ids:
+            if isinstance(raw, bool):
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val <= 0 or val in seen:
+                continue
+            seen.add(val)
+            ordered_ids.append(val)
+        if not ordered_ids:
+            return []
+        try:
+            conn = self.connect_profile()
+            try:
+                rows = conn.execute(
+                    f"SELECT * FROM proof_items"
+                    f" WHERE id IN ({','.join('?' * len(ordered_ids))})",
+                    tuple(ordered_ids),
+                ).fetchall()
+            finally:
+                conn.close()
+            by_id = {int(r["id"]): _proof_row_to_dict(r) for r in rows}
+            return [by_id[item_id] for item_id in ordered_ids if item_id in by_id]
+        except Exception as exc:
+            print(f"[Profile] vault batch read failed (non-fatal): {exc}")
+            return []
+
+    def create_proof_item(
+        self,
+        title: str,
+        story: str,
+        skills: list[str],
+        *,
+        source_app_id: int | None = None,
+    ) -> dict:
+        """Create a Proof Vault item, deduping exact stripped ``(title, story)`` pairs."""
+        if not self._is_profile_enabled():
+            raise RuntimeError("Profile persistence is disabled.")
+        clean_title = (title or "").strip()
+        clean_story = (story or "").strip()
+        if not clean_title:
+            raise ValueError("Proof item title cannot be empty.")
+        if not clean_story:
+            raise ValueError("Proof item story cannot be empty.")
+        clean_skills = _normalize_skills(skills)
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM proof_items"
+                " WHERE title = ? AND story = ? ORDER BY id ASC LIMIT 1",
+                (clean_title, clean_story),
+            ).fetchone()
+            if existing is not None:
+                return _proof_row_to_dict(existing)
+            cur = conn.execute(
+                "INSERT INTO proof_items(title, story, skills_json,"
+                " source_app_id, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (
+                    clean_title,
+                    clean_story,
+                    json.dumps(clean_skills, ensure_ascii=False),
+                    source_app_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM proof_items WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            return _proof_row_to_dict(row)
+
+    def update_proof_item(
+        self,
+        item_id: int,
+        *,
+        title: str | None = None,
+        story: str | None = None,
+        skills: list[str] | None = None,
+        source_app_id: int | None = None,
+    ) -> dict | None:
+        """Partially update a Proof Vault item; returns ``None`` if not found."""
+        clean_title: str | None = None
+        if title is not None:
+            clean_title = title.strip()
+            if not clean_title:
+                raise ValueError("Proof item title cannot be empty.")
+        clean_story: str | None = None
+        if story is not None:
+            clean_story = story.strip()
+            if not clean_story:
+                raise ValueError("Proof item story cannot be empty.")
+        clean_skills = _normalize_skills(skills) if skills is not None else None
+        if not self._is_profile_enabled():
+            return None
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            existing = conn.execute(
+                "SELECT id FROM proof_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if existing is None:
+                return None
+            sets = ["updated_at = ?"]
+            params: list = [now]
+            if clean_title is not None:
+                sets.append("title = ?")
+                params.append(clean_title)
+            if clean_story is not None:
+                sets.append("story = ?")
+                params.append(clean_story)
+            if clean_skills is not None:
+                sets.append("skills_json = ?")
+                params.append(json.dumps(clean_skills, ensure_ascii=False))
+            if source_app_id is not None:
+                sets.append("source_app_id = ?")
+                params.append(source_app_id)
+            params.append(item_id)
+            conn.execute(
+                f"UPDATE proof_items SET {', '.join(sets)} WHERE id = ?",
+                tuple(params),
+            )
+            row = conn.execute(
+                "SELECT * FROM proof_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            return _proof_row_to_dict(row)
+
+    def delete_proof_item(self, item_id: int) -> bool:
+        """Delete one Proof Vault item and clean WAL residue when deleted."""
+        if not self._is_profile_enabled():
+            return False
+        try:
+            conn = self.connect_profile()
+            try:
+                with conn:
+                    cur = conn.execute(
+                        "DELETE FROM proof_items WHERE id = ?", (item_id,)
+                    )
+                deleted = bool(cur.rowcount and cur.rowcount > 0)
+            finally:
+                conn.close()
+            if deleted:
+                remove_wal_residue(self._profile_db_path())
+            return deleted
+        except Exception as exc:
+            print(f"[Profile] vault delete failed (non-fatal): {exc}")
+            return False
+
+    def wipe_proof_items(self) -> int:
+        """Delete all Proof Vault rows and clean WAL residue."""
+        if not self._is_profile_enabled():
+            return 0
+        try:
+            conn = self.connect_profile()
+            try:
+                with conn:
+                    cur = conn.execute("DELETE FROM proof_items")
+                n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            finally:
+                conn.close()
+            remove_wal_residue(self._profile_db_path())
+            return int(n)
+        except Exception as exc:
+            print(f"[Profile] vault wipe failed (non-fatal): {exc}")
+            return 0
+
+    def match_proof_items_to_gaps(self, gap_labels: list[str]) -> list[dict]:
+        """Match Proof Vault stories deterministically against gap labels."""
+        if not self._is_profile_enabled() or not gap_labels:
+            return []
+        cleaned_labels: list[str] = []
+        seen_labels: set[str] = set()
+        for raw in gap_labels:
+            label = str(raw or "").strip()
+            if not label:
+                continue
+            key = label.lower()
+            if key in seen_labels:
+                continue
+            seen_labels.add(key)
+            cleaned_labels.append(label)
+        if not cleaned_labels:
+            return []
+        items = self.list_proof_items()
+        if not items:
+            return []
+        from agent.ats import _keyword_found_in_text
+
+        matches: list[dict] = []
+        for item in items:
+            blob_lower = (
+                f"{item['title']} {item['story']} {' '.join(item['skills'])}"
+            ).lower()
+            skills_lower = [s.lower() for s in item["skills"] if s.strip()]
+            matched_gaps = [
+                label
+                for label in cleaned_labels
+                if _keyword_found_in_text(label.lower(), blob_lower)[0]
+                or any(
+                    _keyword_found_in_text(sk, label.lower())[0]
+                    for sk in skills_lower
+                )
+            ]
+            if matched_gaps:
+                matches.append({"item": item, "matched_gaps": matched_gaps})
+        matches.sort(key=lambda m: (-len(m["matched_gaps"]), -m["item"]["updated_at"]))
+        return matches
+
+    # ------------------------------------------------------------------
     # Unified 4-store privacy deletion (profile + runs + checkpoints + dirs)
     # ------------------------------------------------------------------
 
@@ -714,13 +1621,15 @@ class WorkspaceStore:
             return False
 
     def delete_all_data(self) -> dict[str, int]:
-        """Delete all applications, ledger rows, checkpoint threads, and artifact dirs."""
+        """Delete all proof items, applications, ledger rows, checkpoint threads, and artifact dirs."""
+        proof_items = self.wipe_proof_items()
         apps = self.wipe_applications()
         ledger = self.delete_all_runs()
         threads = self._checkpoint_deleter.delete_all()
         dirs = self._delete_all_output_dirs()
         return {
             "applications": apps,
+            "proof_items": proof_items,
             "ledger_rows": ledger,
             "checkpoint_threads": threads,
             "artifact_dirs": dirs,
@@ -755,8 +1664,11 @@ def use_workspace_store(store: WorkspaceStore) -> Iterator[WorkspaceStore]:
 
 
 __all__ = [
+    "ALLOWED_APPLICATION_STATUSES",
+    "APPLIED_STAGE_STATUSES",
     "CheckpointDeleter",
     "GraphCheckpointDeleter",
+    "IdempotencyClaim",
     "NullCheckpointDeleter",
     "WorkspaceStore",
     "connect_sqlite",
