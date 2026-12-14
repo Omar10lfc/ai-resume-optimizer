@@ -1,3 +1,79 @@
+export type ApiErrorCode =
+  | "INVALID_INPUT"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "CONFLICT"
+  | "PAYLOAD_TOO_LARGE"
+  | "VALIDATION_ERROR"
+  | "RATE_LIMITED"
+  | "INTERNAL_ERROR"
+  | "QUEUE_FULL"
+  | "PIPELINE_TIMEOUT"
+  | "URL_IMPORT_BLOCKED"
+  | "PIPELINE_ERROR"
+  | "UNSUPPORTED_FILE_TYPE"
+  | "MISSING_JOB_DESCRIPTION"
+  | "MISSING_RESUME"
+  | "INVALID_SESSION_ID"
+  | "INVALID_REVIEW_DECISIONS"
+  | "INVALID_IDEMPOTENCY_KEY"
+  | "IDEMPOTENCY_KEY_REUSED"
+  | "IDEMPOTENCY_KEY_IN_FLIGHT"
+  | "IDEMPOTENCY_OUTCOME_UNKNOWN"
+  | "IDEMPOTENCY_PREVIOUSLY_FAILED"
+  | "UNKNOWN_SESSION"
+  | "UNKNOWN_ARTIFACT_KIND"
+  | "ARTIFACT_NOT_AVAILABLE"
+  | "UNKNOWN_APPLICATION"
+  | "UNKNOWN_RUN"
+  | "UNKNOWN_PROOF_ITEM"
+  | "REGENERATE_RATE_LIMITED"
+  | "ARTIFACT_REGEN_UNAVAILABLE";
+
+export interface ApiErrorDetail {
+  code: ApiErrorCode | string;
+  message: string;
+  details?: unknown;
+}
+
+export interface ApiErrorEnvelope {
+  error: ApiErrorDetail;
+  detail?: unknown;
+}
+
+export interface PaginationMeta {
+  limit: number;
+  offset: number;
+  total_items: number;
+  has_more: boolean;
+}
+
+export interface PaginatedApplicationsResponse {
+  applications: ApplicationSummary[];
+  pagination: PaginationMeta;
+}
+
+export interface Step1DonePayload {
+  session: string;
+  missing_skills: string;
+  gap_triage?: GapTriageItem[];
+  gap_items?: ServerGapItem[];
+}
+
+export type Step1StreamEvent =
+  | { type: "status"; message: string; node?: string; node_state?: "running" }
+  | { type: "warning"; message: string }
+  | { type: "error"; message: string; code?: ApiErrorCode | string }
+  | ({ type: "done" } & Step1DonePayload);
+
+export type Step2StreamEvent =
+  | { type: "status"; message: string; node?: string; node_state?: "running" }
+  | { type: "warning"; message: string }
+  | { type: "session"; session: string }
+  | { type: "error"; message: string; code?: ApiErrorCode | string }
+  | ({ type: "result" } & OptimizationResult);
+
 export interface Artifact {
   kind: "resume-pdf" | "cover-pdf" | "resume-docx" | "resume-tex" | "resume-html";
   filename: string;
@@ -185,6 +261,10 @@ export interface OptimizationResult {
     string,
     { prompt_tokens: number; completion_tokens: number; total_tokens: number; llm_calls: number }
   >;
+  application_id?: number | null;
+  vault_sources?: VaultSourceRef[];
+  bullet_talking_points?: BulletTalkingPoint[];
+  prose_guard_hits?: ProseGuardHit[];
 }
 
 export type PipelineStage =
@@ -199,6 +279,8 @@ export interface ApplicationSummary {
   id: number;
   title: string;
   status: string;
+  note?: string;
+  applied_at?: number | null;
   created_at: number;
   updated_at: number;
   attempts: number;
@@ -219,8 +301,101 @@ export interface ApplicationRun {
 }
 
 /** BB1: an application with all of its runs (detail shape). */
-export interface ApplicationDetail extends ApplicationSummary {
+export interface ApplicationDetail {
+  id: number;
+  title: string;
+  status: string;
+  note?: string;
+  applied_at?: number | null;
+  created_at: number;
+  updated_at: number;
+  attempts?: number;
+  best_score?: number | null;
+  last_run_at?: number | null;
   job_text: string;
   resume_text: string;
+  cover_letter_text?: string;
+  artifact_paths?: Artifact[];
   runs: ApplicationRun[];
+}
+
+export type WorkspaceSpace = "craft" | "journey" | "vault";
+
+export type ChapterStage =
+  | "saved"
+  | "tailored"
+  | "applied"
+  | "interviewing"
+  | "offer"
+  | "archived";
+
+export interface ProofItem {
+  id: number;
+  title: string;
+  story: string;
+  skills: string[];
+  source_app_id: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VaultMatchHit {
+  item: ProofItem;
+  matched_gaps: string[];
+}
+
+export interface WeeklyEffort {
+  crafted_7d: number;
+  applied_7d: number;
+  stories_total: number;
+  active_chapters: number;
+}
+
+export interface StageCounts {
+  saved: number;
+  tailored: number;
+  applied: number;
+  interviewing: number;
+  offer: number;
+  archived: number;
+}
+
+export interface FieldGapInsight {
+  skill: string;
+  role_count: number;
+  example_roles: string[];
+  covered_in_vault: boolean;
+}
+
+export interface JourneyInsights {
+  weekly_effort: WeeklyEffort;
+  stage_counts: StageCounts;
+  field_gaps: FieldGapInsight[];
+}
+
+export interface BulletTalkingPoint {
+  bullet_excerpt: string;
+  talking_point: string;
+}
+
+export interface VaultSourceRef {
+  id: number;
+  title: string;
+  skills: string[];
+}
+
+export interface ProseGuardHit {
+  stage: string;
+  terms: string[];
+}
+
+export interface RunStatusSnapshot {
+  session: string;
+  status: string;
+  step: string;
+  error: string;
+  missing_skills: string;
+  result: OptimizationResult | null;
+  created_at: number;
+  updated_at: number;
 }

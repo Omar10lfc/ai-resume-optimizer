@@ -49,3 +49,47 @@ export async function removeStorageValues(
     // ignore
   }
 }
+
+function hasSessionExtensionStorage(): boolean {
+  return typeof chrome !== "undefined" && !!chrome.storage?.session;
+}
+
+/** Read a session-scoped string from `chrome.storage.session` or `sessionStorage`. */
+export async function readSessionValue(key: string): Promise<string> {
+  try {
+    if (hasSessionExtensionStorage()) {
+      const data = (await chrome.storage.session.get([key])) as Record<string, unknown>;
+      return typeof data?.[key] === "string" ? data[key] : "";
+    }
+    const val = globalThis.sessionStorage?.getItem(key);
+    return typeof val === "string" ? val : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Persist a session-scoped string into `chrome.storage.session` or `sessionStorage`. */
+export async function writeSessionValue(key: string, value: string): Promise<void> {
+  try {
+    if (hasSessionExtensionStorage()) {
+      await chrome.storage.session.set({ [key]: value });
+    } else {
+      globalThis.sessionStorage?.setItem(key, value);
+    }
+  } catch {
+    // session storage unavailable or quota exceeded
+  }
+}
+
+/** Remove a session-scoped key from `chrome.storage.session` or `sessionStorage`. */
+export async function removeSessionValue(key: string): Promise<void> {
+  try {
+    if (hasSessionExtensionStorage()) {
+      await chrome.storage.session.remove([key]);
+    } else {
+      globalThis.sessionStorage?.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+}

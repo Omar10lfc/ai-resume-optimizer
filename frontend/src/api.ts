@@ -1,19 +1,79 @@
-import { isExtension } from "./lib/storage";
+import { isExtension } from "./lib/storage.ts";
 import type {
+  ApiErrorEnvelope,
   ApplicationDetail,
   ApplicationSummary,
+  ChapterStage,
   ClassifiedNoteLine,
-  GapTriageItem,
+  JourneyInsights,
   OptimizationResult,
-  ServerGapItem,
-} from "./types";
+  PaginatedApplicationsResponse,
+  ProofItem,
+  RunStatusSnapshot,
+  Step1DonePayload,
+  VaultMatchHit,
+} from "./types.ts";
+
 interface StreamCallbacks<T> {
   onStatus: (message: string, node?: string) => void;
   onWarning?: (message: string) => void;
   onSession?: (session: string) => void;
   onDone?: (data: T) => void;
   onResult?: (data: T) => void;
-  onError: (error: string) => void;
+  onError: (error: string, code?: string) => void;
+}
+
+export interface StepRequestOptions {
+  idempotencyKey?: string;
+  includeDiff?: "original";
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export async function parseApiError(res: Response): Promise<ApiError> {
+  let code = res.status === 401 ? "UNAUTHORIZED" : `HTTP_${res.status}`;
+  let message = `Request failed with status ${res.status}`;
+  let details: unknown;
+  try {
+    const body = (await res.json()) as Partial<ApiErrorEnvelope> & { detail?: unknown };
+    if (body && typeof body === "object") {
+      if (body.error && typeof body.error === "object") {
+        if (typeof body.error.code === "string" && body.error.code) {
+          code = body.error.code;
+        }
+        if (typeof body.error.message === "string" && body.error.message) {
+          message = body.error.message;
+        }
+        if ("details" in body.error) {
+          details = body.error.details;
+        }
+      } else if (typeof body.detail === "string" && body.detail) {
+        message = body.detail;
+      } else if (Array.isArray(body.detail) && body.detail.length > 0) {
+        const first = body.detail[0] as { loc?: unknown[]; msg?: unknown };
+        if (first && typeof first.msg === "string") {
+          const loc = Array.isArray(first.loc) ? first.loc.join(".") : "";
+          message = loc ? `${loc}: ${first.msg}` : first.msg;
+        }
+        details = body.detail;
+      }
+    }
+  } catch {
+    // Non-JSON error body; keep status fallback message.
+  }
+  return new ApiError(res.status, code, message, details);
 }
 
 export interface ExtensionSettings {
@@ -185,19 +245,50 @@ export async function resolveRunArtifactUrl(
 
 // BB1: application history (persistent profile store).
 
-export async function fetchApplications(limit = 50): Promise<ApplicationSummary[]> {
+export async function fetchApplicationsPage(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+}): Promise<PaginatedApplicationsResponse> {
   const { baseUrl, headers } = await getRequestConfig();
-  const res = await fetch(`${baseUrl}/api/v1/applications?limit=${limit}`, { headers });
-  if (!res.ok) throw new Error(`Request failed with status ${res.status}`);
-  const data = await res.json();
-  return (data.applications ?? []) as ApplicationSummary[];
+  const limit = params?.limit ?? 50;
+  const offset = params?.offset ?? 0;
+  const qs = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (params?.status) qs.set("status", params.status);
+
+  const res = await fetch(`${baseUrl}/api/v1/applications?${qs.toString()}`, { headers });
+  if (!res.ok) throw await parseApiError(res);
+  const data = (await res.json()) as Partial<PaginatedApplicationsResponse> | null;
+  if (!data || !Array.isArray(data.applications)) {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected applications response format.");
+  }
+  const applications = data.applications;
+  const pagination = data.pagination ?? {
+    limit,
+    offset,
+    total_items: offset + applications.length,
+    has_more: false,
+  };
+  return { applications, pagination };
+}
+
+export async function fetchApplications(limit = 50): Promise<ApplicationSummary[]> {
+  const page = await fetchApplicationsPage({ limit, offset: 0 });
+  return page.applications;
 }
 
 export async function fetchApplication(id: number): Promise<ApplicationDetail> {
   const { baseUrl, headers } = await getRequestConfig();
   const res = await fetch(`${baseUrl}/api/v1/applications/${id}`, { headers });
-  if (!res.ok) throw new Error(`Request failed with status ${res.status}`);
-  return (await res.json()) as ApplicationDetail;
+  if (!res.ok) throw await parseApiError(res);
+  const data = (await res.json()) as Partial<ApplicationDetail> | null;
+  if (!data || typeof data.id !== "number" || !Array.isArray(data.runs)) {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected application detail response.");
+  }
+  return data as ApplicationDetail;
 }
 
 export async function deleteApplication(id: number): Promise<void> {
@@ -206,7 +297,7 @@ export async function deleteApplication(id: number): Promise<void> {
     method: "DELETE",
     headers,
   });
-  if (!res.ok) throw new Error(`Request failed with status ${res.status}`);
+  if (!res.ok) throw await parseApiError(res);
 }
 
 export async function deleteAllServerData(): Promise<{ ok: true } | { ok: false; detail: string }> {
@@ -216,8 +307,8 @@ export async function deleteAllServerData(): Promise<{ ok: true } | { ok: false;
     headers,
   });
   if (!res.ok) {
-    const detail = ((await res.json().catch(() => ({}))) as { detail?: string }).detail;
-    return { ok: false, detail: detail ?? `Delete failed (HTTP ${res.status}).` };
+    const err = await parseApiError(res);
+    return { ok: false, detail: err.message };
   }
   return { ok: true };
 }
@@ -228,14 +319,8 @@ async function consumeSSE<T>(
   terminalEventType: "done" | "result"
 ) {
   if (!response.ok) {
-    let errorText = `Request failed with status ${response.status}`;
-    try {
-      const json = await response.json();
-      if (json.detail) errorText = json.detail;
-    } catch {
-      // ignore json parse error
-    }
-    callbacks.onError(errorText);
+    const err = await parseApiError(response);
+    callbacks.onError(err.message, err.code);
     return;
   }
 
@@ -283,7 +368,10 @@ async function consumeSSE<T>(
           } else if (eventType === "session" && payload.session) {
             callbacks.onSession?.(payload.session);
           } else if (eventType === "error" && payload.message) {
-            callbacks.onError(payload.message);
+            callbacks.onError(
+              payload.message,
+              typeof payload.code === "string" ? payload.code : undefined
+            );
             return;
           } else if (eventType === terminalEventType) {
             callbacks.onDone?.(payload as T);
@@ -322,23 +410,25 @@ export async function classifyReviewNotes(
     signal,
   });
   if (!res.ok) {
-    throw new Error(`Classification failed with status ${res.status}`);
+    throw await parseApiError(res);
   }
-  const data = (await res.json()) as { lines?: ClassifiedNoteLine[] };
-  return data.lines ?? [];
+  const data = (await res.json()) as { lines?: ClassifiedNoteLine[] } | null;
+  if (!data || !Array.isArray(data.lines)) {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected classification response.");
+  }
+  return data.lines;
 }
 
 export async function runStep1(
   formData: FormData,
-  callbacks: StreamCallbacks<{
-    session: string;
-    missing_skills: string;
-    gap_triage?: GapTriageItem[];
-    gap_items?: ServerGapItem[];
-  }>
+  callbacks: StreamCallbacks<Step1DonePayload>,
+  options?: StepRequestOptions
 ) {
   try {
     const { baseUrl, headers } = await getRequestConfig();
+    if (options?.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
 
     const response = await fetch(`${baseUrl}/api/v1/step1`, {
       method: "POST",
@@ -348,18 +438,24 @@ export async function runStep1(
     await consumeSSE(response, callbacks, "done");
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to connect to server";
-    callbacks.onError(message);
+    const code = err instanceof ApiError ? err.code : undefined;
+    callbacks.onError(message, code);
   }
 }
 
 export async function runStep2(
   formData: FormData,
-  callbacks: StreamCallbacks<OptimizationResult>
+  callbacks: StreamCallbacks<OptimizationResult>,
+  options?: StepRequestOptions
 ) {
   try {
     const { baseUrl, headers } = await getRequestConfig();
+    if (options?.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    const qs = options?.includeDiff === "original" ? "?include_diff=original" : "";
 
-    const response = await fetch(`${baseUrl}/api/v1/step2`, {
+    const response = await fetch(`${baseUrl}/api/v1/step2${qs}`, {
       method: "POST",
       headers,
       body: formData,
@@ -367,20 +463,231 @@ export async function runStep2(
     await consumeSSE(response, callbacks, "result");
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to connect to server";
-    callbacks.onError(message);
+    const code = err instanceof ApiError ? err.code : undefined;
+    callbacks.onError(message, code);
   }
 }
 
-export async function checkProviderHealth(): Promise<ProviderHealth> {
+export async function hasBasicAuth(): Promise<boolean> {
+  const settings = await getSettings();
+  return Boolean(settings.appAuthUser && settings.appAuthPass);
+}
+
+export async function fetchProtectedBlobUrl(
+  url: string,
+): Promise<{ blobUrl: string; revoke: () => void }> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  return { blobUrl, revoke: () => URL.revokeObjectURL(blobUrl) };
+}
+
+export async function checkProviderHealthWithSettings(
+  draft?: Partial<ExtensionSettings>,
+): Promise<ProviderHealth> {
   try {
-    const { baseUrl, headers } = await getRequestConfig();
+    const stored = await getSettings();
+    const effective = draft ? { ...stored, ...draft } : stored;
+    const baseUrl = (effective.backendUrl || "").replace(/\/+$/, "");
+    const headers = buildAuthHeaders(effective);
 
     const res = await fetch(`${baseUrl}/api/v1/health`, {
       headers,
     });
-    if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
-    return await res.json();
+    if (!res.ok) {
+      const err = await parseApiError(res);
+      return { ok: false, message: err.message };
+    }
+    const body = (await res.json()) as Partial<ProviderHealth> | null;
+    if (!body || typeof body !== "object" || !("ok" in body)) {
+      return { ok: false, message: "Unexpected /api/v1/health response from server." };
+    }
+    return body as ProviderHealth;
   } catch {
     return { ok: false, message: "Backend offline (check URL or run server)" };
   }
+}
+
+export async function checkProviderHealth(): Promise<ProviderHealth> {
+  return checkProviderHealthWithSettings();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function assertPositiveId(id: number, label: string): void {
+  if (!Number.isSafeInteger(id) || id < 1) {
+    throw new ApiError(400, "INVALID_INPUT", `${label} ID must be a positive integer.`);
+  }
+}
+
+async function requestJson(
+  path: string,
+  options?: { method?: string; body?: unknown },
+): Promise<{ status: number; data: unknown }> {
+  const { baseUrl, headers } = await getRequestConfig();
+  const hasBody = options?.body !== undefined;
+  const init: RequestInit = {
+    ...(options?.method ? { method: options.method } : {}),
+    headers: hasBody ? { ...headers, "Content-Type": "application/json" } : headers,
+    ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+  };
+  const res = await fetch(`${baseUrl}${path}`, init);
+  if (!res.ok) throw await parseApiError(res);
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new ApiError(
+      res.status,
+      "INVALID_RESPONSE",
+      "Unexpected non-JSON response from server.",
+    );
+  }
+  return { status: res.status, data };
+}
+
+function assertProofItemPayload(data: unknown, status: number, message: string): ProofItem {
+  if (!isRecord(data) || typeof data.id !== "number" || typeof data.title !== "string") {
+    throw new ApiError(status, "INVALID_RESPONSE", message);
+  }
+  return data as unknown as ProofItem;
+}
+
+/** Fetch the durable status snapshot of a run session for reload reattachment. */
+export async function fetchRunStatus(session: string): Promise<RunStatusSnapshot> {
+  const trimmed = typeof session === "string" ? session.trim() : "";
+  if (!trimmed) {
+    throw new ApiError(400, "INVALID_SESSION_ID", "Session ID is required.");
+  }
+  const { status, data } = await requestJson(`/api/v1/runs/${encodeURIComponent(trimmed)}`);
+  if (!isRecord(data) || typeof data.session !== "string" || typeof data.status !== "string") {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected run status response.");
+  }
+  return data as unknown as RunStatusSnapshot;
+}
+
+/** Bookmark a job description as a saved chapter (deduped by JD on the server). */
+export async function createApplicationBookmark(payload: {
+  title?: string;
+  job_text: string;
+  note?: string;
+}): Promise<{ application: ApplicationSummary; created: boolean }> {
+  const { status, data } = await requestJson("/api/v1/applications", {
+    method: "POST",
+    body: payload,
+  });
+  if (!isRecord(data) || typeof data.id !== "number") {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected application bookmark response.");
+  }
+  return {
+    application: data as unknown as ApplicationSummary,
+    created: status === 201,
+  };
+}
+
+/** Update an application's chapter stage and/or personal note. */
+export async function updateApplication(
+  id: number,
+  patch: { status?: ChapterStage | "active" | "rejected"; note?: string },
+): Promise<ApplicationSummary> {
+  assertPositiveId(id, "Application");
+  const { status, data } = await requestJson(`/api/v1/applications/${id}`, {
+    method: "PATCH",
+    body: patch,
+  });
+  if (!isRecord(data) || typeof data.id !== "number") {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected application update response.");
+  }
+  return data as unknown as ApplicationSummary;
+}
+
+/** Fetch weekly effort, stage distribution, and recurring field gaps for Journey. */
+export async function fetchJourneyInsights(): Promise<JourneyInsights> {
+  const { status, data } = await requestJson("/api/v1/journey/insights");
+  if (
+    !isRecord(data) ||
+    !isRecord(data.weekly_effort) ||
+    !isRecord(data.stage_counts) ||
+    !Array.isArray(data.field_gaps)
+  ) {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected journey insights response.");
+  }
+  return data as unknown as JourneyInsights;
+}
+
+/** List Proof Vault stories newest-first, optionally filtered by query or skill. */
+export async function fetchVaultItems(params?: {
+  q?: string;
+  skill?: string;
+}): Promise<ProofItem[]> {
+  const qs = new URLSearchParams();
+  const q = typeof params?.q === "string" ? params.q.trim() : "";
+  const skill = typeof params?.skill === "string" ? params.skill.trim() : "";
+  if (q) qs.set("q", q);
+  if (skill) qs.set("skill", skill);
+  const query = qs.toString();
+  const path = query ? `/api/v1/vault?${query}` : "/api/v1/vault";
+  const { status, data } = await requestJson(path);
+  if (!isRecord(data) || !Array.isArray(data.items)) {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected vault items response.");
+  }
+  return data.items as ProofItem[];
+}
+
+/** Create a reusable Proof Vault story. */
+export async function createVaultItem(payload: {
+  title: string;
+  story: string;
+  skills: string[];
+  source_app_id?: number | null;
+}): Promise<ProofItem> {
+  const { status, data } = await requestJson("/api/v1/vault", {
+    method: "POST",
+    body: payload,
+  });
+  return assertProofItemPayload(data, status, "Unexpected proof item response.");
+}
+
+/** Partially update an existing Proof Vault story. */
+export async function updateVaultItem(
+  id: number,
+  patch: Partial<{ title: string; story: string; skills: string[]; source_app_id: number | null }>,
+): Promise<ProofItem> {
+  assertPositiveId(id, "Proof item");
+  const { status, data } = await requestJson(`/api/v1/vault/${id}`, {
+    method: "PATCH",
+    body: patch,
+  });
+  return assertProofItemPayload(data, status, "Unexpected proof item update response.");
+}
+
+/** Delete a Proof Vault story by ID. */
+export async function deleteVaultItem(id: number): Promise<void> {
+  assertPositiveId(id, "Proof item");
+  const { baseUrl, headers } = await getRequestConfig();
+  const res = await fetch(`${baseUrl}/api/v1/vault/${id}`, {
+    method: "DELETE",
+    headers,
+  });
+  if (!res.ok) throw await parseApiError(res);
+}
+
+/** Match Proof Vault stories deterministically against gap labels. */
+export async function matchVaultGaps(gapLabels: string[]): Promise<VaultMatchHit[]> {
+  if (!gapLabels.length) return [];
+  const { status, data } = await requestJson("/api/v1/vault/match", {
+    method: "POST",
+    body: { gap_labels: gapLabels },
+  });
+  if (!isRecord(data) || !Array.isArray(data.matches)) {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected vault match response.");
+  }
+  return data.matches as VaultMatchHit[];
 }
