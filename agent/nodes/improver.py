@@ -12,6 +12,7 @@ from typing import Optional
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from ..llm_gateway import default_gateway, extract_failed_generation
 from ..helpers import _safe_print, accumulate_unique
+from ..prose_guard import build_prose_retry_instruction, scan_prohibited_terms
 from ..resume_integrity import apply_resume_integrity
 from ..resume_normalization import normalize_markdown_links
 from ..resume_units import (ImproverOutput, RESUME_UNIT_ID,
@@ -409,10 +410,12 @@ def _full_rewrite(state: AgentState, *, node_label: str, version_key: str,
     # then ships the cleaned text, and the prompt shows canonical shapes.
     base_content = normalize_markdown_links(base_content)
     units = parse_resume_units(base_content)
+    prompt = _build_improver_prompt(state, units)
     messages = [
         SystemMessage(content=SYSTEM_GUARDRAIL),
-        HumanMessage(content=_build_improver_prompt(state, units)),
+        HumanMessage(content=prompt),
     ]
+    exempt_texts = [state.get("resume_text") or "", state.get("job_text") or ""]
     assembly_warnings: list[str] = []
     structured_declined: list[str] = []
     allow_weave = True
@@ -436,9 +439,43 @@ def _full_rewrite(state: AgentState, *, node_label: str, version_key: str,
         # burning it on the verbatim source cannot help the run.
         allow_weave = False
 
+    if allow_weave:
+        first_hits = scan_prohibited_terms(assembled, exempt_texts=exempt_texts)
+        if first_hits:
+            retry_prompt = f"{prompt}\n\n{build_prose_retry_instruction(first_hits)}"
+            try:
+                retry_answer = default_gateway().invoke_structured(
+                    "creative",
+                    ImproverOutput,
+                    [
+                        SystemMessage(content=SYSTEM_GUARDRAIL),
+                        HumanMessage(content=retry_prompt),
+                    ],
+                    salvage=_make_improver_salvage(units),
+                    label=f"{node_label or 'improver'}-prose-retry",
+                ).value
+                retry_assembled, retry_warnings, retry_declined = \
+                    assemble_resume_units(units, retry_answer)
+                retry_hits = scan_prohibited_terms(
+                    retry_assembled, exempt_texts=exempt_texts)
+                if retry_assembled.strip() and len(retry_hits) < len(first_hits):
+                    assembled = retry_assembled
+                    assembly_warnings = retry_warnings
+                    structured_declined = retry_declined
+            except Exception as exc:
+                _safe_print(
+                    f"   [{node_label or 'improver'}] prose guard retry "
+                    f"unavailable ({exc}) - keeping initial assembly")
+
     result = _postprocess_draft(state, assembled,
                                 state.get("iteration", 0) + 1,
                                 allow_context_weave=allow_weave)
+    if allow_weave:
+        remaining = scan_prohibited_terms(
+            result["optimized_resume"], exempt_texts=exempt_texts)
+        if remaining:
+            result["prose_guard_hits"] = [
+                {"stage": node_label or "improver", "terms": remaining}]
     # The assembly's structural findings lead the integrity list; the
     # shared deterministic tail's findings follow.
     result["guardrail_warnings"] = [

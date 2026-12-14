@@ -4,6 +4,7 @@ from ..llm_gateway import default_gateway
 from ..ats import _job_brief
 from ..helpers import (_safe_print, _safe_truncate, _strip_code_fences,
                        _tame_unicode_bullets)
+from ..prose_guard import build_prose_retry_instruction, scan_prohibited_terms
 from ..resume_integrity import find_unevidenced_metric_claims
 from ..tool_claims import build_denied_tools, remove_sentences_naming_tools
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -186,6 +187,28 @@ def cover_letter_node(state: AgentState):
         label="cover-letter",
     )
     raw_letter = _tame_unicode_bullets(_strip_code_fences(response.text))
+    exempt_texts = [state.get("resume_text") or "", state.get("job_text") or ""]
+    first_hits = scan_prohibited_terms(raw_letter, exempt_texts=exempt_texts)
+    if first_hits:
+        retry_prompt = f"{prompt}\n\n{build_prose_retry_instruction(first_hits)}"
+        try:
+            retry_resp = default_gateway().invoke_text(
+                "fast",
+                [
+                    SystemMessage(content=SYSTEM_GUARDRAIL),
+                    HumanMessage(content=retry_prompt),
+                ],
+                label="cover-letter-prose-retry",
+            )
+            retry_letter = _tame_unicode_bullets(_strip_code_fences(retry_resp.text))
+            retry_hits = scan_prohibited_terms(
+                retry_letter, exempt_texts=exempt_texts)
+            if bool(retry_letter.strip()) and len(retry_hits) < len(first_hits):
+                raw_letter = retry_letter
+        except Exception as exc:
+            _safe_print(
+                f"   [cover-letter] prose guard retry unavailable ({exc}) - "
+                "keeping initial draft")
     letter, removals = remove_sentences_naming_tools(
         raw_letter, denied, stage="cover letter")
     removed_tools = sorted({t for r in removals for t in r.terms})
@@ -209,4 +232,7 @@ def cover_letter_node(state: AgentState):
            "prompt_versions": {"cover-letter": COVER_LETTER_PROMPT_VERSION}}
     if prevention_failures:
         out["prompt_prevention_failures"] = prevention_failures
+    remaining = scan_prohibited_terms(letter, exempt_texts=exempt_texts)
+    if remaining:
+        out["prose_guard_hits"] = [{"stage": "cover_letter", "terms": remaining}]
     return out

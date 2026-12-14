@@ -228,6 +228,7 @@ class AgentState(TypedDict):
     reviewer_fallback_used: NotRequired[bool]
     gap_triage: NotRequired[list]
     prompt_prevention_failures: NotRequired[Annotated[list, _accumulate_list]]
+    prose_guard_hits: NotRequired[Annotated[list, _accumulate_list]]
     prompt_versions: NotRequired[Annotated[dict, _merge_prompt_versions]]
 
 
@@ -264,6 +265,10 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     StateFieldSpec(
         "prompt_prevention_failures", "reducer", list,
         snapshot_wins=True, result_key="prompt_prevention_failures",
+    ),
+    StateFieldSpec(
+        "prose_guard_hits", "reducer", list,
+        snapshot_wins=True, result_key="prose_guard_hits",
     ),
     StateFieldSpec(
         "prompt_versions", "reducer", dict,
