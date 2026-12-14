@@ -1,15 +1,15 @@
 @import "tailwindcss";
 
 /* ---------------------------------------------------------------------------
-   Design tokens — Job Application Optimizer
+   Design tokens — Canto (Botanical Daylight Light & Deep Slate-Pine Dark)
    One source of truth. Components consume NAMED tokens only (via Tailwind
    utilities mapped in @theme inline below, or var(--*) directly), never raw
    hex values. Both themes share every token name; only values differ.
 
    Theme application model:
-     :root                     → light values (default)
-     :root[data-theme="dark"]  → dark values (manual override)
-     prefers-color-scheme      → dark values unless data-theme="light"
+     :root                     -> light values (default)
+     :root[data-theme="dark"]  -> dark values (manual override)
+     prefers-color-scheme      -> dark values unless data-theme="light"
 
    data-theme is set by lib/theme.ts (document element) — never via inline
    script tags, so index.html stays CSP-safe for MV3.
@@ -18,157 +18,184 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces */
-  --canvas: #f5f7fb;
-  --surface: #ffffff;
-  --raised: #ffffff;
-  --raised-hover: #f1f5fa;
-  --inset: #eef2f8;
+  /* Surfaces (Botanical Daylight) */
+  --canvas: #F6F8F5;
+  --surface: #FFFFFF;
+  --raised: #FFFFFF;
+  --raised-hover: #EFF4F0;
+  --inset: #EDF2EE;
 
   /* Lines */
-  --line: #dfe5ee;
-  --line-strong: #c3cddd;
+  --line: #DDE5DF;
+  --line-strong: #C2D1C7;
 
-  /* Text (all pairs checked ≥ 4.5:1 on --canvas and --surface) */
-  --ink: #101828;
-  --ink-2: #3f4b60;
-  --ink-3: #5e6b81;
+  /* Text (all pairs checked >= 4.5:1 on --canvas and --surface) */
+  --ink: #13221C;
+  --ink-2: #3A5046;
+  --ink-3: #526A60;
 
-  /* Accent (single accent, locked) */
-  --accent: #0e7490;            /* text/icon usage */
-  --accent-strong: #155e75;     /* hover text/icon */
-  --accent-fill: #0e7490;       /* primary button bg */
-  --accent-fill-hover: #155e75;
-  --accent-contrast: #ffffff;   /* text on accent-fill */
-  --accent-tint: rgba(14, 116, 144, 0.10);  /* chip/backdrop fill */
+  /* Accent (Forest Emerald, locked) */
+  --accent: #1B6B50;
+  --accent-strong: #14533E;
+  --accent-fill: #1B6B50;
+  --accent-fill-hover: #14533E;
+  --accent-contrast: #FFFFFF;
+  --accent-tint: rgba(27, 107, 80, 0.10);
+
+  /* Milestone / Gold (Golden Ochre) */
+  --gold: #9A5616;
+  --gold-mark: #B4691E;
+  --gold-tint: rgba(180, 105, 30, 0.12);
 
   /* Status */
-  --ok: #047857;
-  --ok-tint: rgba(4, 120, 87, 0.10);
-  --warn: #a16207;
-  --warn-tint: rgba(161, 98, 7, 0.12);
-  --danger: #be123c;
-  --danger-tint: rgba(190, 18, 60, 0.10);
-  --info: #1d4ed8;
-  --info-tint: rgba(29, 78, 216, 0.10);
+  --ok: #1B6B50;
+  --ok-tint: rgba(27, 107, 80, 0.10);
+  --warn: #9A5616;
+  --warn-tint: rgba(180, 105, 30, 0.12);
+  --danger: #B4233C;
+  --danger-tint: rgba(180, 35, 60, 0.10);
+  --info: #1E4E8C;
+  --info-tint: rgba(30, 78, 140, 0.10);
 
   /* Focus ring (two-layer for visibility on any surface) */
   --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 
-  /* Type scale */
-  --text-2xs: 0.6875rem;  /* 11px captions/labels */
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* Typography */
+  --font-serif: 'Newsreader Variable', Georgia, 'Iowan Old Style', 'Palatino Linotype', serif;
+  --font-sans: 'Plus Jakarta Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+
+  --text-heading: 1.125rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
+  --text-2xs: 0.75rem;
 
   /* Radius scale */
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
 
-  /* Elevation (tinted, never pure black) */
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
-  --shadow-pop: 0 4px 12px rgba(16, 24, 40, 0.12), 0 12px 32px rgba(16, 24, 40, 0.16);
-  --shadow-btn-accent: 0 1px 2px rgba(14, 116, 144, 0.25);
+  /* Elevation (tinted forest ink, never pure black) */
+  --shadow-card: 0 1px 2px rgba(19, 34, 28, 0.05), 0 1px 3px rgba(19, 34, 28, 0.07);
+  --shadow-pop: 0 4px 12px rgba(19, 34, 28, 0.10), 0 12px 32px rgba(19, 34, 28, 0.14);
+  --shadow-btn-accent: 0 1px 2px rgba(27, 107, 80, 0.24);
 
-  /* Motion */
-  --dur-fast: 120ms;
-  --dur-base: 180ms;
-  --dur-slow: 260ms;
-  --ease-out: cubic-bezier(0.22, 0.9, 0.35, 1);
+  /* Motion tokens (Emil Kowalski / Spec Section 5) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --dur-press: 160ms;
+  --dur-popover: 160ms;
+  --dur-panel-in: 220ms;
+  --dur-panel-out: 160ms;
+  --dur-toast: 400ms;
+
+  /* Legacy duration aliases preserved until component refactors complete */
+  --dur-fast: 160ms;
+  --dur-base: 160ms;
+  --dur-slow: 220ms;
 
   /* Scrollbar (light) */
-  --scrollbar-thumb: #cdd6e2;
-  --scrollbar-hover: #b6c2d3;
+  --scrollbar-thumb: #C9D5CD;
+  --scrollbar-hover: #AEBFB4;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --canvas: #090a0f;
-  --surface: #10131c;
-  --raised: #151926;
-  --raised-hover: #1b2030;
-  --inset: #0c0e15;
+  --canvas: #0F1714;
+  --surface: #15201B;
+  --raised: #1B2A24;
+  --raised-hover: #22352D;
+  --inset: #0C1310;
 
-  --line: #1e2436;
-  --line-strong: #2a334c;
+  --line: #25372F;
+  --line-strong: #354D43;
 
-  --ink: #f2f6fb;
-  --ink-2: #a4b1c4;
-  --ink-3: #7d8aa0;
+  --ink: #EDF2EF;
+  --ink-2: #B2C5BC;
+  --ink-3: #8EA69B;
 
-  --accent: #38cdea;
-  --accent-strong: #67dcf1;
-  --accent-fill: #06b6d4;
-  --accent-fill-hover: #22c8e5;
-  --accent-contrast: #07181c;
-  --accent-tint: rgba(6, 182, 212, 0.13);
+  --accent: #4EC498;
+  --accent-strong: #74D8B2;
+  --accent-fill: #2E9B74;
+  --accent-fill-hover: #38B085;
+  --accent-contrast: #081510;
+  --accent-tint: rgba(78, 196, 152, 0.14);
 
-  --ok: #34d399;
-  --ok-tint: rgba(52, 211, 153, 0.13);
-  --warn: #fbbf24;
-  --warn-tint: rgba(251, 191, 36, 0.13);
-  --danger: #fb7185;
-  --danger-tint: rgba(251, 113, 133, 0.12);
-  --info: #7aa2ff;
-  --info-tint: rgba(122, 162, 255, 0.13);
+  --gold: #E5A952;
+  --gold-mark: #E5A952;
+  --gold-tint: rgba(229, 169, 82, 0.15);
+
+  --ok: #4EC498;
+  --ok-tint: rgba(78, 196, 152, 0.14);
+  --warn: #E5A952;
+  --warn-tint: rgba(229, 169, 82, 0.15);
+  --danger: #F87171;
+  --danger-tint: rgba(248, 113, 113, 0.13);
+  --info: #7FB3FF;
+  --info-tint: rgba(127, 179, 255, 0.14);
 
   --focus-ring: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.35);
-  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 32px rgba(0, 0, 0, 0.5);
-  --shadow-btn-accent: 0 1px 3px rgba(6, 182, 212, 0.3);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.36);
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 32px rgba(0, 0, 0, 0.50);
+  --shadow-btn-accent: 0 1px 3px rgba(46, 155, 116, 0.30);
 
-  --scrollbar-thumb: #2b3350;
-  --scrollbar-hover: #3a4568;
+  --scrollbar-thumb: #2A3E35;
+  --scrollbar-hover: #385247;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --canvas: #090a0f;
-    --surface: #10131c;
-    --raised: #151926;
-    --raised-hover: #1b2030;
-    --inset: #0c0e15;
+    --canvas: #0F1714;
+    --surface: #15201B;
+    --raised: #1B2A24;
+    --raised-hover: #22352D;
+    --inset: #0C1310;
 
-    --line: #1e2436;
-    --line-strong: #2a334c;
+    --line: #25372F;
+    --line-strong: #354D43;
 
-    --ink: #f2f6fb;
-    --ink-2: #a4b1c4;
-    --ink-3: #7d8aa0;
+    --ink: #EDF2EF;
+    --ink-2: #B2C5BC;
+    --ink-3: #8EA69B;
 
-    --accent: #38cdea;
-    --accent-strong: #67dcf1;
-    --accent-fill: #06b6d4;
-    --accent-fill-hover: #22c8e5;
-    --accent-contrast: #07181c;
-    --accent-tint: rgba(6, 182, 212, 0.13);
+    --accent: #4EC498;
+    --accent-strong: #74D8B2;
+    --accent-fill: #2E9B74;
+    --accent-fill-hover: #38B085;
+    --accent-contrast: #081510;
+    --accent-tint: rgba(78, 196, 152, 0.14);
 
-    --ok: #34d399;
-    --ok-tint: rgba(52, 211, 153, 0.13);
-    --warn: #fbbf24;
-    --warn-tint: rgba(251, 191, 36, 0.13);
-    --danger: #fb7185;
-    --danger-tint: rgba(251, 113, 133, 0.12);
-    --info: #7aa2ff;
-    --info-tint: rgba(122, 162, 255, 0.13);
+    --gold: #E5A952;
+    --gold-mark: #E5A952;
+    --gold-tint: rgba(229, 169, 82, 0.15);
+
+    --ok: #4EC498;
+    --ok-tint: rgba(78, 196, 152, 0.14);
+    --warn: #E5A952;
+    --warn-tint: rgba(229, 169, 82, 0.15);
+    --danger: #F87171;
+    --danger-tint: rgba(248, 113, 113, 0.13);
+    --info: #7FB3FF;
+    --info-tint: rgba(127, 179, 255, 0.14);
 
     --focus-ring: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent);
 
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.35);
-    --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 32px rgba(0, 0, 0, 0.5);
-    --shadow-btn-accent: 0 1px 3px rgba(6, 182, 212, 0.3);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.36);
+    --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 32px rgba(0, 0, 0, 0.50);
+    --shadow-btn-accent: 0 1px 3px rgba(46, 155, 116, 0.30);
 
-    --scrollbar-thumb: #2b3350;
-    --scrollbar-hover: #3a4568;
+    --scrollbar-thumb: #2A3E35;
+    --scrollbar-hover: #385247;
   }
 }
 
-/* Tailwind v4 token bridge: makes raw tokens available as utilities
-   (bg-surface, text-ink-3, border-line, rounded-lg-ish names, shadows). */
+/* Tailwind v4 token bridge: makes raw tokens available as utilities */
 @theme inline {
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
@@ -183,12 +210,22 @@
   --color-accent: var(--accent);
   --color-accent-strong: var(--accent-strong);
   --color-accent-fill: var(--accent-fill);
+  --color-accent-fill-hover: var(--accent-fill-hover);
   --color-accent-contrast: var(--accent-contrast);
+  --color-accent-tint: var(--accent-tint);
+  --color-gold: var(--gold);
+  --color-gold-mark: var(--gold-mark);
+  --color-gold-tint: var(--gold-tint);
   --color-ok: var(--ok);
+  --color-ok-tint: var(--ok-tint);
   --color-warn: var(--warn);
+  --color-warn-tint: var(--warn-tint);
   --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
   --color-info: var(--info);
+  --color-info-tint: var(--info-tint);
 
+  --font-serif: var(--font-serif);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 
@@ -211,14 +248,12 @@
     scroll-behavior: smooth;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-  }
-
   body {
     background-color: var(--canvas);
     color: var(--ink);
     font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: 1.55;
     min-height: 100dvh;
     margin: 0;
     padding: 0;
@@ -250,37 +285,38 @@
     background: var(--scrollbar-thumb);
     border-radius: 999px;
   }
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--scrollbar-hover);
+  @media (hover: hover) and (pointer: fine) {
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-hover);
+    }
   }
 }
 
-/* Keyframes — all gated for reduced motion (spinner excluded: it carries
-   state, but duration reset stays harmless there anyway) */
+/* Keyframes & legacy entrance utilities */
 @keyframes fade-slide-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes shimmer {
-  from { background-position: -400px 0; }
-  to { background-position: 400px 0; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes canto-stagger-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .animate-in {
-    animation: fade-slide-in var(--dur-slow) var(--ease-out) both;
-  }
+.animate-in {
+  animation: fade-slide-in var(--dur-slow) var(--ease-out) both;
 }
 
-/* Spinners keep working under reduced motion (state must remain visible);
-   they are instant/slow but never removed */
+/* Spinners keep working under reduced motion (state must remain visible) */
 @keyframes spin-360 { to { transform: rotate(360deg); } }
 .animate-spin-slow {
   animation: spin-360 1.2s linear infinite;
 }
 
-/* Skeleton shimmer: transform/opacity-safe, background-position based so it
-   composites cheaply */
+/* Skeleton shimmer: transform/opacity-safe so it composites cheaply */
 .skeleton {
   position: relative;
   overflow: hidden;
@@ -298,62 +334,188 @@
     color-mix(in srgb, var(--line-strong) 40%, transparent),
     transparent
   );
-}
-@media (prefers-reduced-motion: no-preference) {
-  .skeleton::after { animation: shimmer 1.6s infinite; }
+  animation: shimmer 1.6s infinite;
 }
 
 /* ---------------------------------------------------------------------------
-   Component primitives
-   Small, token-driven building blocks reused by every screen.
+   Motion primitives (top-level / unscoped @starting-style)
+--------------------------------------------------------------------------- */
+.toast-item {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--dur-toast) ease,
+    transform var(--dur-toast) var(--ease-out);
+}
+@starting-style {
+  .toast-item {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+.toast-item[data-leaving="true"] {
+  opacity: 0;
+  transform: translateY(100%);
+  pointer-events: none;
+}
+
+.modal-backdrop {
+  opacity: 1;
+  transition: opacity 200ms var(--ease-out);
+}
+@starting-style {
+  .modal-backdrop {
+    opacity: 0;
+  }
+}
+.modal-backdrop[data-leaving="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.modal-panel {
+  opacity: 1;
+  transform: scale(1);
+  transform-origin: center;
+  transition:
+    opacity var(--dur-panel-in) var(--ease-out),
+    transform var(--dur-panel-in) var(--ease-out);
+}
+@starting-style {
+  .modal-panel {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.modal-panel[data-leaving="true"] {
+  opacity: 0;
+  transform: scale(0.96);
+  transition-duration: var(--dur-panel-out);
+  pointer-events: none;
+}
+
+.popover-surface {
+  opacity: 1;
+  transform: scale(1);
+  transform-origin: top right;
+  transition:
+    opacity var(--dur-popover) var(--ease-out),
+    transform var(--dur-popover) var(--ease-out);
+}
+@starting-style {
+  .popover-surface {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+.popover-surface[data-leaving="true"] {
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+.hold-confirm-btn {
+  position: relative;
+  overflow: hidden;
+}
+.hold-confirm-overlay {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 200ms var(--ease-out);
+  pointer-events: none;
+}
+.hold-confirm-btn[data-holding="true"] .hold-confirm-overlay {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 1.5s linear;
+}
+
+.stagger-item {
+  animation: canto-stagger-in var(--dur-panel-in) var(--ease-out) both;
+}
+.stagger-item:nth-child(1) { animation-delay: 0ms; }
+.stagger-item:nth-child(2) { animation-delay: 40ms; }
+.stagger-item:nth-child(3) { animation-delay: 75ms; }
+.stagger-item:nth-child(4) { animation-delay: 105ms; }
+.stagger-item:nth-child(5) { animation-delay: 130ms; }
+.stagger-item:nth-child(n+6) { animation-delay: 0ms; }
+
+/* ---------------------------------------------------------------------------
+   Component primitives & Canto typography utilities
 --------------------------------------------------------------------------- */
 @layer components {
+  .canto-wordmark {
+    font-family: var(--font-serif);
+    font-size: 1.25rem;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+
+  .canto-h1 {
+    font-family: var(--font-serif);
+    font-size: clamp(1.5rem, 2vw + 1rem, 1.75rem);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+
+  .press-scale {
+    transition:
+      background-color var(--dur-press) var(--ease-out),
+      border-color var(--dur-press) var(--ease-out),
+      color var(--dur-press) var(--ease-out),
+      transform var(--dur-press) var(--ease-out);
+  }
+
   .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
     font-weight: 600;
-    font-size: 0.8125rem;
+    font-size: var(--text-sm);
     line-height: 1.2;
     border-radius: var(--radius-md);
     padding: 0.625rem 1rem;
     border: 1px solid transparent;
     cursor: pointer;
     transition:
-      background-color var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-out);
+      background-color var(--dur-press) var(--ease-out),
+      border-color var(--dur-press) var(--ease-out),
+      color var(--dur-press) var(--ease-out),
+      transform var(--dur-press) var(--ease-out);
     user-select: none;
   }
-  .btn:active:not(:disabled) { transform: scale(0.98); }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn:active:not(:disabled),
+  .press-scale:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .btn:disabled {
+    cursor: not-allowed;
+    background: var(--inset);
+    color: var(--ink-3);
+    border-color: var(--line);
+    box-shadow: none;
+  }
 
   .btn-primary {
     background: var(--accent-fill);
     color: var(--accent-contrast);
     box-shadow: var(--shadow-btn-accent);
   }
-  .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
 
   .btn-secondary {
     background: var(--raised);
     color: var(--ink);
     border-color: var(--line);
   }
-  .btn-secondary:hover:not(:disabled) {
-    background: var(--raised-hover);
-    border-color: var(--line-strong);
-  }
 
   .btn-ghost {
     background: transparent;
     color: var(--ink-2);
-  }
-  .btn-ghost:hover:not(:disabled) {
-    background: var(--raised-hover);
-    color: var(--ink);
   }
 
   .btn-danger-primary {
@@ -372,7 +534,23 @@
     color: var(--danger);
     border-color: color-mix(in srgb, var(--danger) 45%, transparent);
   }
-  .btn-danger-primary:hover:not(:disabled) { filter: brightness(1.08); }
+
+  @media (hover: hover) and (pointer: fine) {
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-fill-hover);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--raised-hover);
+      border-color: var(--line-strong);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--raised-hover);
+      color: var(--ink);
+    }
+    .btn-danger-primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+  }
 
   /* Compact variant for dense rows/toolbars */
   .btn-sm {
@@ -397,21 +575,29 @@
     border-radius: var(--radius-md);
     padding: 0.625rem 0.75rem;
     color: var(--ink);
-    font-size: 0.8125rem;
-    transition: border-color var(--dur-fast) var(--ease-out);
+    font-size: 1rem;
+    transition: border-color var(--dur-press) var(--ease-out);
   }
   .input::placeholder { color: var(--ink-3); }
   .input:focus {
+    border-color: var(--accent);
+  }
+  .input:focus-visible {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent-tint);
+    box-shadow: var(--focus-ring);
   }
   .input:disabled { opacity: 0.5; }
 
   /* Compact input for inline edit fields */
   .input-sm {
     padding: 0.375rem 0.625rem;
-    font-size: 0.75rem;
+    font-size: 1rem;
+  }
+
+  @media (min-width: 640px) {
+    .input { font-size: 0.875rem; }
+    .input-sm { font-size: 0.8125rem; }
   }
 }
 
@@ -422,14 +608,54 @@
   border-radius: var(--radius-lg);
 }
 
-/* Reduced motion: kill transitions/pulses globally except essential state */
+/* Selective reduced motion: drop spatial/scale/shimmer/stagger motion while
+   preserving gentle opacity/color cues, hold-confirm clarity, and spinners. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  ::before,
-  ::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-in,
+  .stagger-item,
+  .skeleton::after {
+    animation: none;
+  }
+
+  .btn,
+  .press-scale {
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease;
+  }
+
+  .btn:active:not(:disabled),
+  .press-scale:active:not(:disabled) {
+    transform: none;
+  }
+
+  .toast-item,
+  .modal-panel,
+  .popover-surface {
+    transform: none;
+    transition: opacity 160ms ease;
+  }
+
+  .toast-item[data-leaving="true"],
+  .modal-panel[data-leaving="true"],
+  .popover-surface[data-leaving="true"] {
+    transform: none;
+  }
+
+  .modal-backdrop {
+    transition: opacity 160ms ease;
+  }
+
+  @starting-style {
+    .toast-item,
+    .modal-panel,
+    .popover-surface {
+      transform: none;
+    }
   }
 }

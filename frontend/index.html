@@ -3,19 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AI Resume Optimizer</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>Canto · Your career, in your own words</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta
       name="description"
-      content="Autonomous multi-stage resume optimizer with deterministic ATS keyword scoring, LangGraph human-in-the-loop checkpoints, and LaTeX PDF export."
+      content="Canto is your local job application workspace for tailored resumes, cover letters, interview talking points, and proof stories in your own words."
     />
     <!-- Pre-paint background follows the system scheme; lib/theme.ts flips
-         data-theme when the user overrides. CSS only — no inline scripts,
+         data-theme when the user overrides. CSS only: no inline scripts,
          which keeps MV3 content-security policy intact. -->
     <style>
-      html { background-color: #f5f7fb; }
-      html[data-theme="dark"] { background-color: #090a0f; }
+      html { background-color: #F6F8F5; }
+      html[data-theme="dark"] { background-color: #0F1714; }
       @media (prefers-color-scheme: dark) {
-        html:not([data-theme="light"]) { background-color: #090a0f; }
+        html:not([data-theme="light"]) { background-color: #0F1714; }
       }
     </style>
   </head>
