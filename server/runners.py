@@ -44,6 +44,7 @@ from agent.ats_assessment import project_ats_metrics
 from agent.helpers import _safe_truncate
 from agent.html_render import DEFAULT_THEME, THEMES
 from agent.llm_gateway import RateLimitTracker, TokenUsageTracker, groq_key_override
+from agent.nodes.interview_prep import parse_bullet_talking_points
 from agent.posting_guard import summarize_findings
 from agent.review_intake import (
     parse_gap_items,
@@ -253,10 +254,18 @@ def _stream_step1(job_description: str, resume_source: str,
     ``{"type": "done", "session", "missing_skills"}``.
     """
     if not job_description or not job_description.strip():
-        yield {"type": "error", "message": "Please provide a Job Description (text or URL)."}
+        yield {
+            "type": "error",
+            "code": "VALIDATION_ERROR",
+            "message": "Please provide a Job Description (text or URL).",
+        }
         return
     if not resume_source:
-        yield {"type": "error", "message": "Please upload a resume PDF or paste your resume text."}
+        yield {
+            "type": "error",
+            "code": "VALIDATION_ERROR",
+            "message": "Please upload a resume PDF or paste your resume text.",
+        }
         return
     job_description = _capped_job_description(job_description)
     # Item 8: pipeline-level deadline - the total run budget, checked at
@@ -277,6 +286,7 @@ def _stream_step1(job_description: str, resume_source: str,
                                            subgraphs=False):
                 if _check_pipeline_deadline(deadline):
                     yield {"type": "error",
+                           "code": "PIPELINE_TIMEOUT",
                            "message": _pipeline_timeout_message()}
                     return
                 for node, delta in update.items():
@@ -292,7 +302,11 @@ def _stream_step1(job_description: str, resume_source: str,
                        "message": _posting_warning(posting_findings)}
         except Exception as e:
             traceback.print_exc()
-            yield {"type": "error", "message": f"Scan failed: {e}"}
+            yield {
+                "type": "error",
+                "code": "PIPELINE_ERROR",
+                "message": f"Scan failed: {e}",
+            }
             return
 
         log_rate_limit_metadata(step1_run_id, rate_limits.totals())
@@ -333,6 +347,9 @@ def _extract_results(final_state: dict) -> dict:
     return {
         **projected,
         **ats_metrics,
+        "bullet_talking_points": parse_bullet_talking_points(
+            projected.get("interview_questions") or ""
+        ),
         "artifacts": artifacts,
         "score_class": score_class,
         "weights": {
@@ -347,6 +364,25 @@ def _extract_results(final_state: dict) -> dict:
                  f"+ LLM quality x {agent_config.LLM_SCORE_WEIGHT:g})."
         ),
     }
+
+
+def _resolve_vault_sources(vault_item_ids: list[int] | None) -> list[dict]:
+    """Resolve Proof Vault items referenced by Step 2 into lightweight provenance."""
+    if not vault_item_ids:
+        return []
+    try:
+        items = default_workspace_store().get_proof_items_by_ids(list(vault_item_ids))
+    except Exception as exc:
+        print(f"[Profile] vault source resolution skipped (non-fatal): {exc}")
+        return []
+    return [
+        {
+            "id": item["id"],
+            "title": item["title"],
+            "skills": list(item.get("skills") or []),
+        }
+        for item in items
+    ]
 
 
 def _resolve_theme(resume_theme: str) -> str:
@@ -367,7 +403,9 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                   include_original: bool = False,
                   resume_theme: str = "",
                   target_pages: int = 0,
-                  review_decisions: dict | str | object | None = None) -> Iterator[dict]:
+                  review_decisions: dict | str | object | None = None,
+                  vault_item_ids: list[int] | None = None,
+                  application_id: int | None = None) -> Iterator[dict]:
     """Step 2: resumes the interrupted session (or starts fresh).
 
     groq_api_key (optional) honors a client-supplied Groq key - see stream_step1.
@@ -394,10 +432,18 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
     Final event: ``{"type": "result", **payload}``.
     """
     if not job_description or not job_description.strip():
-        yield {"type": "error", "message": "Please provide a Job Description (text or URL)."}
+        yield {
+            "type": "error",
+            "code": "VALIDATION_ERROR",
+            "message": "Please provide a Job Description (text or URL).",
+        }
         return
     if not resume_source:
-        yield {"type": "error", "message": "Please upload a resume PDF or paste your resume text."}
+        yield {
+            "type": "error",
+            "code": "VALIDATION_ERROR",
+            "message": "Please upload a resume PDF or paste your resume text.",
+        }
         return
     job_description = _capped_job_description(job_description)
     # Item 8: pipeline-level deadline - the total run budget, checked at
@@ -467,6 +513,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                                                config=config, stream_mode="updates"):
                     if _check_pipeline_deadline(deadline):
                         yield {"type": "error",
+                               "code": "PIPELINE_TIMEOUT",
                                "message": _pipeline_timeout_message()}
                         return
                     for node, delta in update.items():
@@ -557,6 +604,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     stream_mode="updates"):
                 if _check_pipeline_deadline(deadline):
                     yield {"type": "error",
+                           "code": "PIPELINE_TIMEOUT",
                            "message": _pipeline_timeout_message()}
                     return
                 for node, delta in update.items():
@@ -565,7 +613,11 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                         yield _status(f"{NODE_STATUS.get(node, node + '...')} (2/2)", node)
         except Exception as e:
             traceback.print_exc()
-            yield {"type": "error", "message": f"Optimization failed: {e}"}
+            yield {
+                "type": "error",
+                "code": "PIPELINE_ERROR",
+                "message": f"Optimization failed: {e}",
+            }
             return
 
         snapshot = agent_app.get_state(config)
@@ -586,14 +638,20 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
         if include_original:
             results_payload["original_resume"] = str(
                 (snapshot.values or {}).get("resume_text") or "")
+        results_payload["vault_sources"] = _resolve_vault_sources(vault_item_ids)
+        recorded_app_id = _record_step2_profile(
+            snapshot.values or {},
+            job_description,
+            session,
+            results_payload,
+            application_id=application_id,
+        )
+        results_payload["application_id"] = recorded_app_id
         yield {"type": "result", "session": session,
                "token_usage": usage.totals(),
                "task_usage": usage.task_totals(),
                "rate_limits": rate_limits.totals(),
                **results_payload}
-
-        _record_step2_profile(
-            snapshot.values or {}, job_description, session, results_payload)
 
 
 def _collect_step2_warnings(final_state: dict) -> list[dict]:
@@ -644,16 +702,27 @@ def _collect_step2_warnings(final_state: dict) -> list[dict]:
     return warnings
 
 
-def _record_step2_profile(snapshot_values: dict, job_description: str,
-                          session: str, results_payload: dict) -> None:
+def _record_step2_profile(
+    snapshot_values: dict,
+    job_description: str,
+    session: str,
+    results_payload: dict,
+    *,
+    application_id: int | None = None,
+) -> int | None:
     """Persist completed run metadata to the workspace store (non-fatal)."""
     try:
-        default_workspace_store().record_application_run(
+        app_id, _ = default_workspace_store().record_application_attempt(
             str(snapshot_values.get("job_text") or job_description or ""),
             str(snapshot_values.get("resume_text") or ""),
-            session, results_payload)
-    except Exception as exc:  # belt & braces: record_application_run never raises
+            session,
+            results_payload,
+            application_id=application_id,
+        )
+        return app_id
+    except Exception as exc:  # belt & braces: record_application_attempt never raises
         print(f"[Profile] recording skipped (non-fatal): {exc}")
+        return None
 
 
 # MR3 + URL preflight: the module-level public names are the RECORDING
@@ -672,7 +741,11 @@ def _preflight_url_import(runner):
     def wrapper(job_description, *args, **kwargs):
         error = job_url_preflight_error(job_description)
         if error:
-            yield {"type": "error", "message": error}
+            yield {
+                "type": "error",
+                "code": "URL_IMPORT_BLOCKED",
+                "message": error,
+            }
             return
         yield from runner(job_description, *args, **kwargs)
     return wrapper

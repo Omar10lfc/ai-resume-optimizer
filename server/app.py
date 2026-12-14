@@ -488,6 +488,46 @@ def _safeguard_session(session: str | None) -> str | None:
         ) from exc
 
 
+def _parse_vault_item_ids(raw: str) -> list[int]:
+    """Parse optional JSON array of positive integer Proof Vault item IDs."""
+    if not (raw or "").strip():
+        return []
+    if len(raw) > 4096:
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "vault_item_ids payload is too large.",
+            code="INVALID_INPUT",
+        )
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "vault_item_ids must be a JSON array of positive integers.",
+            code="INVALID_INPUT",
+        ) from exc
+    if not isinstance(parsed, list):
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "vault_item_ids must be a JSON array of positive integers.",
+            code="INVALID_INPUT",
+        )
+    if len(parsed) > 50:
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "vault_item_ids cannot contain more than 50 items.",
+            code="INVALID_INPUT",
+        )
+    for item in parsed:
+        if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+            raise APIHTTPException(
+                HTTP_400_BAD_REQUEST,
+                "vault_item_ids must be a JSON array of positive integers.",
+                code="INVALID_INPUT",
+            )
+    return list(dict.fromkeys(parsed))
+
+
 def _require_profile_enabled(store) -> None:
     """Reject profile-store writes cleanly with 409 when local persistence is off."""
     if not store._is_profile_enabled():
@@ -706,7 +746,9 @@ def create_app() -> FastAPI:
               resume_theme: str = Form(""),
               target_pages: int = Form(0, ge=0, le=2),
               include_diff: str = Query(""),
-              include_diff_form: str = Form("", alias="include_diff")) -> StreamingResponse:
+              include_diff_form: str = Form("", alias="include_diff"),
+              vault_item_ids: str = Form(""),
+              application_id: int | None = Form(None)) -> StreamingResponse:
         # BB1 Phase B (PB3): include_diff=original (accepted via query OR form
         # so multipart clients never drift) asks the server to echo the PARSED
         # original resume in the result payload.
@@ -749,20 +791,32 @@ def create_app() -> FastAPI:
                     str(exc),
                     code="INVALID_REVIEW_DECISIONS",
                 ) from None
+            parsed_vault_ids = _parse_vault_item_ids(vault_item_ids)
+            if application_id is not None and application_id < 1:
+                raise APIHTTPException(
+                    HTTP_422_UNPROCESSABLE_CONTENT,
+                    "application_id must be a positive integer.",
+                    code="VALIDATION_ERROR",
+                )
             session = _safeguard_session(session)
             if idem_key:
+                step2_hash_fields: dict[str, Any] = {
+                    "job_description": job_description,
+                    "resume_text": "" if resume_path else resume_text,
+                    "notes": notes,
+                    "review_decisions": review_decisions,
+                    "session": session or "",
+                    "resume_theme": resume_theme,
+                    "target_pages": target_pages,
+                    "include_diff": effective_include_diff,
+                }
+                if parsed_vault_ids:
+                    step2_hash_fields["vault_item_ids"] = parsed_vault_ids
+                if application_id is not None:
+                    step2_hash_fields["application_id"] = application_id
                 req_hash = _hash_step_request(
                     "step2",
-                    {
-                        "job_description": job_description,
-                        "resume_text": "" if resume_path else resume_text,
-                        "notes": notes,
-                        "review_decisions": review_decisions,
-                        "session": session or "",
-                        "resume_theme": resume_theme,
-                        "target_pages": target_pages,
-                        "include_diff": effective_include_diff,
-                    },
+                    step2_hash_fields,
                     resume_path,
                 )
                 replay = _claim_or_replay_idempotency(
@@ -782,6 +836,10 @@ def create_app() -> FastAPI:
             stream_kwargs["target_pages"] = target_pages
         if "review_decisions" in step2_params or accepts_varkw:
             stream_kwargs["review_decisions"] = parsed_decisions
+        if "vault_item_ids" in step2_params or accepts_varkw:
+            stream_kwargs["vault_item_ids"] = parsed_vault_ids
+        if "application_id" in step2_params or accepts_varkw:
+            stream_kwargs["application_id"] = application_id
         gen = runners.stream_step2(job_description,
                                    runners.resolve_resume_source(resume_path, resume_text),
                                    notes, session, groq_api_key=_client_groq_key(request),
