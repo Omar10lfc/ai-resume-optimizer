@@ -17,6 +17,9 @@ from agent import config as agent_config
 from agent.db_utils import ensure_db_migrations, remove_wal_residue
 
 
+_MAX_SQLITE_INT = (1 << 63) - 1
+
+
 _RUNS_SCHEMA = (
     """
     CREATE TABLE IF NOT EXISTS runs (
@@ -1352,7 +1355,7 @@ class WorkspaceStore:
                 val = int(raw)
             except (TypeError, ValueError):
                 continue
-            if val <= 0 or val in seen:
+            if val <= 0 or val > _MAX_SQLITE_INT or val in seen:
                 continue
             seen.add(val)
             ordered_ids.append(val)

@@ -343,6 +343,10 @@ def test_step2_ignores_deleted_vault_item_ids(isolated_env):
         }
     ]
 
+    # Direct store lookup also skips >64-bit signed SQLite integers without dropping valid sibling items.
+    direct_items = isolated_env["store"].get_proof_items_by_ids([vid, 1 << 63])
+    assert [item["id"] for item in direct_items] == [vid]
+
     # Deleted item -> silently skipped without failing Step 2.
     assert client.delete(f"/api/v1/vault/{vid}").status_code == 200
     deleted_resp = client.post(
@@ -369,6 +373,7 @@ def test_step2_ignores_deleted_vault_item_ids(isolated_env):
         '["1"]',
         pytest.param(json.dumps(list(range(1, 52))), id="51-items"),
         pytest.param("[" + "1," * 2048 + "1]", id="oversized-payload"),
+        pytest.param(f"[1, {1 << 63}]", id="int64-overflow"),
     ],
 )
 def test_step2_rejects_invalid_vault_item_ids(isolated_env, bad_vault_ids):
@@ -395,7 +400,10 @@ def test_step2_rejects_invalid_vault_item_ids(isolated_env, bad_vault_ids):
         assert list(upload_dir.iterdir()) == []
 
 
-@pytest.mark.parametrize("bad_application_id", ["0", "-1"])
+@pytest.mark.parametrize(
+    "bad_application_id",
+    ["0", "-1", pytest.param(str(1 << 63), id="int64-overflow")],
+)
 def test_step2_rejects_non_positive_application_id(isolated_env, bad_application_id):
     client = isolated_env["client"]
     upload_dir = isolated_env["tmp_path"] / "uploads"

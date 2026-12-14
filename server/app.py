@@ -488,6 +488,9 @@ def _safeguard_session(session: str | None) -> str | None:
         ) from exc
 
 
+_MAX_SQLITE_INT = (1 << 63) - 1
+
+
 def _parse_vault_item_ids(raw: str) -> list[int]:
     """Parse optional JSON array of positive integer Proof Vault item IDs."""
     if not (raw or "").strip():
@@ -519,7 +522,12 @@ def _parse_vault_item_ids(raw: str) -> list[int]:
             code="INVALID_INPUT",
         )
     for item in parsed:
-        if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+        if (
+            not isinstance(item, int)
+            or isinstance(item, bool)
+            or item < 1
+            or item > _MAX_SQLITE_INT
+        ):
             raise APIHTTPException(
                 HTTP_400_BAD_REQUEST,
                 "vault_item_ids must be a JSON array of positive integers.",
@@ -792,10 +800,12 @@ def create_app() -> FastAPI:
                     code="INVALID_REVIEW_DECISIONS",
                 ) from None
             parsed_vault_ids = _parse_vault_item_ids(vault_item_ids)
-            if application_id is not None and application_id < 1:
+            if application_id is not None and (
+                application_id < 1 or application_id > _MAX_SQLITE_INT
+            ):
                 raise APIHTTPException(
                     HTTP_422_UNPROCESSABLE_CONTENT,
-                    "application_id must be a positive integer.",
+                    "application_id must be a positive 64-bit integer.",
                     code="VALIDATION_ERROR",
                 )
             session = _safeguard_session(session)
