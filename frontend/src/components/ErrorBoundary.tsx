@@ -37,7 +37,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           className="panel p-6 sm:p-8 max-w-md w-full"
         >
           <CantoMark size={32} />
-          <h1 id="canto-error-title" className="canto-h1 font-serif text-ink mt-4">
+          <h1 id="canto-error-title" className="canto-h1 mt-4">
             Something went wrong.
           </h1>
           <p className="mt-2 text-ink-2 text-[0.9375rem] leading-relaxed">

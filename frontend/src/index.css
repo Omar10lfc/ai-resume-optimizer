@@ -645,6 +645,7 @@
   .modal-panel[data-leaving="true"],
   .popover-surface[data-leaving="true"] {
     transform: none;
+    transition-duration: 160ms;
   }
 
   .modal-backdrop {

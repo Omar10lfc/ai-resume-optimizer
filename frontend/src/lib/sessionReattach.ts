@@ -10,7 +10,7 @@ export async function readActiveSession(): Promise<string> {
 
 /** Persist a trimmed active session ID, or clear the key when blank. */
 export async function writeActiveSession(session: string): Promise<void> {
-  const trimmed = session.trim();
+  const trimmed = typeof session === "string" ? session.trim() : "";
   if (!trimmed) {
     await removeSessionValue(ACTIVE_SESSION_KEY);
     return;
@@ -36,12 +36,23 @@ export function resolveReattachAction(
   ctx: { hasPastedResume: boolean; resumeMode: "upload" | "paste" },
 ): ReattachAction {
   if (snapshot.status === "done") {
+    const rawResult = snapshot.result;
     if (
-      snapshot.result &&
-      typeof snapshot.result === "object" &&
-      !Array.isArray(snapshot.result)
+      rawResult &&
+      typeof rawResult === "object" &&
+      !Array.isArray(rawResult)
     ) {
-      return { kind: "restore_result", result: snapshot.result };
+      // WorkspaceStore.finish_run strips `session` before saving result_json, so
+      // backfill it from the enclosing snapshot on reload without mutating inputs.
+      const existingSession =
+        typeof rawResult.session === "string" ? rawResult.session.trim() : "";
+      const fallbackSession =
+        typeof snapshot.session === "string" ? snapshot.session.trim() : "";
+      const result =
+        existingSession || !fallbackSession
+          ? rawResult
+          : { ...rawResult, session: fallbackSession };
+      return { kind: "restore_result", result };
     }
     return { kind: "ignore" };
   }

@@ -150,11 +150,40 @@ test("resolveReattachAction restores result only when done snapshot carries an o
   );
   assert.deepEqual(action, { kind: "restore_result", result });
 
+  const strippedResult = makeOptimizationResult();
+  delete strippedResult.session;
+  const restored = resolveReattachAction(
+    makeSnapshot({ session: "  restored-session-99  ", status: "done", result: strippedResult }),
+    { hasPastedResume: false, resumeMode: "upload" },
+  );
+  assert.deepEqual(restored, {
+    kind: "restore_result",
+    result: { ...strippedResult, session: "restored-session-99" },
+  });
+  assert.equal("session" in strippedResult, false);
+
+  const blankSessionResult = makeOptimizationResult({ session: "   " });
+  const restoredBlank = resolveReattachAction(
+    makeSnapshot({ session: "snapshot-session-77", status: "done", result: blankSessionResult }),
+    { hasPastedResume: false, resumeMode: "upload" },
+  );
+  assert.deepEqual(restoredBlank, {
+    kind: "restore_result",
+    result: { ...blankSessionResult, session: "snapshot-session-77" },
+  });
+  assert.equal(blankSessionResult.session, "   ");
+
   const emptyDone = resolveReattachAction(
     makeSnapshot({ status: "done", result: null }),
     { hasPastedResume: true, resumeMode: "paste" },
   );
   assert.deepEqual(emptyDone, { kind: "ignore" });
+
+  const arrayDone = resolveReattachAction(
+    makeSnapshot({ status: "done", result: [] }),
+    { hasPastedResume: true, resumeMode: "paste" },
+  );
+  assert.deepEqual(arrayDone, { kind: "ignore" });
 });
 
 test("resolveReattachAction surfaces trimmed error or clean fallback without em dash on failed snapshot", () => {
@@ -235,6 +264,13 @@ test("session storage and active session helpers work with mocked web sessionSto
       await writeActiveSession("   ");
       assert.equal(sessionStorage.getItem("cantoActiveSession"), null);
       assert.equal(await readActiveSession(), "");
+
+      await writeActiveSession("sess-before-null");
+      await writeActiveSession(null);
+      assert.equal(sessionStorage.getItem("cantoActiveSession"), null);
+      await writeActiveSession("sess-before-undef");
+      await writeActiveSession(undefined);
+      assert.equal(sessionStorage.getItem("cantoActiveSession"), null);
 
       await writeSessionValue("customKey", "hello");
       assert.equal(await readSessionValue("customKey"), "hello");
