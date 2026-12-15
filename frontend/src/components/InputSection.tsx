@@ -599,7 +599,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
             <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
               <CaretRight
                 weight="bold"
-                className="w-3.5 h-3.5 text-ink-3 transition-transform duration-150 ease-out group-open:rotate-90"
+                className="w-3.5 h-3.5 text-ink-3 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90 motion-reduce:transition-none"
                 aria-hidden="true"
               />
               <span>Writing options</span>

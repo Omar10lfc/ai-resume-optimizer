@@ -192,7 +192,7 @@ export function computeCombinedNotesLength(
   return parts.join("\n").length;
 }
 
-function dedupeSkillsList(rawSkills: ReadonlyArray<string>): string[] {
+export function dedupeSkillsList(rawSkills: ReadonlyArray<string>): string[] {
   const skills: string[] = [];
   const seen = new Set<string>();
   for (const raw of rawSkills) {

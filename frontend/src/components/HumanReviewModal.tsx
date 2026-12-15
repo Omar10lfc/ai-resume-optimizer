@@ -17,6 +17,7 @@ import {
   buildReviewDecisions,
   computeCombinedNotesLength,
   deriveDefaultVaultDraft,
+  dedupeSkillsList,
   GROUP_ORDER,
   GROUP_LABELS,
   type GapGroup,
@@ -177,18 +178,7 @@ interface EditorChip {
 }
 
 function parseVaultSkillsText(raw: string): string[] {
-  const skills: string[] = [];
-  const seen = new Set<string>();
-  for (const part of raw.split(",")) {
-    const clean = part.trim().slice(0, 120);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    skills.push(clean);
-    if (skills.length >= 20) break;
-  }
-  return skills;
+  return dedupeSkillsList(raw.split(","));
 }
 
 export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({

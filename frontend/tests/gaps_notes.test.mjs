@@ -508,3 +508,113 @@ test("VaultMatchStrip renders title and full untruncated story inside each check
     await vite.close();
   }
 });
+
+test("dedupeSkillsList trims, clamps to 120 chars, dedupes case-insensitively, and caps at 20", () => {
+  assert.equal(typeof gapsModule.dedupeSkillsList, "function");
+  const overlong = `  ${"K".repeat(140)}  `;
+  const list = [
+    "  React  ",
+    "react",
+    "",
+    "   ",
+    "TypeScript",
+    overlong,
+    ...Array.from({ length: 25 }, (_, i) => `Skill-${i}`),
+  ];
+  const result = gapsModule.dedupeSkillsList(list);
+  assert.equal(result.length, 20);
+  assert.equal(result[0], "React");
+  assert.equal(result[1], "TypeScript");
+  assert.equal(result[2].length, 120);
+  assert.equal(result[result.length - 1], "Skill-16");
+});
+
+test("VaultMatchStrip disabled rows and HumanReviewModal budget & Vault gates hold in SSR", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/HumanReviewModal.tsx");
+    const matches = [
+      {
+        item: {
+          id: 101,
+          title: "Selected API story",
+          story: "Built FastAPI service handling 500 req/s.",
+          skills: ["FastAPI"],
+          source_app_id: null,
+          created_at: 1700000000,
+          updated_at: 1700000000,
+        },
+        matched_gaps: ["FastAPI"],
+      },
+      {
+        item: {
+          id: 102,
+          title: "Overflowing Docker story",
+          story: "Containerized multi-stage Python builds reducing image size by 60%.",
+          skills: ["Docker"],
+          source_app_id: null,
+          created_at: 1700000100,
+          updated_at: 1700000100,
+        },
+        matched_gaps: ["Docker"],
+      },
+    ];
+
+    const stripHtml = renderToStaticMarkup(
+      React.createElement(mod.VaultMatchStrip, {
+        matches,
+        selectedIds: [101],
+        onToggle: () => {},
+        isItemDisabled: (hit) => hit.item.id === 102,
+      }),
+    );
+    const stripRows = [...stripHtml.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)];
+    assert.equal(stripRows.length, 2);
+    assert.match(stripRows[0][1], /<input[^>]*type="checkbox"[^>]*checked=""/);
+    assert.equal(/<input[^>]*disabled/.test(stripRows[0][1]), false);
+    assert.match(stripRows[1][1], /<input[^>]*type="checkbox"[^>]*disabled=""/);
+    assert.ok(stripRows[1][1].includes("Context budget full"));
+    assert.ok(stripRows[1][1].includes(matches[1].item.title));
+    assert.ok(stripRows[1][1].includes(matches[1].item.story));
+
+    const overBudgetHtml = renderToStaticMarkup(
+      React.createElement(mod.HumanReviewModal, {
+        missingSkills: "- Kubernetes",
+        userNotes: "x".repeat(120),
+        setUserNotes: () => {},
+        maxNotesChars: 100,
+        onSubmit: () => {},
+        isProcessing: false,
+      }),
+    );
+    assert.ok(overBudgetHtml.includes("139 / 100 characters"));
+    assert.match(overBudgetHtml, /role="alert"[^>]*>[\s\S]*100 character limit/);
+    assert.match(
+      overBudgetHtml,
+      /<button[^>]*disabled=""[^>]*>[\s\S]*Craft my application/,
+    );
+
+    const bareChipHtml = renderToStaticMarkup(
+      React.createElement(mod.HumanReviewModal, {
+        missingSkills: "- Kubernetes",
+        userNotes: "",
+        setUserNotes: () => {},
+        maxNotesChars: 4000,
+        onSubmit: () => {},
+        isProcessing: false,
+      }),
+    );
+    assert.equal(bareChipHtml.includes("Save new story to my Vault"), false);
+    assert.equal(bareChipHtml.includes("character limit. Uncheck a story"), false);
+    const submitBtnMatch = bareChipHtml.match(/<button\b([^>]*)>[\s\S]*?Craft my application/);
+    assert.ok(submitBtnMatch, "Submit button must render");
+    assert.equal(/\bdisabled\b/.test(submitBtnMatch[1]), false);
+  } finally {
+    await vite.close();
+  }
+});

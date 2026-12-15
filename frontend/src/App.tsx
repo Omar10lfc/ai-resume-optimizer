@@ -680,6 +680,7 @@ export function App() {
     const trimmedJob = jobText.trim();
     if (jobMode !== "text" || trimmedJob.length <= 20 || isSavingBookmark) return;
     userActedRef.current = true;
+    setErrorInfo(null);
     setIsSavingBookmark(true);
     try {
       const title = jobMeta?.title?.trim().slice(0, 120);
