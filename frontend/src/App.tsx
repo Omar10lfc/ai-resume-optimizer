@@ -1073,13 +1073,15 @@ export function App() {
                 </div>
               )}
 
-              {/* Craft workspace heading */}
-              <section className="mb-5">
-                <h1 className="canto-h1">Tailor a chapter</h1>
-                <p className="text-[13px] text-ink-2 leading-relaxed mt-1 max-w-[65ch]">
-                  Check what a role asks for against your real experience.
-                </p>
-              </section>
+              {/* Craft workspace heading (hidden once results show so page keeps one h1) */}
+              {!result && (
+                <section className="mb-5">
+                  <h1 className="canto-h1">Tailor a chapter</h1>
+                  <p className="text-[13px] text-ink-2 leading-relaxed mt-1 max-w-[65ch]">
+                    Check what a role asks for against your real experience.
+                  </p>
+                </section>
+              )}
 
               {/* 3. Pipeline timeline */}
               <StepTimeline
@@ -1197,6 +1199,8 @@ export function App() {
                       ?? (resumeMode === "paste" ? resumeText : undefined)}
                     isRerunning={isProcessing}
                     maxNotesChars={providerLimits?.notes_chars ?? 4000}
+                    roleTitle={jobMeta?.title?.trim() || savedChapterTitle || null}
+                    onStageUpdated={() => setJourneyRefreshToken((n) => n + 1)}
                     onConfirmGapNote={(gap, note) => {
                       const trimmed = note.trim();
                       if (!trimmed) return;

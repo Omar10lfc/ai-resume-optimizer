@@ -1,5 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+
+import {
+  buildBulletAnnotationMap,
+  explainWhySharper,
+  extractRoleTitle,
+  lookupBulletAnnotation,
+  normalizeBulletKey,
+  parseResumeBlocks,
+} from "../src/lib/authorship.ts";
 
 import {
   ACTIVE_SESSION_KEY,
@@ -808,4 +822,490 @@ test("matchVaultGaps short-circuits on empty input and POSTs gap_labels otherwis
       );
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Task 11: Authorship & Interview Mirror + 4-Tab Calm Readiness Dashboard
+// ---------------------------------------------------------------------------
+
+const PROHIBITED_TERMS = [
+  "spearheaded",
+  "orchestrated",
+  "championed",
+  "leveraged",
+  "utilized",
+  "synergistic",
+  "transformative",
+  "cutting-edge",
+  "dynamic",
+  "robust",
+  "seamless",
+  "passionate",
+  "results-driven",
+  "detail-oriented",
+  "uniquely positioned",
+  "thrilled",
+  "delve",
+  "tapestry",
+  "testament to",
+  "resonates deeply",
+  "fostered",
+  "AI-powered",
+  "supercharge",
+  "revolutionize",
+];
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function assertCleanProse(text, label) {
+  assert.equal(text.includes("\u2014"), false, `${label} must not contain an em dash`);
+  assert.equal(text.includes(" \u2013 "), false, `${label} must not contain a spaced en dash`);
+  for (const term of PROHIBITED_TERMS) {
+    const body = term.split(/\s+/).map(escapeRegex).join("\\s+");
+    const re = new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "i");
+    assert.equal(re.test(text), false, `${label} must not contain prohibited term "${term}": ${text}`);
+  }
+}
+
+test("normalizeBulletKey, parseResumeBlocks, and extractRoleTitle handle markdown and fallbacks cleanly", () => {
+  assert.equal(
+    normalizeBulletKey("- **Built** [FastAPI](https://fastapi.tiangolo.com) APIs using `Redis` & _PostgreSQL_."),
+    "built fastapi apis using redis & postgresql",
+  );
+  assert.equal(normalizeBulletKey("1) **Cut** p95 latency by 42%;"), "cut p95 latency by 42%");
+  assert.equal(normalizeBulletKey("• Led team migration:"), "led team migration");
+
+  const blocks = parseResumeBlocks([
+    "# Jordan Patel",
+    "San Francisco, CA",
+    "",
+    "## Experience",
+    "### Senior Engineer",
+    "- **Cut** latency by 42%",
+    "  across 4 core services",
+    "- Built React UI",
+  ].join("\n"));
+  assert.deepEqual(blocks, [
+    { type: "heading", level: 1, text: "Jordan Patel" },
+    { type: "paragraph", text: "San Francisco, CA" },
+    { type: "heading", level: 2, text: "Experience" },
+    { type: "heading", level: 3, text: "Senior Engineer" },
+    { type: "list", items: ["**Cut** latency by 42% across 4 core services", "Built React UI"] },
+  ]);
+
+  const baseResult = makeOptimizationResult({
+    cover_letter: "Dear Hiring Manager,\nI am writing to apply for the Staff Platform Engineer position at Acme.",
+  });
+  assert.equal(extractRoleTitle(baseResult, "  Principal Systems Engineer  "), "Principal Systems Engineer");
+  assert.equal(extractRoleTitle(baseResult, ""), "Staff Platform Engineer");
+  assert.equal(
+    extractRoleTitle(makeOptimizationResult({ cover_letter: "Hello team." }), null),
+    "Your tailored application",
+  );
+});
+
+test("buildBulletAnnotationMap matches markdown bullets, attributes Vault sources, avoids buzzwords, and binds talking points", () => {
+  const result = makeOptimizationResult({
+    optimized_resume: [
+      "# Jordan Patel",
+      "## Experience",
+      "- **Cut** [FastAPI](https://fastapi.tiangolo.com) and PostgreSQL p95 latency by 42% using `Redis` caching.",
+      "- Migrated 4 microservices to Kubernetes clusters with zero downtime",
+      "- Shipped React 19 dashboards for 45k monthly users",
+    ].join("\n"),
+    bullet_sources: [
+      {
+        bullet: "Cut FastAPI and PostgreSQL p95 latency by 42% using Redis caching",
+        section: "Experience",
+        status: "reworded",
+        source: "Improved backend latency with caching",
+        similarity: 0.72,
+        metrics: ["42%"],
+        dropped: [],
+        reason: "Rewritten from your original",
+      },
+      {
+        bullet: "Migrated 4 microservices to Kubernetes clusters with zero downtime",
+        section: "Experience",
+        status: "new",
+        source: null,
+        similarity: 0,
+        metrics: ["4 microservices"],
+        dropped: [],
+        reason: "New content",
+      },
+      {
+        bullet: "Shipped React 19 dashboards for 45k monthly users",
+        section: "Experience",
+        status: "unchanged",
+        source: "Shipped React 19 dashboards for 45k monthly users",
+        similarity: 1,
+        metrics: ["45k monthly users"],
+        dropped: [],
+        reason: "Kept verbatim",
+      },
+      {
+        bullet: "",
+        section: "Experience",
+        status: "dropped",
+        source: "Maintained legacy Jenkins jobs",
+        similarity: 0,
+        metrics: [],
+        dropped: [],
+        reason: "Dropped",
+      },
+    ],
+    bullet_impact: [
+      {
+        bullet: "Cut FastAPI and PostgreSQL p95 latency by 42% using Redis caching",
+        section: "Experience",
+        grade: "high",
+        verb: "cut",
+        metrics: ["42%"],
+        reason: "Opens with Cut and measures 42%.",
+      },
+      {
+        bullet: "Migrated 4 microservices to Kubernetes clusters with zero downtime",
+        section: "Experience",
+        grade: "high",
+        verb: "migrated",
+        metrics: ["4 microservices"],
+        reason: "Opens with Migrated and measures 4 microservices.",
+      },
+      {
+        bullet: "Shipped React 19 dashboards for 45k monthly users",
+        section: "Experience",
+        grade: "high",
+        verb: "shipped",
+        metrics: ["45k monthly users"],
+        reason: "Opens with Shipped.",
+      },
+    ],
+    vault_sources: [
+      { id: 7, title: "EKS cluster rollout", skills: ["Kubernetes", "Helm"] },
+    ],
+    requirement_matches: [
+      {
+        requirement: "FastAPI and Redis caching",
+        status: "covered",
+        evidence: ["FastAPI", "Redis"],
+        missing: [],
+        reason: "Matched in resume",
+      },
+    ],
+    bullet_talking_points: [
+      {
+        bullet_excerpt: "Cut FastAPI and PostgreSQL p95 latency by 42%",
+        talking_point: "We traced slow queries first, then added Redis read-through caching and cut p95 latency by 42%.",
+      },
+    ],
+  });
+
+  const map = buildBulletAnnotationMap(result);
+  assert.equal(map.size, 3);
+  assert.equal(lookupBulletAnnotation(map, "Maintained legacy Jenkins jobs"), null);
+
+  const reworded = lookupBulletAnnotation(
+    map,
+    "**Cut** [FastAPI](https://fastapi.tiangolo.com) and PostgreSQL p95 latency by 42% using `Redis` caching.",
+  );
+  assert.ok(reworded);
+  assert.equal(reworded.status, "reworded");
+  assert.equal(reworded.originLabel, "Original line");
+  assert.equal(reworded.originText, "Improved backend latency with caching");
+  assert.equal(reworded.vaultTitle, null);
+  assert.match(reworded.whySharper, /cut/i);
+  assert.ok(reworded.whySharper.includes("42%"));
+  assertCleanProse(reworded.whySharper, "reworded.whySharper");
+  assert.equal(
+    reworded.talkingPoint,
+    "We traced slow queries first, then added Redis read-through caching and cut p95 latency by 42%.",
+  );
+
+  const vaultBullet = lookupBulletAnnotation(
+    map,
+    "Migrated 4 microservices to Kubernetes clusters with zero downtime",
+  );
+  assert.ok(vaultBullet);
+  assert.equal(vaultBullet.status, "new");
+  assert.equal(vaultBullet.vaultTitle, "EKS cluster rollout");
+  assert.equal(vaultBullet.originLabel, "From your Vault: EKS cluster rollout");
+  assert.equal(vaultBullet.originText, "Matched Vault skills: Kubernetes, Helm");
+  assertCleanProse(vaultBullet.whySharper, "vaultBullet.whySharper");
+
+  const unchanged = lookupBulletAnnotation(map, "Shipped React 19 dashboards for 45k monthly users");
+  assert.ok(unchanged);
+  assert.equal(unchanged.status, "unchanged");
+  assert.equal(unchanged.originLabel, "Kept verbatim");
+  assert.equal(unchanged.originText, "Shipped React 19 dashboards for 45k monthly users");
+  assertCleanProse(unchanged.whySharper, "unchanged.whySharper");
+});
+
+test("buildBulletAnnotationMap falls back to STAR Story Bank when bullet_talking_points is absent or empty", () => {
+  const starQuestions = [
+    "## Top 7 Likely Interview Questions",
+    "1. Walk through a latency optimization you led.",
+    "",
+    "## STAR Story Bank",
+    "**Story: Redis latency reduction** - Use for: Backend performance",
+    "- S: Checkout p95 response times climbed during peak hours.",
+    "- T: Reduce FastAPI endpoint latency without database downtime.",
+    "- A: Profiled SQL plans and added Redis read-through caching.",
+    "- R: Cut p95 latency by 42% across customer checkout routes.",
+    "",
+    "## Questions to Ask the Interviewer",
+    "1. How do you measure API reliability?",
+  ].join("\n");
+
+  for (const bulletTalkingPoints of [undefined, []]) {
+    const res = makeOptimizationResult({
+      bullet_talking_points: bulletTalkingPoints,
+      interview_questions: starQuestions,
+      bullet_sources: [
+        {
+          bullet: "Added Redis caching on FastAPI checkout routes to cut p95 latency by 42%",
+          section: "Experience",
+          status: "reworded",
+          source: "Optimized FastAPI checkout routes",
+          similarity: 0.7,
+          metrics: ["42%"],
+          dropped: [],
+          reason: "Reworded",
+        },
+      ],
+    });
+    const map = buildBulletAnnotationMap(res);
+    const ann = lookupBulletAnnotation(
+      map,
+      "Added Redis caching on FastAPI checkout routes to cut p95 latency by 42%",
+    );
+    assert.ok(ann);
+    assert.ok(ann.talkingPoint, "Expected STAR fallback talking point");
+    assert.ok(ann.talkingPoint.startsWith("STAR story (Redis latency reduction):"));
+    assert.ok(ann.talkingPoint.includes("42%"));
+    assertCleanProse(ann.talkingPoint, "STAR fallback talkingPoint");
+  }
+});
+
+test("explainWhySharper never mutates frozen source and notes dropped metrics gently", () => {
+  const frozenSource = Object.freeze({
+    bullet: "Reduced database query times across billing API",
+    section: "Experience",
+    status: "reworded",
+    source: "Reduced database query times from 380ms to 165ms",
+    similarity: 0.74,
+    metrics: [],
+    dropped: Object.freeze(["380ms", "165ms"]),
+    reason: "Original reason untouched",
+  });
+  const frozenImpact = Object.freeze({
+    bullet: "Reduced database query times across billing API",
+    section: "Experience",
+    grade: "medium",
+    verb: "reduced",
+    metrics: [],
+    reason: "Strong opener without metrics",
+  });
+
+  const explanation = explainWhySharper(frozenSource, frozenImpact, ["PostgreSQL", "billing"]);
+  assert.equal(frozenSource.reason, "Original reason untouched");
+  assert.ok(explanation.includes("380ms"));
+  assert.ok(explanation.includes("165ms"));
+  assert.match(explanation, /reduced/i);
+  assertCleanProse(explanation, "explainWhySharper with dropped metrics");
+
+  const sanitizedVerbExplanation = explainWhySharper(
+    Object.freeze({
+      bullet: "Led platform migration across billing services",
+      section: "Experience",
+      status: "new",
+      source: null,
+      similarity: 0,
+      metrics: ["3 services"],
+      dropped: [],
+      reason: "New bullet",
+    }),
+    {
+      bullet: "Led platform migration across billing services",
+      section: "Experience",
+      grade: "high",
+      verb: "spearheaded",
+      metrics: ["3 services"],
+      reason: "Strong verb",
+    },
+    ["dynamic", "Kubernetes"],
+  );
+  assertCleanProse(sanitizedVerbExplanation, "explainWhySharper sanitized verb/keywords");
+});
+
+test("AuthorshipSheet SSR renders interactive annotated bullets, conditional Sheet/Print preview toggle, and zero em dashes", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/AuthorshipSheet.tsx");
+    assert.equal(typeof mod.AuthorshipSheet, "function");
+
+    const sampleResult = makeOptimizationResult({
+      optimized_resume: [
+        "# Jordan Patel",
+        "jordan@example.com",
+        "",
+        "## Experience",
+        "### Senior Engineer",
+        "- **Cut** FastAPI p95 latency by 42% with `Redis`",
+        "- Unannotated plain bullet",
+      ].join("\n"),
+      feedback: "Strong measurable outcomes throughout.",
+      bullet_sources: [
+        {
+          bullet: "Cut FastAPI p95 latency by 42% with Redis",
+          section: "Experience",
+          status: "reworded",
+          source: "Improved backend response time",
+          similarity: 0.72,
+          metrics: ["42%"],
+          dropped: [],
+          reason: "Reworded",
+        },
+      ],
+      bullet_impact: [
+        {
+          bullet: "Cut FastAPI p95 latency by 42% with Redis",
+          section: "Experience",
+          grade: "high",
+          verb: "cut",
+          metrics: ["42%"],
+          reason: "Strong verb + metric",
+        },
+      ],
+      bullet_talking_points: [
+        {
+          bullet_excerpt: "Cut FastAPI p95 latency by 42%",
+          talking_point: "I profiled the slowest endpoints and added Redis caching.",
+        },
+      ],
+    });
+
+    const withPreviewHtml = renderToStaticMarkup(
+      React.createElement(mod.AuthorshipSheet, {
+        result: sampleResult,
+        resumeHtmlUrl: "/api/v1/artifacts/run1/resume-html?file=resume.html",
+      }),
+    );
+
+    assert.match(withPreviewHtml, /<button[^>]*aria-expanded="false"[^>]*>[\s\S]*<strong[^>]*>Cut<\/strong> FastAPI p95 latency by 42% with <code[^>]*>Redis<\/code>/);
+    assert.ok(withPreviewHtml.includes('role="group" aria-label="Resume view mode"'));
+    assert.ok(withPreviewHtml.includes(">Sheet</button>"));
+    assert.ok(withPreviewHtml.includes(">Print preview</button>"));
+    assert.ok(withPreviewHtml.includes("<h2"));
+    assert.ok(withPreviewHtml.includes("<h3"));
+    assert.ok(withPreviewHtml.includes("<h4"));
+    assert.equal(withPreviewHtml.includes("<h1"), false, "AuthorshipSheet must not render an extra <h1>");
+    assert.ok(withPreviewHtml.includes("Reviewer notes"));
+    assert.ok(withPreviewHtml.includes("Strong measurable outcomes throughout."));
+    assert.equal(withPreviewHtml.includes("\u2014"), false);
+    assert.equal(withPreviewHtml.includes(" \u2013 "), false);
+    assert.equal(withPreviewHtml.includes("font-mono"), false);
+
+    const withoutPreviewHtml = renderToStaticMarkup(
+      React.createElement(mod.AuthorshipSheet, {
+        result: sampleResult,
+      }),
+    );
+    assert.equal(withoutPreviewHtml.includes('aria-label="Resume view mode"'), false);
+    assert.equal(withoutPreviewHtml.includes(">Print preview</button>"), false);
+
+    const sheetSrc = fs.readFileSync(path.resolve("src/components/AuthorshipSheet.tsx"), "utf-8");
+    assert.equal(sheetSrc.includes("dangerouslySetInnerHTML"), false);
+    assert.equal(sheetSrc.includes("react-markdown"), false);
+    assert.equal(sheetSrc.includes("Markdown"), false);
+    assert.equal(sheetSrc.includes("font-mono"), false);
+    assert.equal(sheetSrc.includes("transition-all"), false);
+    assert.equal(sheetSrc.includes("ease-in"), false);
+    assert.equal(sheetSrc.includes("scale(0)"), false);
+  } finally {
+    await vite.close();
+  }
+});
+
+test("ResultsDashboard SSR renders Calm Readiness header, 4 tabs, optional stage selector, and lazy-loaded diagnostics", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/ResultsDashboard.tsx");
+    assert.equal(typeof mod.ResultsDashboard, "function");
+
+    const sampleResult = makeOptimizationResult({
+      application_id: 14,
+      vault_sources: [{ id: 7, title: "EKS rollout", skills: ["Kubernetes"] }],
+      unfilled_gaps: ["GraphQL"],
+      prose_guard_hits: [{ stage: "cover_letter", terms: ["robust"] }],
+      artifacts: [
+        { kind: "resume-pdf", filename: "resume.pdf", url: "api/v1/artifacts/s1/resume-pdf?file=resume.pdf" },
+        { kind: "cover-pdf", filename: "cover.pdf", url: "api/v1/artifacts/s1/cover-pdf?file=cover.pdf" },
+        { kind: "resume-docx", filename: "resume.docx", url: "api/v1/artifacts/s1/resume-docx?file=resume.docx" },
+        { kind: "resume-tex", filename: "resume.tex", url: "api/v1/artifacts/s1/resume-tex?file=resume.tex" },
+      ],
+    });
+
+    const htmlWithApp = renderToStaticMarkup(
+      React.createElement(mod.ResultsDashboard, {
+        result: sampleResult,
+        roleTitle: "Staff Platform Engineer",
+        initialStage: "tailored",
+      }),
+    );
+
+    assert.match(htmlWithApp, /<h1[^>]*>Staff Platform Engineer<\/h1>/);
+    assert.ok(htmlWithApp.includes("Grounded in your experience"));
+    assert.ok(htmlWithApp.includes("1 story from Vault"));
+    assert.ok(htmlWithApp.includes("Review 1 gap in Fit &amp; details"));
+    for (const stageLabel of ["Saved", "Tailored", "Applied", "Interviewing", "Offer"]) {
+      assert.ok(htmlWithApp.includes(stageLabel), `Missing stage option ${stageLabel}`);
+    }
+    for (const tabLabel of ["Resume sheet", "Cover letter", "Interview guide", "Fit &amp; details"]) {
+      assert.ok(htmlWithApp.includes(tabLabel), `Missing tab ${tabLabel}`);
+    }
+    assert.ok(htmlWithApp.includes("Download PDF"));
+    assert.ok(htmlWithApp.includes("Cover letter PDF"));
+    assert.ok(htmlWithApp.includes("DOCX"));
+    assert.ok(htmlWithApp.includes("LaTeX"));
+
+    const withoutApp = renderToStaticMarkup(
+      React.createElement(mod.ResultsDashboard, {
+        result: makeOptimizationResult({ application_id: null, vault_sources: [] }),
+      }),
+    );
+    assert.ok(withoutApp.includes("Grounded in your original resume"));
+    assert.equal(withoutApp.includes("Interviewing"), false);
+
+    const dashSrc = fs.readFileSync(path.resolve("src/components/ResultsDashboard.tsx"), "utf-8");
+    assert.ok(dashSrc.includes('lazy(() => import("./Markdown")'));
+    assert.ok(dashSrc.includes('lazy(() => import("./DiffView")'));
+    assert.ok(dashSrc.includes("prose_guard_hits"));
+    assert.equal(dashSrc.includes("\u2014"), false);
+    assert.equal(dashSrc.includes(" \u2013 "), false);
+    assert.equal(dashSrc.includes("font-mono"), false);
+    assert.equal(dashSrc.includes("transition-all"), false);
+    assert.equal(dashSrc.includes("ease-in"), false);
+    assert.equal(dashSrc.includes("scale(0)"), false);
+    assertCleanProse(dashSrc, "ResultsDashboard.tsx");
+
+    const authorshipSrc = fs.readFileSync(path.resolve("src/lib/authorship.ts"), "utf-8");
+    assert.equal(authorshipSrc.includes("\u2014"), false);
+    assert.equal(authorshipSrc.includes(" \u2013 "), false);
+    assert.equal(authorshipSrc.includes("font-mono"), false);
+  } finally {
+    await vite.close();
+  }
 });
