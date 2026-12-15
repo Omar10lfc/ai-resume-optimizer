@@ -6,6 +6,7 @@ import {
   type FC,
   type FormEvent as ReactFormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -228,8 +229,8 @@ const SettingsDialog: FC<{
     }
   };
 
-  const handleHoldClick = () => {
-    if (pointerInteractionRef.current) {
+  const handleHoldClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (pointerInteractionRef.current || e.detail !== 0) {
       pointerInteractionRef.current = false;
       return;
     }
@@ -393,11 +394,10 @@ const SettingsDialog: FC<{
             <div aria-live="polite">
               {testResult && (
                 <div
-                  className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${
-                    testResult.ok
-                      ? "bg-ok-tint border-ok/30 text-ok"
-                      : "bg-danger-tint border-danger/30 text-danger"
-                  }`}
+                  className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${testResult.ok
+                    ? "bg-ok-tint border-ok/30 text-ok"
+                    : "bg-danger-tint border-danger/30 text-danger"
+                    }`}
                 >
                   {testResult.ok ? (
                     <Check weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
@@ -427,7 +427,7 @@ const SettingsDialog: FC<{
                   data-holding={holding ? "true" : undefined}
                   onPointerDown={handleHoldStart}
                   onPointerUp={() => cancelHold(false)}
-                  onPointerLeave={() => cancelHold(true)}
+                  onPointerLeave={(e) => cancelHold(e.pointerType === "mouse")}
                   onPointerCancel={() => cancelHold(true)}
                   onKeyDown={handleHoldKeyDown}
                   onKeyUp={(e) => {
