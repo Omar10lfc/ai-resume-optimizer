@@ -1756,3 +1756,143 @@ test("JourneyView isolates fixed overlays from animate-in, aligns All badge coun
     await vite.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Task 13: VaultView & Bundle Budget Verification
+// ---------------------------------------------------------------------------
+
+test("VaultView SSR renders living proof workspace and opens pre-tagged composer for initialDraftSkill", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/VaultView.tsx");
+    assert.equal(typeof mod.VaultView, "function");
+    assert.equal(mod.default, mod.VaultView);
+
+    const defaultHtml = renderToStaticMarkup(React.createElement(mod.VaultView, {}));
+    assert.match(defaultHtml, /<h1[^>]*>Your living proof<\/h1>/);
+    assert.ok(defaultHtml.includes('aria-label="Search your proof vault"'));
+    assert.ok(defaultHtml.includes('type="search"'));
+    assert.ok(defaultHtml.includes("Add a real story"));
+    assert.ok(defaultHtml.includes('aria-busy="true"'));
+    assert.equal(/maxlength="1500"/i.test(defaultHtml), false);
+    assert.equal(defaultHtml.includes("\u2014"), false);
+    assert.equal(defaultHtml.includes(" \u2013 "), false);
+    assert.equal(defaultHtml.includes("font-mono"), false);
+    assertCleanProse(defaultHtml, "VaultView default SSR");
+
+    const blankDraftHtml = renderToStaticMarkup(
+      React.createElement(mod.VaultView, { initialDraftSkill: "   " }),
+    );
+    assert.equal(/maxlength="1500"/i.test(blankDraftHtml), false);
+
+    const draftHtml = renderToStaticMarkup(
+      React.createElement(mod.VaultView, { initialDraftSkill: "  Kubernetes  " }),
+    );
+    assert.match(draftHtml, /maxlength="120"/i);
+    assert.match(draftHtml, /maxlength="1500"/i);
+    assert.match(draftHtml, /value="Kubernetes"/);
+    assert.ok(draftHtml.includes("Save story"));
+    assert.ok(draftHtml.includes("Cancel"));
+    assert.equal(draftHtml.includes("\u2014"), false);
+    assert.equal(draftHtml.includes(" \u2013 "), false);
+    assert.equal(draftHtml.includes("font-mono"), false);
+    assertCleanProse(draftHtml, "VaultView initialDraftSkill SSR");
+  } finally {
+    await vite.close();
+  }
+});
+
+test("VaultView source satisfies beginner empty state, helper reuse, motion, and hygiene contracts", () => {
+  const vaultSrc = fs.readFileSync(path.resolve("src/components/VaultView.tsx"), "utf-8");
+
+  for (const example of [
+    "class projects",
+    "capstones",
+    "internships",
+    "freelance builds",
+    "volunteer work",
+    "open-source PRs",
+    "side experiments",
+    "Add your first story",
+    "No stories match your filter.",
+    "Clear filters",
+  ]) {
+    assert.ok(vaultSrc.includes(example), `Missing VaultView copy: ${example}`);
+  }
+
+  for (const token of [
+    "dedupeSkillsList",
+    "../lib/gaps",
+    "formatInt",
+    "formatTimestamp",
+    "plural",
+    "../lib/format",
+    "fetchVaultItems",
+    "createVaultItem",
+    "updateVaultItem",
+    "deleteVaultItem",
+    "200",
+    "stagger-item",
+    "tabular-nums",
+    "min-h-9",
+    "VaultStoryForm",
+    'role="alert"',
+    'aria-label="Filter stories by skill"',
+  ]) {
+    assert.ok(vaultSrc.includes(token), `Missing VaultView contract token: ${token}`);
+  }
+
+  for (const forbidden of [
+    "\u2014",
+    " \u2013 ",
+    "font-mono",
+    "transition-all",
+    "ease-in",
+    "scale(0)",
+    "dangerouslySetInnerHTML",
+    "react-markdown",
+    "ToastStack",
+  ]) {
+    assert.equal(vaultSrc.includes(forbidden), false, `Forbidden token in VaultView.tsx: ${forbidden}`);
+  }
+
+  assertCleanProse(vaultSrc, "VaultView.tsx");
+});
+
+test("VaultView Round 1 review fixes cover stale-filter refresh, focus management, concurrent deletes, and lean helpers", () => {
+  const vaultSrc = fs.readFileSync(path.resolve("src/components/VaultView.tsx"), "utf-8");
+
+  for (const required of [
+    "hadFetchError",
+    "setReloadTick",
+    "deletingIds",
+    "uniqueSkillCount",
+    "8.64e12",
+    "String.fromCharCode(0x2014)",
+    "pendingFocusRef",
+    "addTriggerRef",
+    "addFirstTriggerRef",
+    "editTriggerRefs",
+    "deleteTriggerRefs",
+    "armCancelRefs",
+    "createTitleRef",
+    "editTitleRef",
+    "InlineAlert",
+    "SkillFilterButton",
+    "clearFieldError",
+    "clearSearch",
+    "clearInitialDraft",
+  ]) {
+    assert.ok(vaultSrc.includes(required), `Missing Round 1 VaultView contract: ${required}`);
+  }
+
+  assert.match(vaultSrc, /aria-label=\{`Delete \$\{item\.title\}\?`\}/);
+  assert.equal(vaultSrc.includes("Confirm delete "), false, "Delete confirm label must match visible text");
+  assert.equal(vaultSrc.includes("requestKeyRef"), false, "Redundant requestKeyRef must be removed");
+  assert.match(vaultSrc, /prev\.key !== null && prev\.key !== requestKey/);
+});

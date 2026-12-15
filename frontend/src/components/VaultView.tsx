@@ -1,5 +1,9 @@
-import type { FC } from "react";
-import { X } from "@phosphor-icons/react";
+import { useEffect, useId, useRef, useState, type FC, type FormEvent, type RefObject } from "react";
+import { MagnifyingGlass, NotePencil, Plus, Trash, WarningCircle, X } from "@phosphor-icons/react";
+import { createVaultItem, deleteVaultItem, fetchVaultItems, updateVaultItem } from "../api";
+import { formatInt, formatTimestamp, plural } from "../lib/format";
+import { dedupeSkillsList } from "../lib/gaps";
+import type { ProofItem } from "../types";
 
 export interface VaultViewProps {
   initialDraftSkill?: string | null;
@@ -7,40 +11,853 @@ export interface VaultViewProps {
   onVaultChanged?: () => void;
 }
 
+interface StoryPayload {
+  title: string;
+  story: string;
+  skills: string[];
+}
+
+interface VaultStoryFormProps {
+  mode: "create" | "edit";
+  initialTitle?: string;
+  initialStory?: string;
+  initialSkillsText?: string;
+  draftSkillBadge?: string;
+  titleInputRef?: RefObject<HTMLInputElement | null>;
+  onCancel: () => void;
+  onSubmit: (payload: StoryPayload) => Promise<void>;
+}
+
+type PendingFocus =
+  | { kind: "create-title" | "add-trigger" | "first-trigger" | "edit-title" }
+  | { kind: "edit-trigger" | "arm-cancel" | "delete-trigger"; id: number };
+
+const TITLE_MAX = 120;
+const STORY_MAX = 1500;
+const SKILL_TAG_MAX = 20;
+
+function collectVaultSkills(items: ReadonlyArray<ProofItem>, existing: ReadonlyArray<string> = []): string[] {
+  const byKey = new Map<string, string>();
+  const candidates = [
+    ...existing.map((raw) => raw.trim().slice(0, TITLE_MAX)),
+    ...items.flatMap((item) => dedupeSkillsList(item.skills)),
+  ];
+  for (const skill of candidates) {
+    if (!skill) continue;
+    const key = skill.toLowerCase();
+    if (!byKey.has(key)) byKey.set(key, skill);
+  }
+  return [...byKey.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+}
+
+function InlineAlert({
+  id,
+  message,
+  actionLabel,
+  onAction,
+}: {
+  id?: string;
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  const content = (
+    <span className="inline-flex items-start gap-1.5 min-w-0 [overflow-wrap:anywhere]">
+      <WarningCircle weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+      <span>{message}</span>
+    </span>
+  );
+  if (actionLabel && onAction) {
+    return (
+      <div
+        id={id}
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-md2 bg-danger-tint border border-danger/25 text-[13px] text-danger"
+      >
+        {content}
+        <button type="button" onClick={onAction} className="btn btn-secondary btn-sm min-h-9 shrink-0">
+          {actionLabel}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <p id={id} role="alert" className="inline-flex items-start gap-1.5 text-[13px] text-danger leading-snug [overflow-wrap:anywhere]">
+      {content}
+    </p>
+  );
+}
+
+function SkillFilterButton({
+  label,
+  selected,
+  compact = false,
+  onClick,
+}: {
+  label: string;
+  selected: boolean;
+  compact?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={`min-h-9 ${compact ? "px-2.5" : "px-3"} py-1 rounded-full border text-[13px] transition-none cursor-pointer ${
+        selected
+          ? "bg-accent-tint border-accent/35 text-accent font-semibold"
+          : "bg-raised border-line text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
+const VaultStoryForm: FC<VaultStoryFormProps> = ({
+  mode,
+  initialTitle = "",
+  initialStory = "",
+  initialSkillsText = "",
+  draftSkillBadge = "",
+  titleInputRef,
+  onCancel,
+  onSubmit,
+}) => {
+  const baseId = useId();
+  const fallbackTitleRef = useRef<HTMLInputElement>(null);
+  const titleRef = titleInputRef ?? fallbackTitleRef;
+  const storyRef = useRef<HTMLTextAreaElement>(null);
+
+  const [title, setTitle] = useState(initialTitle);
+  const [story, setStory] = useState(initialStory);
+  const [skillsText, setSkillsText] = useState(initialSkillsText);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<"title" | "story" | null>(null);
+
+  const rawSkillEntries = skillsText.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const uniqueSkillCount = new Set(rawSkillEntries.map((s) => s.slice(0, TITLE_MAX).toLowerCase())).size;
+  const parsedSkills = dedupeSkillsList(rawSkillEntries);
+
+  const clearFieldError = (field: "title" | "story") => {
+    if (invalidField === field) {
+      setInvalidField(null);
+      setError(null);
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (saving) return;
+
+    const cleanTitle = title.trim().slice(0, TITLE_MAX);
+    const cleanStory = story.trim().slice(0, STORY_MAX);
+    if (!cleanTitle) {
+      setError("Add a short title before saving.");
+      setInvalidField("title");
+      titleRef.current?.focus();
+      return;
+    }
+    if (!cleanStory) {
+      setError("Add your story details before saving.");
+      setInvalidField("story");
+      storyRef.current?.focus();
+      return;
+    }
+
+    setError(null);
+    setInvalidField(null);
+    setSaving(true);
+    try {
+      await onSubmit({ title: cleanTitle, story: cleanStory, skills: parsedSkills });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save this story.");
+      setSaving(false);
+    }
+  };
+
+  const heading = mode === "edit"
+    ? "Edit story"
+    : draftSkillBadge ? `Add proof for ${draftSkillBadge}` : "Add a real story";
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-serif text-[18px] font-semibold text-ink">{heading}</h2>
+        {mode === "create" && draftSkillBadge && (
+          <span className="px-2.5 py-0.5 rounded-sm2 bg-accent-tint border border-accent/25 text-[13px] font-medium text-accent">
+            Pre-tagged: {draftSkillBadge}
+          </span>
+        )}
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <label htmlFor={`${baseId}-title`} className="field-label mb-0">Title</label>
+          <span id={`${baseId}-title-count`} className="text-[13px] text-ink-3 tabular-nums">
+            {formatInt(title.length)} / {formatInt(TITLE_MAX)}
+          </span>
+        </div>
+        <input
+          ref={titleRef}
+          id={`${baseId}-title`}
+          name="title"
+          type="text"
+          required
+          maxLength={TITLE_MAX}
+          disabled={saving}
+          value={title}
+          onChange={(e) => {
+            setTitle(e.target.value);
+            clearFieldError("title");
+          }}
+          placeholder="e.g., Cut API p95 latency by 42% with Redis"
+          aria-describedby={invalidField === "title" && error ? `${baseId}-title-count ${baseId}-error` : `${baseId}-title-count`}
+          aria-invalid={invalidField === "title" || undefined}
+          className="input"
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <label htmlFor={`${baseId}-story`} className="field-label mb-0">
+            Story (what you built and measured)
+          </label>
+          <span id={`${baseId}-story-count`} className="text-[13px] text-ink-3 tabular-nums">
+            {formatInt(story.length)} / {formatInt(STORY_MAX)}
+          </span>
+        </div>
+        <textarea
+          ref={storyRef}
+          id={`${baseId}-story`}
+          name="story"
+          required
+          maxLength={STORY_MAX}
+          rows={4}
+          disabled={saving}
+          value={story}
+          onChange={(e) => {
+            setStory(e.target.value);
+            clearFieldError("story");
+          }}
+          placeholder="Describe the context, what you built or changed, and any real metrics or outcomes."
+          aria-describedby={invalidField === "story" && error ? `${baseId}-story-count ${baseId}-error` : `${baseId}-story-count`}
+          aria-invalid={invalidField === "story" || undefined}
+          className="input leading-relaxed"
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <label htmlFor={`${baseId}-skills`} className="field-label mb-0">
+            Skills and tools (comma-separated)
+          </label>
+          <span className="text-[13px] text-ink-3 tabular-nums">
+            {formatInt(parsedSkills.length)} / {SKILL_TAG_MAX} tags
+          </span>
+        </div>
+        <input
+          id={`${baseId}-skills`}
+          name="skills"
+          type="text"
+          disabled={saving}
+          value={skillsText}
+          onChange={(e) => setSkillsText(e.target.value)}
+          placeholder="e.g., Kubernetes, Docker, PostgreSQL"
+          aria-describedby={`${baseId}-skills-help`}
+          className="input"
+        />
+        <p id={`${baseId}-skills-help`} className={`text-[13px] ${uniqueSkillCount > SKILL_TAG_MAX ? "text-warn" : "text-ink-3"}`}>
+          {uniqueSkillCount > SKILL_TAG_MAX
+            ? "Only the first 20 unique tags will be saved."
+            : "Separate skills with commas."}
+        </p>
+        {parsedSkills.length > 0 && (
+          <ul aria-label="Parsed skill tags" className="flex flex-wrap items-center gap-1.5 pt-1">
+            {parsedSkills.map((skill) => (
+              <li key={skill} className="px-2 py-0.5 rounded-sm2 bg-inset border border-line text-[13px] text-ink-2 [overflow-wrap:anywhere]">
+                {skill}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {error && <InlineAlert id={`${baseId}-error`} message={error} />}
+
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <button type="submit" disabled={saving} className="btn btn-primary min-h-9">
+          {saving ? "Saving..." : mode === "edit" ? "Save changes" : "Save story"}
+        </button>
+        <button type="button" disabled={saving} onClick={onCancel} className="btn btn-secondary min-h-9">
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+};
+
 /**
- * Proof Vault workspace shell. Stores reusable candidate stories and outcomes
+ * Proof Vault workspace. Stores searchable candidate stories and outcomes
  * matched against role gaps during Craft reviews.
  */
 export const VaultView: FC<VaultViewProps> = ({
   initialDraftSkill,
   onClearInitialDraftSkill,
+  onVaultChanged,
 }) => {
-  const draftSkill = initialDraftSkill?.trim() || "";
+  const normalizedDraftSkill = (initialDraftSkill ?? "").trim().slice(0, TITLE_MAX);
+
+  const [prevDraftSkill, setPrevDraftSkill] = useState(normalizedDraftSkill);
+  const [composerOpen, setComposerOpen] = useState(Boolean(normalizedDraftSkill));
+  const [draftSeedSkill, setDraftSeedSkill] = useState(normalizedDraftSkill);
+  const [composerKeySeed, setComposerKeySeed] = useState(0);
+  const [editingId, setEditingId] = useState<number | null>(null);
+
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
+  const [hasFiltered, setHasFiltered] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
+
+  const [listState, setListState] = useState<{
+    key: string | null;
+    items: ProofItem[];
+    allSkills: string[];
+    isFiltered: boolean;
+    error: string | null;
+    initialIds: ReadonlySet<number> | null;
+  }>({
+    key: null,
+    items: [],
+    allSkills: [],
+    isFiltered: false,
+    error: null,
+    initialIds: null,
+  });
+
+  if (normalizedDraftSkill !== prevDraftSkill) {
+    setPrevDraftSkill(normalizedDraftSkill);
+    if (normalizedDraftSkill) {
+      setDraftSeedSkill(normalizedDraftSkill);
+      setComposerKeySeed((n) => n + 1);
+      setComposerOpen(true);
+      setEditingId(null);
+      setArmedDeleteId(null);
+    }
+  }
+
+  const requestKey = `${debouncedQuery}\u0000${selectedSkill ?? ""}\u0000${reloadTick}`;
+  const unmountedRef = useRef(false);
+  const addTriggerRef = useRef<HTMLButtonElement>(null);
+  const addFirstTriggerRef = useRef<HTMLButtonElement>(null);
+  const createTitleRef = useRef<HTMLInputElement>(null);
+  const editTitleRef = useRef<HTMLInputElement>(null);
+  const editTriggerRefs = useRef(new Map<number, HTMLButtonElement>());
+  const deleteTriggerRefs = useRef(new Map<number, HTMLButtonElement>());
+  const armCancelRefs = useRef(new Map<number, HTMLButtonElement>());
+  const createOriginRef = useRef<"add" | "first">("add");
+  const pendingFocusRef = useRef<PendingFocus | null>(null);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    pendingFocusRef.current = null;
+    let target: HTMLElement | null = null;
+    if (pending.kind === "create-title") target = createTitleRef.current;
+    else if (pending.kind === "add-trigger") target = addTriggerRef.current;
+    else if (pending.kind === "first-trigger") {
+      target = (addFirstTriggerRef.current?.isConnected ? addFirstTriggerRef.current : null)
+        ?? addTriggerRef.current;
+    } else if (pending.kind === "edit-title") target = editTitleRef.current;
+    else if (pending.kind === "edit-trigger") target = editTriggerRefs.current.get(pending.id) ?? null;
+    else if (pending.kind === "arm-cancel") target = armCancelRefs.current.get(pending.id) ?? null;
+    else if (pending.kind === "delete-trigger") target = deleteTriggerRefs.current.get(pending.id) ?? null;
+    target?.focus();
+  });
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery((prev) => (prev === trimmed ? prev : trimmed));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const items = await fetchVaultItems({
+          q: debouncedQuery || undefined,
+          skill: selectedSkill ?? undefined,
+        });
+        if (cancelled) return;
+        const isUnfiltered = !debouncedQuery && selectedSkill === null;
+        setListState((prev) => ({
+          key: requestKey,
+          items,
+          allSkills: isUnfiltered ? collectVaultSkills(items) : collectVaultSkills(items, prev.allSkills),
+          isFiltered: !isUnfiltered,
+          error: null,
+          initialIds:
+            prev.initialIds !== null
+              ? prev.initialIds
+              : isUnfiltered && items.length > 0
+                ? new Set(items.slice(0, 5).map((item) => item.id))
+                : null,
+        }));
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : "Could not load your Proof Vault.";
+        const filterActive = Boolean(debouncedQuery || selectedSkill !== null);
+        setListState((prev) => ({
+          ...prev,
+          key: requestKey,
+          items: prev.key !== null && prev.key !== requestKey ? [] : prev.items,
+          isFiltered: filterActive,
+          error: msg,
+        }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [requestKey, debouncedQuery, selectedSkill]);
+
+  const isLoading = listState.key !== requestKey;
+  const isInitialLoad = listState.key === null;
+  const hasActiveFilter = listState.isFiltered || Boolean(debouncedQuery || selectedSkill !== null);
+
+  const clearInitialDraft = () => {
+    setDraftSeedSkill("");
+    onClearInitialDraftSkill?.();
+  };
+
+  const openBlankComposer = (origin: "add" | "first") => {
+    createOriginRef.current = origin;
+    pendingFocusRef.current = { kind: "create-title" };
+    setDraftSeedSkill("");
+    setComposerKeySeed((n) => n + 1);
+    setComposerOpen(true);
+    setEditingId(null);
+    setArmedDeleteId(null);
+  };
+
+  const closeCreateComposer = () => {
+    pendingFocusRef.current = { kind: createOriginRef.current === "first" ? "first-trigger" : "add-trigger" };
+    setComposerOpen(false);
+    clearInitialDraft();
+  };
+
+  const clearSearch = () => {
+    setHasFiltered(true);
+    setSearchInput("");
+    setDebouncedQuery("");
+  };
+
+  const clearFilters = () => {
+    clearSearch();
+    setSelectedSkill(null);
+    setArmedDeleteId(null);
+  };
+
+  const selectSkillFilter = (skill: string | null) => {
+    setHasFiltered(true);
+    setSelectedSkill(skill);
+    setArmedDeleteId(null);
+  };
+
+  const handleCreateStory = async (payload: StoryPayload) => {
+    const hadFetchError = listState.error !== null;
+    const created = await createVaultItem(payload);
+    if (unmountedRef.current) return;
+
+    const filterActive = Boolean(searchInput.trim() || debouncedQuery || selectedSkill !== null);
+    if (filterActive || hadFetchError) {
+      clearSearch();
+      setSelectedSkill(null);
+    }
+
+    setListState((prev) => {
+      const nextItems = [created, ...prev.items.filter((it) => it.id !== created.id)];
+      return {
+        ...prev,
+        items: nextItems,
+        allSkills: collectVaultSkills(nextItems, prev.allSkills),
+        isFiltered: false,
+        error: null,
+      };
+    });
+    if (hadFetchError) {
+      setReloadTick((n) => n + 1);
+    }
+    pendingFocusRef.current = { kind: "add-trigger" };
+    setComposerOpen(false);
+    clearInitialDraft();
+    onVaultChanged?.();
+  };
+
+  const handleUpdateStory = async (itemId: number, payload: StoryPayload) => {
+    const updated = await updateVaultItem(itemId, payload);
+    if (unmountedRef.current) return;
+
+    const isUnfiltered = !debouncedQuery && selectedSkill === null;
+    setListState((prev) => {
+      const nextItems = prev.items.map((it) => (it.id === updated.id ? updated : it));
+      return {
+        ...prev,
+        items: nextItems,
+        allSkills: isUnfiltered ? collectVaultSkills(nextItems) : collectVaultSkills(nextItems, prev.allSkills),
+        error: null,
+      };
+    });
+    if (!isUnfiltered) {
+      setReloadTick((n) => n + 1);
+    }
+    pendingFocusRef.current = { kind: "edit-trigger", id: itemId };
+    setEditingId(null);
+    onVaultChanged?.();
+  };
+
+  const handleDeleteStory = async (item: ProofItem) => {
+    if (deletingIds.has(item.id)) return;
+    setRowErrors((prev) => {
+      if (!(item.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    setDeletingIds((prev) => new Set(prev).add(item.id));
+    try {
+      await deleteVaultItem(item.id);
+      if (unmountedRef.current) return;
+      const isUnfiltered = !debouncedQuery && selectedSkill === null;
+      pendingFocusRef.current = { kind: "add-trigger" };
+      setHasFiltered(true);
+      setArmedDeleteId((cur) => (cur === item.id ? null : cur));
+      setEditingId((cur) => (cur === item.id ? null : cur));
+      setListState((prev) => {
+        const nextItems = prev.items.filter((it) => it.id !== item.id);
+        return {
+          ...prev,
+          items: nextItems,
+          allSkills: isUnfiltered ? collectVaultSkills(nextItems) : prev.allSkills,
+        };
+      });
+      onVaultChanged?.();
+    } catch (err) {
+      if (!unmountedRef.current) {
+        const msg = err instanceof Error ? err.message : "Could not delete this story.";
+        setRowErrors((prev) => ({ ...prev, [item.id]: msg }));
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setDeletingIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+    }
+  };
 
   return (
-    <section className="panel p-6 sm:p-8 space-y-3 animate-in">
-      <h1 className="canto-h1">Your living proof</h1>
-      <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
-        Keep your real stories, measurable outcomes, and skills in one calm place so Canto can match honest proof to future roles.
-      </p>
-      {draftSkill && (
-        <div
-          role="status"
-          className="inline-flex flex-wrap items-center gap-2.5 px-3 py-2 rounded-md2 bg-accent-tint border border-accent/25 text-xs text-ink"
-        >
-          <span className="font-medium">Preparing proof for {draftSkill}</span>
+    <div className="space-y-6 animate-in">
+      <section className="space-y-4" aria-label="Proof Vault controls">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="space-y-1.5">
+            <h1 className="canto-h1">Your living proof</h1>
+            <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
+              Keep your real stories, measurable outcomes, and skills in one calm place so Canto can match honest proof to future roles.
+            </p>
+          </div>
           <button
+            ref={addTriggerRef}
             type="button"
-            onClick={() => onClearInitialDraftSkill?.()}
-            aria-label={`Clear draft skill ${draftSkill}`}
-            className="inline-flex items-center gap-1 min-h-8 px-2 rounded-sm2 text-accent hover:bg-raised press-scale cursor-pointer font-medium"
+            onClick={() => openBlankComposer("add")}
+            className="btn btn-primary min-h-10 shrink-0 self-start sm:self-auto"
           >
-            <X weight="bold" className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Clear</span>
+            <Plus weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Add a real story</span>
           </button>
         </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div role="search" className="relative flex-1 max-w-md flex items-center">
+            <MagnifyingGlass weight="regular" className="w-4 h-4 text-ink-3 absolute left-3 pointer-events-none" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search your proof vault"
+              value={searchInput}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (next.trim()) setHasFiltered(true);
+                setSearchInput(next);
+              }}
+              placeholder="Search stories or skills..."
+              className="input pl-9 pr-24 [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                aria-label="Clear search"
+                className="absolute right-1.5 inline-flex items-center gap-1 min-h-9 px-2.5 rounded-sm2 text-[13px] font-medium text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover cursor-pointer"
+              >
+                <X weight="bold" className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+
+          {!isInitialLoad && (listState.items.length > 0 || hasActiveFilter) && (
+            <p className="text-[13px] text-ink-3 tabular-nums">
+              {plural(listState.items.length, "story", "stories")}
+              {isLoading ? " (updating...)" : ""}
+            </p>
+          )}
+        </div>
+
+        {(listState.allSkills.length > 0 || selectedSkill !== null) && (
+          <div role="group" aria-label="Filter stories by skill" className="flex flex-wrap items-center gap-1.5">
+            <SkillFilterButton label="All" selected={selectedSkill === null} onClick={() => selectSkillFilter(null)} />
+            {listState.allSkills.map((skill) => {
+              const isSelected = selectedSkill?.toLowerCase() === skill.toLowerCase();
+              return (
+                <SkillFilterButton
+                  key={skill}
+                  label={skill}
+                  selected={isSelected}
+                  onClick={() => selectSkillFilter(isSelected ? null : skill)}
+                />
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {composerOpen && (
+        <section className="panel p-5 sm:p-6" aria-label="New proof story">
+          <VaultStoryForm
+            key={`create-${composerKeySeed}-${draftSeedSkill}`}
+            mode="create"
+            initialSkillsText={draftSeedSkill}
+            draftSkillBadge={draftSeedSkill}
+            titleInputRef={createTitleRef}
+            onCancel={closeCreateComposer}
+            onSubmit={handleCreateStory}
+          />
+        </section>
       )}
-    </section>
+
+      {listState.error && (
+        <InlineAlert
+          message={listState.error}
+          actionLabel="Retry"
+          onAction={() => setReloadTick((n) => n + 1)}
+        />
+      )}
+
+      {isInitialLoad && !listState.error ? (
+        <div className="panel p-5 sm:p-6 space-y-5" role="status" aria-busy="true" aria-label="Loading Proof Vault stories">
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="space-y-2.5">
+              <div className="skeleton h-5 w-56" />
+              <div className="skeleton h-4 w-full max-w-2xl" />
+              <div className="skeleton h-4 w-10/12 max-w-xl" />
+            </div>
+          ))}
+        </div>
+      ) : !listState.error && listState.items.length === 0 ? (
+        hasActiveFilter ? (
+          <div className="panel p-6 sm:p-8 space-y-3">
+            <h2 className="font-serif text-[18px] font-semibold text-ink">No stories match your filter.</h2>
+            <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
+              Try another search term or clear your active skill filter to see all saved proof.
+            </p>
+            <button type="button" onClick={clearFilters} className="btn btn-secondary min-h-9">
+              Clear filters
+            </button>
+          </div>
+        ) : (
+          <div className="panel p-6 sm:p-8 space-y-4">
+            <div className="space-y-2">
+              <h2 className="font-serif text-[18px] font-semibold text-ink">No stories in your Vault yet</h2>
+              <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
+                Real proof comes from all kinds of hands-on work: class projects, capstones, internships, freelance builds, volunteer work, open-source PRs, and side experiments all belong here.
+              </p>
+              <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
+                Save one concrete problem you worked on and what changed as a result, even if it was small or early in your career.
+              </p>
+            </div>
+            <button
+              ref={addFirstTriggerRef}
+              type="button"
+              onClick={() => openBlankComposer("first")}
+              className="btn btn-primary min-h-10"
+            >
+              <Plus weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Add your first story</span>
+            </button>
+          </div>
+        )
+      ) : listState.items.length > 0 ? (
+        <div className="panel" aria-busy={isLoading}>
+          <ul className="divide-y divide-line">
+            {listState.items.map((item, idx) => {
+              const isEditing = editingId === item.id;
+              const isArmedDelete = armedDeleteId === item.id;
+              const isDeleting = deletingIds.has(item.id);
+              const rowError = rowErrors[item.id] ?? null;
+              const ts = item.updated_at;
+              const rawDate = Number.isFinite(ts) && ts > 86400 && ts <= 8.64e12 ? formatTimestamp(ts) : "";
+              const updatedLabel = rawDate && rawDate !== String.fromCharCode(0x2014) ? rawDate : "";
+              const useStagger = !hasFiltered && idx < 5 && Boolean(listState.initialIds?.has(item.id));
+              const skills = dedupeSkillsList(item.skills);
+
+              return (
+                <li key={item.id} className={`p-5 sm:p-6 ${useStagger ? "stagger-item" : ""}`}>
+                  {isEditing ? (
+                    <VaultStoryForm
+                      key={`edit-${item.id}`}
+                      mode="edit"
+                      initialTitle={item.title}
+                      initialStory={item.story}
+                      initialSkillsText={skills.join(", ")}
+                      titleInputRef={editTitleRef}
+                      onCancel={() => {
+                        pendingFocusRef.current = { kind: "edit-trigger", id: item.id };
+                        setEditingId(null);
+                      }}
+                      onSubmit={(payload) => handleUpdateStory(item.id, payload)}
+                    />
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <h2 className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]">
+                          {item.title}
+                        </h2>
+                        <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          {item.story}
+                        </p>
+                      </div>
+
+                      {skills.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {skills.map((skill) => {
+                            const isSelected = selectedSkill?.toLowerCase() === skill.toLowerCase();
+                            return (
+                              <SkillFilterButton
+                                key={skill}
+                                label={skill}
+                                selected={isSelected}
+                                compact
+                                onClick={() => selectSkillFilter(isSelected ? null : skill)}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <span className="text-[13px] text-ink-3 tabular-nums">
+                          {updatedLabel ? `Updated ${updatedLabel}` : ""}
+                        </span>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            ref={(el) => {
+                              if (el) editTriggerRefs.current.set(item.id, el);
+                              else editTriggerRefs.current.delete(item.id);
+                            }}
+                            type="button"
+                            onClick={() => {
+                              pendingFocusRef.current = { kind: "edit-title" };
+                              setEditingId(item.id);
+                              setComposerOpen(false);
+                              clearInitialDraft();
+                              setArmedDeleteId(null);
+                            }}
+                            aria-label={`Edit ${item.title}`}
+                            className="btn btn-secondary btn-sm min-h-9"
+                          >
+                            <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+
+                          {isArmedDelete ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => void handleDeleteStory(item)}
+                                aria-label={`Delete ${item.title}?`}
+                                className="btn btn-danger-primary btn-sm min-h-9"
+                              >
+                                {isDeleting ? "Deleting..." : "Delete?"}
+                              </button>
+                              <button
+                                ref={(el) => {
+                                  if (el) armCancelRefs.current.set(item.id, el);
+                                  else armCancelRefs.current.delete(item.id);
+                                }}
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => {
+                                  pendingFocusRef.current = { kind: "delete-trigger", id: item.id };
+                                  setArmedDeleteId(null);
+                                }}
+                                className="btn btn-ghost btn-sm min-h-9"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              ref={(el) => {
+                                if (el) deleteTriggerRefs.current.set(item.id, el);
+                                else deleteTriggerRefs.current.delete(item.id);
+                              }}
+                              type="button"
+                              onClick={() => {
+                                pendingFocusRef.current = { kind: "arm-cancel", id: item.id };
+                                setArmedDeleteId(item.id);
+                              }}
+                              aria-label={`Delete ${item.title}`}
+                              className="btn btn-ghost btn-sm min-h-9 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-danger"
+                            >
+                              <Trash weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {rowError && <InlineAlert message={rowError} />}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </div>
   );
 };
 
