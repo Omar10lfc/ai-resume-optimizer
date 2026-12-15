@@ -1,30 +1,52 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Header } from "./components/Header";
 import { StepTimeline } from "./components/StepTimeline";
 import { InputSection, type JobMeta } from "./components/InputSection";
 import { HumanReviewModal } from "./components/HumanReviewModal";
 import { ResultsDashboard } from "./components/ResultsDashboard";
-import { HistoryPanel } from "./components/HistoryPanel";
-import { SettingsModal } from "./components/SettingsModal";
-import { PrivacyTermsPage } from "./PrivacyTermsPage";
 import { ErrorState } from "./components/ErrorState";
 import { Onboarding } from "./components/Onboarding";
 import { ToastStack } from "./components/ToastStack";
 import { useToasts } from "./lib/useToasts";
 import { isOnboarded } from "./lib/onboarding";
 import { parseGapSkills, appendConfirmedGapEvidence } from "./lib/gaps";
+import { plural } from "./lib/format";
 import { isExtension, readWebValue, removeStorageValues, writeStorageValue } from "./lib/storage";
-import { ReviewSkeleton, ResultsSkeleton } from "./components/Skeleton";
-import { runStep1, runStep2, checkProviderHealth, type ProviderHealth } from "./api";
+import {
+  clearActiveSession,
+  readActiveSession,
+  resolveReattachAction,
+  writeActiveSession,
+} from "./lib/sessionReattach";
+import { Skeleton, ReviewSkeleton, ResultsSkeleton } from "./components/Skeleton";
+import {
+  runStep1,
+  runStep2,
+  checkProviderHealth,
+  fetchRunStatus,
+  fetchJourneyInsights,
+  type ProviderHealth,
+} from "./api";
 import { classifyError, type ErrorInfo } from "./lib/errors";
 import type {
+  ApplicationDetail,
   PipelineStage,
   OptimizationResult,
   GapTriageItem,
   ReviewDecisions,
   ServerGapItem,
+  WorkspaceSpace,
 } from "./types";
-import { FileText, X } from "@phosphor-icons/react";
+import { FileText, WarningCircle, X } from "@phosphor-icons/react";
+
+const JourneyView = lazy(() => import("./components/JourneyView"));
+const VaultView = lazy(() => import("./components/VaultView"));
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const PrivacyTermsPage = lazy(() =>
+  import("./PrivacyTermsPage").then((m) => ({ default: m.PrivacyTermsPage })),
+);
 
 // Note: mirrors theme options validated by the backend (agent/html_render.py).
 const THEME_OPTIONS = [
@@ -35,7 +57,59 @@ const THEME_OPTIONS = [
 
 const RESUME_SAVE_DEBOUNCE_MS = 500;
 
+const SPACE_LABELS: Record<WorkspaceSpace, string> = {
+  craft: "Craft",
+  journey: "Journey",
+  vault: "Vault",
+};
+
+function currentEpochMs(): number {
+  return Date.now();
+}
+
+function mintIdempotencyKey(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `idem-${currentEpochMs()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function claimStepIntentKey(
+  ref: { current: { fingerprint: string; key: string } | null },
+  fingerprint: string,
+  freshIntent = false,
+): string {
+  if (!freshIntent && ref.current && ref.current.fingerprint === fingerprint) {
+    return ref.current.key;
+  }
+  const key = mintIdempotencyKey();
+  ref.current = { fingerprint, key };
+  return key;
+}
+
+function SpaceSkeleton({ label }: { label: string }) {
+  return (
+    <div className="panel p-6 sm:p-8 space-y-4" role="status" aria-busy="true" aria-label={label}>
+      <Skeleton className="h-7 w-48" />
+      <Skeleton className="h-4 w-full max-w-xl" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    </div>
+  );
+}
+
 export function App() {
+  const [activeSpace, setActiveSpace] = useState<WorkspaceSpace>("craft");
+  const [savedApplicationId, setSavedApplicationId] = useState<number | null>(null);
+  const [savedChapterTitle, setSavedChapterTitle] = useState<string | null>(null);
+  const [vaultDraftSkill, setVaultDraftSkill] = useState<string | null>(null);
+  const [journeyRefreshToken, setJourneyRefreshToken] = useState<number>(0);
+  const [journeyCount, setJourneyCount] = useState<number | undefined>(undefined);
+  const [vaultCount, setVaultCount] = useState<number | undefined>(undefined);
+  const [healthBannerDismissed, setHealthBannerDismissed] = useState<boolean>(false);
+  const [reattachPrompt, setReattachPrompt] = useState<{ missingSkills: string } | null>(null);
+
   const [healthOk, setHealthOk] = useState<boolean | null>(null);
   const [healthMessage, setHealthMessage] = useState<string | null>(null);
   const [urlImport, setUrlImport] = useState<{
@@ -53,6 +127,7 @@ export function App() {
   // Graph node ids in arrival order, fed by status events carrying a node id
   // (drives the pipeline timeline without prose-sniffing status messages)
   const [nodeLog, setNodeLog] = useState<string[]>([]);
+  const lastNodeRef = useRef<string | null>(null);
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
   const [failedNode, setFailedNode] = useState<string | null>(null);
   const [whichStepFailed, setWhichStepFailed] = useState<1 | 2 | null>(null);
@@ -91,6 +166,12 @@ export function App() {
   const { toasts, push, dismiss } = useToasts();
 
   const resultsRef = useRef<HTMLDivElement>(null);
+
+  // Intent-scoped Idempotency-Keys: preserved for retries/double-clicks of the
+  // same submission intent, refreshed automatically if inputs change, after
+  // completion, on Reset, or when the user explicitly clicks Retry.
+  const step1IntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const step2IntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   // Latest resume input (text/mode/file) for storage callbacks, which run
   // after the mount effect ([]) and would otherwise see stale state closures.
@@ -140,7 +221,7 @@ export function App() {
     latestResumeRef.current = { text: resumeText, mode: resumeMode, file: resumeFile };
   }, [resumeText, resumeMode, resumeFile]);
 
-  const refreshHealth = () => {
+  const refreshHealth = useCallback(() => {
     checkProviderHealth().then((res) => {
       setHealthOk(res.ok);
       setHealthMessage(res.message);
@@ -148,67 +229,190 @@ export function App() {
       setUrlImport(
         res.url_import
           ? {
-            enabled: res.url_import.enabled,
-            allowedDomains: res.url_import.allowed_domains ?? [],
-          }
+              enabled: res.url_import.enabled,
+              allowedDomains: res.url_import.allowed_domains ?? [],
+            }
           : null,
       );
+      if (res.ok === true) {
+        setHealthBannerDismissed(false);
+      }
     });
-  };
+  }, []);
 
-  // Poll health on mount; restore saved inputs; listen for scraped jobs
   useEffect(() => {
+    let cancelled = false;
+    fetchJourneyInsights()
+      .then((insights) => {
+        if (!cancelled) {
+          setJourneyCount(insights.weekly_effort.active_chapters);
+          setVaultCount(insights.weekly_effort.stories_total);
+        }
+      })
+      .catch(() => {
+        /* backend offline or unconfigured */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [journeyRefreshToken]);
+
+  // Poll health on mount; restore saved inputs; listen for scraped jobs; reattach active session
+  useEffect(() => {
+    let cancelled = false;
     refreshHealth();
 
+    const messageListener = (msg: {
+      type?: string;
+      job?: { title: string; company: string; description: string };
+    }) => {
+      if (msg.type === "JOB_DETECTED" && msg.job) {
+        setJobText(msg.job.description || "");
+        setJobMode("text");
+        setJobMeta({ title: msg.job.title || "", company: msg.job.company || "" });
+      }
+    };
+
     if (isExtension()) {
-      chrome.storage.local.get(
-        ["savedResumeText", "pendingScrapedJob", "onboardedAt", "pendingUserNotes", "resumeTheme"],
-        (data: Record<string, any>) => {
-          const current = latestResumeRef.current;
-          if (data.savedResumeText && !current.text && !current.file) {
-            setResumeText(data.savedResumeText);
-            setResumeMode("paste");
-            push("info", "Picked up your saved resume from this browser. Erase it any time in Settings.");
-          }
-          if (data.pendingUserNotes && !(userNotesRef.current || "").trim()) {
-            setUserNotes(data.pendingUserNotes);
-            push("info", "Restored your optimization notes from this browser. Erase them in Settings.");
-          }
-          if (typeof data.resumeTheme === "string" && data.resumeTheme) {
-            setResumeTheme(data.resumeTheme);
-          }
-          if (data.pendingScrapedJob) {
-            const scraped = data.pendingScrapedJob;
-            setJobText(scraped.description || "");
-            setJobMode("text");
-            setJobMeta({ title: scraped.title || "", company: scraped.company || "" });
-            chrome.storage.local.remove(["pendingScrapedJob"]);
-          }
-          if (!data.onboardedAt) {
-            setOnboardingOpen(true);
-          }
-        },
-      );
-
-      const messageListener = (msg: { type?: string; job?: { title: string; company: string; description: string } }) => {
-        if (msg.type === "JOB_DETECTED" && msg.job) {
-          setJobText(msg.job.description || "");
-          setJobMode("text");
-          setJobMeta({ title: msg.job.title || "", company: msg.job.company || "" });
-        }
-      };
-
       chrome.runtime?.onMessage?.addListener(messageListener);
-      return () => {
-        chrome.runtime?.onMessage?.removeListener(messageListener);
-      };
     }
 
-    // Web SPA: same first-run gate via the flag (extension path handled above)
-    isOnboarded().then((done) => {
-      if (!done) setOnboardingOpen(true);
-    });
-  }, [push]);
+    async function hydrateAndReattach() {
+      let restoredHasPasted = false;
+      let restoredMode: "upload" | "paste" = "upload";
+
+      if (isExtension()) {
+        const data = await new Promise<Record<string, unknown>>((resolve) => {
+          chrome.storage.local.get(
+            ["savedResumeText", "pendingScrapedJob", "onboardedAt", "pendingUserNotes", "resumeTheme"],
+            (items) => resolve((items as Record<string, unknown>) ?? {}),
+          );
+        });
+        if (cancelled) return;
+
+        const current = latestResumeRef.current;
+        const savedExtResume =
+          typeof data.savedResumeText === "string" ? data.savedResumeText : "";
+        restoredHasPasted = current.text.trim().length > 0;
+        restoredMode = current.mode;
+
+        if (savedExtResume && !current.text && !current.file) {
+          setResumeText(savedExtResume);
+          setResumeMode("paste");
+          restoredHasPasted = savedExtResume.trim().length > 0;
+          restoredMode = "paste";
+          push("info", "Picked up your saved resume from this browser. Erase it any time in Settings.");
+        }
+        const savedNotes =
+          typeof data.pendingUserNotes === "string" ? data.pendingUserNotes : "";
+        if (savedNotes && !(userNotesRef.current || "").trim()) {
+          setUserNotes(savedNotes);
+          push("info", "Restored your optimization notes from this browser. Erase them in Settings.");
+        }
+        if (typeof data.resumeTheme === "string" && data.resumeTheme) {
+          setResumeTheme(data.resumeTheme);
+        }
+        if (data.pendingScrapedJob && typeof data.pendingScrapedJob === "object") {
+          const scraped = data.pendingScrapedJob as {
+            title?: unknown;
+            company?: unknown;
+            description?: unknown;
+          };
+          setJobText(typeof scraped.description === "string" ? scraped.description : "");
+          setJobMode("text");
+          setJobMeta({
+            title: typeof scraped.title === "string" ? scraped.title : "",
+            company: typeof scraped.company === "string" ? scraped.company : "",
+          });
+          chrome.storage.local.remove(["pendingScrapedJob"]);
+        }
+        if (!data.onboardedAt) {
+          setOnboardingOpen(true);
+        }
+      } else {
+        const webResume = readWebValue("saved_resume_text");
+        restoredHasPasted = webResume.trim().length > 0;
+        restoredMode = webResume ? "paste" : "upload";
+        const done = await isOnboarded();
+        if (!cancelled && !done) {
+          setOnboardingOpen(true);
+        }
+      }
+
+      if (cancelled) return;
+      const activeSession = await readActiveSession();
+      if (cancelled || !activeSession) return;
+
+      let snapshot;
+      try {
+        snapshot = await fetchRunStatus(activeSession);
+      } catch {
+        if (!cancelled) {
+          void clearActiveSession();
+        }
+        return;
+      }
+      if (cancelled) return;
+
+      const action = resolveReattachAction(snapshot, {
+        hasPastedResume: restoredHasPasted,
+        resumeMode: restoredMode,
+      });
+      switch (action.kind) {
+        case "restore_result":
+          setSession(action.result.session || snapshot.session);
+          setResult(action.result);
+          setStage("step2_done");
+          setStatusMessage("Restored your latest results.");
+          setShowForm(false);
+          setReviewOpen(false);
+          setReattachPrompt(null);
+          setActiveSpace("craft");
+          push("info", "Restored your latest results.");
+          break;
+        case "show_error":
+          setSession(snapshot.session);
+          setErrorInfo(classifyError({ message: action.message }));
+          setStage("idle");
+          setActiveSpace("craft");
+          void clearActiveSession();
+          break;
+        case "restore_review":
+          setSession(snapshot.session);
+          setMissingSkills(action.missingSkills);
+          setGapItems([]);
+          setGapTriage([]);
+          setReviewOpen(true);
+          setStage("step1_review");
+          setStatusMessage("Gap check restored. Review below to continue.");
+          setActiveSpace("craft");
+          setReattachPrompt(null);
+          break;
+        case "prompt_reattach_file":
+          setSession(snapshot.session);
+          setMissingSkills(action.missingSkills);
+          setShowForm(true);
+          setStage("idle");
+          setActiveSpace("craft");
+          setReattachPrompt({ missingSkills: action.missingSkills });
+          break;
+        case "ignore":
+          if (snapshot.status === "superseded") {
+            void clearActiveSession();
+          }
+          break;
+      }
+    }
+
+    void hydrateAndReattach();
+
+    return () => {
+      cancelled = true;
+      if (isExtension()) {
+        chrome.runtime?.onMessage?.removeListener(messageListener);
+      }
+    };
+  }, [push, refreshHealth]);
 
   // Auto-save resume text, debounced: chrome.storage.set per keystroke needs
   // avoiding on long documents (each write re-serializes the whole key).
@@ -220,7 +424,7 @@ export function App() {
     } else if (savedResumeOnceRef.current && resumeText.trim() === "") {
       savedResumeOnceRef.current = false;
       void removeStorageValues(["savedResumeText"], ["saved_resume_text"]);
-      return; // purged — nothing to save
+      return; // purged: nothing to save
     }
 
     if (!meaningful) return;
@@ -241,31 +445,100 @@ export function App() {
     }
   }, [stage, result]);
 
-  const handleReset = () => {
+  // Sync Privacy & Terms view to #privacy URL hash on web so Back closes it.
+  useEffect(() => {
+    if (isExtension()) return;
+    const syncPrivacyFromHash = () => {
+      setPrivacyOpen(window.location.hash === "#privacy");
+    };
+    syncPrivacyFromHash();
+    window.addEventListener("hashchange", syncPrivacyFromHash);
+    window.addEventListener("popstate", syncPrivacyFromHash);
+    return () => {
+      window.removeEventListener("hashchange", syncPrivacyFromHash);
+      window.removeEventListener("popstate", syncPrivacyFromHash);
+    };
+  }, []);
+
+  const openPrivacy = () => {
+    setPrivacyOpen(true);
+    if (!isExtension() && window.location.hash !== "#privacy") {
+      const url = new URL(window.location.href);
+      url.hash = "privacy";
+      window.history.pushState(null, "", url.toString());
+    }
+  };
+
+  const closePrivacy = () => {
+    setPrivacyOpen(false);
+    if (!isExtension() && window.location.hash === "#privacy") {
+      const url = new URL(window.location.href);
+      url.hash = "";
+      window.history.pushState(null, "", url.toString());
+    }
+  };
+
+  const clearRunState = () => {
     setStage("idle");
     setStatusMessage("");
     setErrorInfo(null);
     setWarningMessage(null);
     setNodeLog([]);
+    lastNodeRef.current = null;
     setLastEventAt(null);
     setFailedNode(null);
     setWhichStepFailed(null);
     setSession("");
     setMissingSkills("");
-    setUserNotes("");
     setGapTriage([]);
     setGapItems([]);
     reviewDecisionsRef.current = null;
+    step1IntentRef.current = null;
+    step2IntentRef.current = null;
     setReviewOpen(false);
     setResult(null);
+    setReattachPrompt(null);
     setShowForm(true);
+    void clearActiveSession();
   };
+
+  const handleReset = () => {
+    clearRunState();
+    setUserNotes("");
+    setSavedApplicationId(null);
+    setSavedChapterTitle(null);
+  };
+
+  const handleCraftSavedChapter = (app: ApplicationDetail) => {
+    clearRunState();
+    setJobText(app.job_text);
+    setJobMode("text");
+    setJobMeta({ title: app.title, company: "" });
+    setSavedApplicationId(app.id);
+    setSavedChapterTitle(app.title);
+    setActiveSpace("craft");
+    push("info", `Loaded "${app.title}" into Craft.`);
+  };
+
+  const handleAddProofForSkill = (skill: string) => {
+    setVaultDraftSkill(skill);
+    setActiveSpace("vault");
+  };
+
+  const handleSettingsSaved = useCallback(() => {
+    refreshHealth();
+    setHealthBannerDismissed(false);
+    setJourneyRefreshToken((n) => n + 1);
+  }, [refreshHealth]);
 
   // Node-bearing statuses append to the nodeLog; generic ones only update the chip
   const handleStreamStatus = (msg: string, node?: string) => {
     setStatusMessage(msg);
-    setLastEventAt(Date.now());
-    if (node) setNodeLog((log) => [...log, node]);
+    setLastEventAt(currentEpochMs());
+    if (node) {
+      lastNodeRef.current = node;
+      setNodeLog((log) => [...log, node]);
+    }
   };
 
   const buildFormData = (): FormData => {
@@ -281,21 +554,34 @@ export function App() {
     return fd;
   };
 
-  const handleAnalyzeStep1 = () => {
+  const handleAnalyzeStep1 = (freshIntent = false) => {
+    const fingerprint = JSON.stringify([
+      jobMode,
+      jobMode === "url" ? jobUrl.trim() : jobText.trim(),
+      resumeMode,
+      resumeMode === "upload" ? `${resumeFile?.name ?? ""}:${resumeFile?.size ?? 0}` : resumeText.trim(),
+      session,
+    ]);
+    const idempotencyKey = claimStepIntentKey(step1IntentRef, fingerprint, freshIntent);
+
     setErrorInfo(null);
     setWarningMessage(null);
+    setReattachPrompt(null);
     setNodeLog([]);
+    lastNodeRef.current = null;
     setFailedNode(null);
     setWhichStepFailed(null);
     setStage("step1_running");
     setStatusMessage("Initializing documents...");
-    setLastEventAt(Date.now());
+    setLastEventAt(currentEpochMs());
     setShowForm(true);
 
     runStep1(buildFormData(), {
       onStatus: handleStreamStatus,
       onDone: (data) => {
+        step1IntentRef.current = null;
         setSession(data.session);
+        void writeActiveSession(data.session);
         setMissingSkills(data.missing_skills);
         setGapTriage(data.gap_triage ?? []);
         setGapItems(data.gap_items ?? []);
@@ -303,34 +589,34 @@ export function App() {
         const gapCount = parseGapSkills(data.missing_skills, data.gap_items).length;
         const scannerOutput = data.missing_skills.trim().length > 0;
         if (gapCount === 0 && !scannerOutput) {
-          // Nothing to decide AND the scanner reported nothing → no review
+          // Nothing to decide AND the scanner reported nothing -> no review
           // checkpoint. Tailor straight away; optional context typed below
           // the inputs is picked up via the ref.
           setReviewOpen(false);
-          setStatusMessage("No missing skills found — optimizing directly.");
-          push("info", "No missing skills found — tailoring your resume to this job right away.");
+          setStatusMessage("No missing skills found, optimizing directly.");
+          push("info", "No missing skills found, tailoring your resume to this job right away.");
           handleOptimizeStep2();
           return;
         }
         if (gapCount === 0 && scannerOutput) {
           // Scanner produced text the parser can't turn into chips (exotic
           // bullet formatting, prose). Never auto-run past the decision
-          // surface — the raw text goes to the review dialog so the user
+          // surface: the raw text goes to the review dialog so the user
           // decides what to feature.
-          push("info", "Gap scan returned an unusual format — review it below before optimizing.");
+          push("info", "Gap scan returned an unusual format. Review it below before optimizing.");
         }
         setReviewOpen(true);
         setStage("step1_review");
-        setStatusMessage("Gap analysis complete — awaiting your review.");
+        setStatusMessage("Gap analysis complete, awaiting your review.");
       },
-      onError: (err) => {
-        setFailedNode(nodeLog[nodeLog.length - 1] ?? "loader");
+      onError: (err, code) => {
+        setFailedNode(lastNodeRef.current ?? "loader");
         setWhichStepFailed(1);
-        setErrorInfo(classifyError(err));
+        setErrorInfo(classifyError({ code, message: err }));
         setStage("idle");
         setStatusMessage("");
       },
-    });
+    }, { idempotencyKey });
   };
 
   /**
@@ -340,27 +626,50 @@ export function App() {
    * zero-gap auto-run fall back to the ref, which always holds the latest
    * typed context.
    */
-  const handleOptimizeStep2 = (notesArg?: string, decisionsArg?: ReviewDecisions | null) => {
+  const handleOptimizeStep2 = (
+    notesArg?: string,
+    decisionsArg?: ReviewDecisions | null,
+    freshIntent = false,
+  ) => {
     if (decisionsArg !== undefined) {
       reviewDecisionsRef.current = decisionsArg;
     }
+    const effectiveNotes = notesArg ?? userNotesRef.current;
+    const decisionsJson = reviewDecisionsRef.current
+      ? JSON.stringify(reviewDecisionsRef.current)
+      : "";
+    const fingerprint = JSON.stringify([
+      jobMode,
+      jobMode === "url" ? jobUrl.trim() : jobText.trim(),
+      resumeMode,
+      resumeMode === "upload" ? `${resumeFile?.name ?? ""}:${resumeFile?.size ?? 0}` : resumeText.trim(),
+      effectiveNotes,
+      decisionsJson,
+      session,
+      resumeTheme,
+      targetPages,
+    ]);
+    const idempotencyKey = claimStepIntentKey(step2IntentRef, fingerprint, freshIntent);
+
+    if (session) {
+      void writeActiveSession(session);
+    }
+
     setErrorInfo(null);
     setWarningMessage(null);
     setNodeLog([]);
+    lastNodeRef.current = null;
     setFailedNode(null);
     setWhichStepFailed(null);
     setStage("step2_running");
     setStatusMessage("Resuming pipeline from checkpoint...");
-    setLastEventAt(Date.now());
+    setLastEventAt(currentEpochMs());
 
     const fd = buildFormData();
-    fd.append("notes", notesArg ?? userNotesRef.current);
-    if (reviewDecisionsRef.current) {
-      fd.append("review_decisions", JSON.stringify(reviewDecisionsRef.current));
+    fd.append("notes", effectiveNotes);
+    if (decisionsJson) {
+      fd.append("review_decisions", decisionsJson);
     }
-    // BB1 Phase B (PB3): ask the server to echo the parsed original in the
-    // result so the before/after diff also works for uploaded resumes.
-    fd.append("include_diff", "original");
     // Round 14: the selected resume look (the server validates against the
     // THEMES vocabulary and falls back to the env knob / default).
     fd.append("resume_theme", resumeTheme);
@@ -369,286 +678,416 @@ export function App() {
     runStep2(fd, {
       onStatus: handleStreamStatus,
       onWarning: (msg) => setWarningMessage(msg),
-      onSession: (s) => setSession(s),
+      onSession: (s) => {
+        setSession(s);
+        void writeActiveSession(s);
+      },
       onResult: (res) => {
-        setSession(res.session);
+        step2IntentRef.current = null;
+        const resolvedSession = res.session || session;
+        setSession(resolvedSession);
+        void writeActiveSession(resolvedSession);
         setResult(res);
         setStage("step2_done");
         setStatusMessage("Career documents generated successfully.");
         setShowForm(false);
+        setJourneyRefreshToken((n) => n + 1);
       },
-      onError: (err) => {
-        setFailedNode(nodeLog[nodeLog.length - 1] ?? "improver");
+      onError: (err, code) => {
+        setFailedNode(lastNodeRef.current ?? "improver");
         setWhichStepFailed(2);
-        setErrorInfo(classifyError(err));
-        // With a gap review: return to the checkpoint (reviewOpen is true →
-        // the modal reopens, notes intact). In the straight-through run
-        // there IS no checkpoint — stay on step2_running so the timeline
-        // marks the failure at its actual node instead of a review that
-        // never existed.
-        if (reviewOpen) setStage("step1_review");
+        setErrorInfo(classifyError({ code, message: err }));
+        // With a gap review: return to the checkpoint (reviewOpen is true ->
+        // the modal stays open, notes intact). In the zero-gap straight-through
+        // run, unlock back to idle while StepTimeline still highlights failedNode.
+        setStage(reviewOpen ? "step1_review" : "idle");
         setStatusMessage("");
       },
-    });
+    }, { idempotencyKey, includeDiff: "original" });
   };
 
-  // Retry: rerun whichever step failed (same payloads; session untouched)
+  // Retry: rerun whichever step failed using a fresh Idempotency-Key
   const handleRetry = () => {
-    if (whichStepFailed === 1) handleAnalyzeStep1();
-    else if (whichStepFailed === 2) handleOptimizeStep2();
+    if (whichStepFailed === 1) handleAnalyzeStep1(true);
+    else if (whichStepFailed === 2) handleOptimizeStep2(undefined, undefined, true);
   };
 
   const isProcessing = stage === "step1_running" || stage === "step2_running";
-
-  // Item 5: Privacy & terms page replaces the app view while open.
-  if (privacyOpen) {
-    return <PrivacyTermsPage onClose={() => setPrivacyOpen(false)} />;
-  }
 
   return (
     <div className="min-h-[100dvh] bg-canvas text-ink flex flex-col font-sans selection:bg-accent-tint">
       {/* 1. Header */}
       <Header
-        healthOk={healthOk}
-        healthMessage={healthMessage}
-        onReset={handleReset}
+        activeSpace={activeSpace}
+        onSelectSpace={setActiveSpace}
+        onReset={activeSpace === "craft" ? handleReset : undefined}
         onOpenSettings={() => setIsSettingsOpen(true)}
         isProcessing={isProcessing}
+        journeyCount={journeyCount}
+        vaultCount={vaultCount}
       />
 
       {/* 2. Main content */}
-      <main className="flex-1 w-full px-3 sm:px-6 pt-5 pb-14">
-        {/* Flow banner: gap analysis done, but step 2 is running's timeline handle */}
-        {stage === "step1_review" && <p className="sr-only">Step one complete. Review and continue to step two.</p>}
-
-        {/* Run failure card (classified, with action) */}
-        {errorInfo && (
-          <ErrorState
-            error={errorInfo}
-            onRetry={handleRetry}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            onDismiss={() => setErrorInfo(null)}
-          />
-        )}
-
-        {/* Mid-stream warning banner (e.g., auto-detected corrections) */}
-        {warningMessage && (
+      <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 pt-5 pb-14">
+        {healthOk === false && !healthBannerDismissed && (
           <div
             role="status"
-            className="mb-6 p-4 rounded-md2 bg-warn-tint border border-warn/30 text-2xs text-warn flex items-start justify-between gap-3 animate-in"
+            className="mb-5 px-4 py-3 rounded-md2 bg-warn-tint border border-warn/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in"
           >
-            <span className="leading-relaxed">{warningMessage}</span>
-            <button
-              type="button"
-              onClick={() => setWarningMessage(null)}
-              aria-label="Dismiss warning"
-              className="p-0.5 rounded-sm2 hover:text-warn transition-colors shrink-0"
-            >
-              <X weight="bold" className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Hero — compressed for panel width */}
-        <section className="mb-5">
-          <h1 className="text-lg font-semibold tracking-tight text-ink leading-snug max-w-2xl">
-            Match your resume to the job posting
-          </h1>
-          <p className="text-xs text-ink-2 leading-relaxed mt-1 max-w-[65ch]">
-            Scans gaps between the posting and your resume, then rewrites your documents on honest claims.
-          </p>
-        </section>
-
-        {/* 3. Pipeline timeline */}
-        <StepTimeline
-          stage={stage}
-          statusMessage={statusMessage}
-          nodeLog={nodeLog}
-          lastEventAt={lastEventAt}
-          failedNode={failedNode}
-        />
-
-        {/* Skeleton while scanning */}
-        {stage === "step1_running" && <ReviewSkeleton />}
-
-        {/* 4. Inputs */}
-        {stage === "step2_done" && !showForm && (
-          <div className="panel p-3.5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs min-w-0">
-              <span className="flex items-center gap-1.5 text-ink-2 min-w-0">
-                <FileText weight="bold" className="w-3.5 h-3.5 text-accent shrink-0" />
-                <span className="truncate">
-                  {jobMeta?.title && jobMeta?.company
-                    ? `${jobMeta.title} · ${jobMeta.company}`
-                    : jobMode === "url"
-                      ? jobUrl || "URL provided"
-                      : `${jobText.trim().split(/\s+/).filter(Boolean).length} word job description`}
-                </span>
-              </span>
-              <span className="text-ink-3 font-mono">{resumeMode === "upload" && resumeFile ? resumeFile.name : `${resumeText.length} chars`}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowForm(true)}
-              className="btn btn-secondary btn-sm self-start sm:self-auto shrink-0"
-            >
-              Edit inputs & rerun
-            </button>
-          </div>
-        )}
-        {showForm && (
-          <>
-            <InputSection
-              jobText={jobText}
-              setJobText={setJobText}
-              jobUrl={jobUrl}
-              setJobUrl={setJobUrl}
-              jobMode={jobMode}
-              setJobMode={setJobMode}
-              jobMeta={jobMeta}
-              setJobMeta={setJobMeta}
-              resumeText={resumeText}
-              setResumeText={setResumeText}
-              resumeFile={resumeFile}
-              setResumeFile={setResumeFile}
-              resumeMode={resumeMode}
-              setResumeMode={setResumeMode}
-              urlImportEnabled={urlImport ? urlImport.enabled : null}
-              allowedJobUrlDomains={urlImport?.allowedDomains ?? []}
-              limits={providerLimits}
-              onAnalyze={handleAnalyzeStep1}
-              isProcessing={stage === "step1_running"}
-              disabled={stage === "step2_running"}
-            />
-
-            {/* Optional optimizer context. Feeds Step 2 even when the scan
-                finds no gaps (straight-through run) and pre-fills the gap
-                editor when a review checkpoint opens. Survives reloads. */}
-            <div className="panel p-3.5 mt-3">
-              <label htmlFor="optimizer-notes" className="text-2xs font-semibold text-ink">
-                Add context for the optimizer <span className="font-normal text-ink-3">(optional)</span>
-              </label>
-              <p className="text-2xs text-ink-3 leading-relaxed mt-1">
-                Projects or experience that prove a missing skill, tools to emphasize, or things to leave out.
-                This rides along with every run until you erase it (Settings · Reset).
-              </p>
-              <textarea
-                id="optimizer-notes"
-                value={userNotes}
-                onChange={(e) => setUserNotes(e.target.value)}
-                rows={3}
-                maxLength={providerLimits?.notes_chars ?? 4000}
-                disabled={stage === "step1_running" || stage === "step2_running"}
-                placeholder={`e.g. "I built an n8n workflow cutting delivery errors 30% — feature it." or "Do NOT feature MCP, I have no hands-on experience."`}
-                className="input mt-2 w-full"
-              />
-              {/* Item 8: show the allowed character count for the notes field. */}
-              <p className="text-2xs text-ink-3 mt-1 font-mono" role="status">
-                Context limit: {(providerLimits?.notes_chars ?? 4000).toLocaleString("en-US")} characters
-              </p>
-              {/* Round 14: the resume look - a pure CSS-variable set over
-                  fonts/colors/decoration (never sizes, so the measured
-                  1-page density ladder holds for every theme). Applies to
-                  the HTML-rendered PDF; the LaTeX fallback prints the
-                  classic look. Shown in the results Print preview tab. */}
-              <div className="flex flex-wrap items-center gap-3 mt-2.5">
-                <div className="flex items-center gap-2">
-                  <label htmlFor="resume-theme" className="text-2xs font-semibold text-ink shrink-0">
-                    Resume look
-                  </label>
-                  <select
-                    id="resume-theme"
-                    value={resumeTheme}
-                    onChange={(e) => setResumeTheme(e.target.value)}
-                    disabled={stage === "step1_running" || stage === "step2_running"}
-                    className="input !w-auto text-2xs py-1 pr-6"
-                  >
-                    {THEME_OPTIONS.map((t) => (
-                      <option key={t.id} value={t.id}>{t.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-2">
-                  <label htmlFor="page-target" className="text-2xs font-semibold text-ink shrink-0">
-                    Page limit
-                  </label>
-                  <select
-                    id="page-target"
-                    value={targetPages}
-                    onChange={(e) => setTargetPages(Number(e.target.value))}
-                    disabled={stage === "step1_running" || stage === "step2_running"}
-                    className="input !w-auto text-2xs py-1 pr-6"
-                  >
-                    <option value={0}>Auto (match input)</option>
-                    <option value={1}>1 page</option>
-                    <option value={2}>2 pages</option>
-                  </select>
-                </div>
-                <span className="text-2xs text-ink-3 truncate">
-                  Applied to the PDF render
-                </span>
+            <div className="flex items-start gap-2.5 min-w-0">
+              <WarningCircle weight="bold" className="w-4 h-4 text-warn shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-ink">Backend unavailable</p>
+                <p className="text-xs text-ink-2 leading-relaxed max-w-[65ch] [overflow-wrap:anywhere]">
+                  {healthMessage || "Open Settings to check your server URL or provider connection."}
+                </p>
               </div>
             </div>
-          </>
-        )}
-
-        {/* 5. Human-in-the-loop review checkpoint (skipped when the scan
-             found no gaps — data.session flows straight to Step 2) */}
-        {reviewOpen && (stage === "step1_review" || stage === "step2_running") && (
-          <HumanReviewModal
-            missingSkills={missingSkills}
-            userNotes={userNotes}
-            setUserNotes={setUserNotes}
-            gapTriage={gapTriage}
-            gapItems={gapItems}
-            onSubmit={(notes, decisions) => handleOptimizeStep2(notes, decisions)}
-            isProcessing={stage === "step2_running"}
-          />
-        )}
-
-        {/* 6. Results (with skeleton while step 2 streams) */}
-        {stage === "step2_running" && <ResultsSkeleton />}
-        {result && (
-          <div ref={resultsRef} className="scroll-mt-16">
-            <ResultsDashboard
-              result={result}
-              originalResume={result.original_resume
-                ?? (resumeMode === "paste" ? resumeText : undefined)}
-              isRerunning={isProcessing}
-              onConfirmGapNote={(gap, note) => {
-                const trimmed = note.trim();
-                if (!trimmed) return;
-                const { decisions, notes } = appendConfirmedGapEvidence(
-                  reviewDecisionsRef.current,
-                  userNotesRef.current,
-                  gap,
-                  trimmed,
-                );
-                setUserNotes(notes);
-                handleOptimizeStep2(notes, decisions);
-              }}
-            />
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="btn btn-secondary btn-sm min-h-9"
+              >
+                Open settings
+              </button>
+              <button
+                type="button"
+                onClick={() => setHealthBannerDismissed(true)}
+                aria-label="Dismiss connection notice"
+                className="w-8 h-8 flex items-center justify-center rounded-sm2 text-ink-3 hover:text-ink hover:bg-raised-hover press-scale cursor-pointer"
+              >
+                <X weight="bold" className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 
-        {/* BB1: application history (persistent profile store, auto-recorded) */}
-        <HistoryPanel />
+        <section role="tabpanel" aria-label={SPACE_LABELS[activeSpace]}>
+          {activeSpace === "craft" && (
+            <>
+              {/* Flow banner: gap analysis done, but step 2 is running's timeline handle */}
+              {stage === "step1_review" && (
+                <p className="sr-only">Step one complete. Review and continue to step two.</p>
+              )}
+
+              {/* Run failure card (classified, with action) */}
+              {errorInfo && (
+                <ErrorState
+                  error={errorInfo}
+                  onRetry={handleRetry}
+                  onStartOver={handleReset}
+                  onOpenSettings={() => setIsSettingsOpen(true)}
+                  onDismiss={() => setErrorInfo(null)}
+                />
+              )}
+
+              {/* Mid-stream warning banner (e.g., auto-detected corrections) */}
+              {warningMessage && (
+                <div
+                  role="status"
+                  className="mb-6 p-4 rounded-md2 bg-warn-tint border border-warn/30 text-2xs text-warn flex items-start justify-between gap-3 animate-in"
+                >
+                  <span className="leading-relaxed">{warningMessage}</span>
+                  <button
+                    type="button"
+                    onClick={() => setWarningMessage(null)}
+                    aria-label="Dismiss warning"
+                    className="p-0.5 rounded-sm2 hover:text-warn transition-colors shrink-0"
+                  >
+                    <X weight="bold" className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Upload-mode reload reattach prompt */}
+              {reattachPrompt && (
+                <div
+                  role="status"
+                  className="mb-5 px-4 py-3 rounded-md2 bg-info-tint border border-info/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <FileText weight="bold" className="w-4 h-4 text-info shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink">
+                        Re-attach your resume file to continue your review
+                      </p>
+                      <p className="text-xs text-ink-2 leading-relaxed max-w-[65ch]">
+                        Add your resume below, then continue to review the gaps from your previous scan.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                    <button
+                      type="button"
+                      disabled={resumeFile === null && resumeText.trim().length === 0}
+                      onClick={() => {
+                        setMissingSkills(reattachPrompt.missingSkills);
+                        setGapItems([]);
+                        setGapTriage([]);
+                        setReviewOpen(true);
+                        setStage("step1_review");
+                        setStatusMessage("Gap check restored. Review below to continue.");
+                        setReattachPrompt(null);
+                      }}
+                      className="btn btn-primary btn-sm min-h-9"
+                    >
+                      Continue review
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReattachPrompt(null)}
+                      aria-label="Dismiss resume reattach notice"
+                      className="w-8 h-8 flex items-center justify-center rounded-sm2 text-ink-3 hover:text-ink hover:bg-raised-hover press-scale cursor-pointer"
+                    >
+                      <X weight="bold" className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Saved chapter indicator loaded from Journey */}
+              {savedApplicationId !== null && (
+                <div
+                  role="status"
+                  className="mb-5 px-4 py-2.5 rounded-md2 bg-accent-tint border border-accent/25 flex items-center justify-between gap-3 animate-in"
+                >
+                  <span className="text-xs font-medium text-ink min-w-0 truncate">
+                    Chapter loaded: {savedChapterTitle || "Saved role"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSavedApplicationId(null);
+                      setSavedChapterTitle(null);
+                    }}
+                    className="btn btn-ghost btn-sm min-h-9 shrink-0"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+
+              {/* Craft workspace heading */}
+              <section className="mb-5">
+                <h1 className="canto-h1">Tailor a chapter</h1>
+                <p className="text-[13px] text-ink-2 leading-relaxed mt-1 max-w-[65ch]">
+                  Check what a role asks for against your real experience.
+                </p>
+              </section>
+
+              {/* 3. Pipeline timeline */}
+              <StepTimeline
+                stage={stage}
+                statusMessage={statusMessage}
+                nodeLog={nodeLog}
+                lastEventAt={lastEventAt}
+                failedNode={failedNode}
+              />
+
+              {/* Skeleton while scanning */}
+              {stage === "step1_running" && <ReviewSkeleton />}
+
+              {/* 4. Inputs */}
+              {stage === "step2_done" && !showForm && (
+                <div className="panel p-3.5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs min-w-0">
+                    <span className="flex items-center gap-1.5 text-ink-2 min-w-0">
+                      <FileText weight="bold" className="w-3.5 h-3.5 text-accent shrink-0" />
+                      <span className="truncate">
+                        {jobMeta?.title && jobMeta?.company
+                          ? `${jobMeta.title} · ${jobMeta.company}`
+                          : jobMode === "url"
+                            ? jobUrl || "URL provided"
+                            : `${plural(jobText.trim().split(/\s+/).filter(Boolean).length, "word")} job description`}
+                      </span>
+                    </span>
+                    <span className="text-ink-3 font-sans tabular-nums">
+                      {resumeMode === "upload" && resumeFile ? resumeFile.name : plural(resumeText.length, "char")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowForm(true)}
+                    className="btn btn-secondary btn-sm self-start sm:self-auto shrink-0"
+                  >
+                    Edit inputs & rerun
+                  </button>
+                </div>
+              )}
+              {showForm && (
+                <>
+                  <InputSection
+                    jobText={jobText}
+                    setJobText={setJobText}
+                    jobUrl={jobUrl}
+                    setJobUrl={setJobUrl}
+                    jobMode={jobMode}
+                    setJobMode={setJobMode}
+                    jobMeta={jobMeta}
+                    setJobMeta={setJobMeta}
+                    resumeText={resumeText}
+                    setResumeText={setResumeText}
+                    resumeFile={resumeFile}
+                    setResumeFile={setResumeFile}
+                    resumeMode={resumeMode}
+                    setResumeMode={setResumeMode}
+                    urlImportEnabled={urlImport ? urlImport.enabled : null}
+                    allowedJobUrlDomains={urlImport?.allowedDomains ?? []}
+                    limits={providerLimits}
+                    onAnalyze={() => handleAnalyzeStep1(false)}
+                    isProcessing={stage === "step1_running"}
+                    disabled={stage === "step2_running"}
+                  />
+
+                  {/* Optional optimizer context. Feeds Step 2 even when the scan
+                      finds no gaps (straight-through run) and pre-fills the gap
+                      editor when a review checkpoint opens. Survives reloads. */}
+                  <div className="panel p-3.5 mt-3">
+                    <label htmlFor="optimizer-notes" className="text-2xs font-semibold text-ink">
+                      Add context for the optimizer <span className="font-normal text-ink-3">(optional)</span>
+                    </label>
+                    <p className="text-2xs text-ink-3 leading-relaxed mt-1">
+                      Projects or experience that prove a missing skill, tools to emphasize, or things to leave out.
+                      This rides along with every run until you erase it (Settings · Reset).
+                    </p>
+                    <textarea
+                      id="optimizer-notes"
+                      value={userNotes}
+                      onChange={(e) => setUserNotes(e.target.value)}
+                      rows={3}
+                      maxLength={providerLimits?.notes_chars ?? 4000}
+                      aria-describedby="optimizer-notes-limit"
+                      disabled={stage === "step1_running" || stage === "step2_running"}
+                      placeholder={`e.g. "I built an n8n workflow cutting delivery errors 30%, feature it." or "Do NOT feature MCP, I have no hands-on experience."`}
+                      className="input mt-2 w-full"
+                    />
+                    {/* Item 8: show the allowed character count for the notes field. */}
+                    <p id="optimizer-notes-limit" className="text-2xs text-ink-3 mt-1 font-sans tabular-nums">
+                      Context limit: {(providerLimits?.notes_chars ?? 4000).toLocaleString("en-US")} characters
+                    </p>
+                    {/* Round 14: the resume look - a pure CSS-variable set over
+                        fonts/colors/decoration (never sizes, so the measured
+                        1-page density ladder holds for every theme). Applies to
+                        the HTML-rendered PDF; the LaTeX fallback prints the
+                        classic look. Shown in the results Print preview tab. */}
+                    <div className="flex flex-wrap items-center gap-3 mt-2.5">
+                      <div className="flex items-center gap-2">
+                        <label htmlFor="resume-theme" className="text-2xs font-semibold text-ink shrink-0">
+                          Resume look
+                        </label>
+                        <select
+                          id="resume-theme"
+                          value={resumeTheme}
+                          onChange={(e) => setResumeTheme(e.target.value)}
+                          disabled={stage === "step1_running" || stage === "step2_running"}
+                          className="input !w-auto text-2xs py-1 pr-6"
+                        >
+                          {THEME_OPTIONS.map((t) => (
+                            <option key={t.id} value={t.id}>{t.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label htmlFor="page-target" className="text-2xs font-semibold text-ink shrink-0">
+                          Page limit
+                        </label>
+                        <select
+                          id="page-target"
+                          value={targetPages}
+                          onChange={(e) => setTargetPages(Number(e.target.value))}
+                          disabled={stage === "step1_running" || stage === "step2_running"}
+                          className="input !w-auto text-2xs py-1 pr-6"
+                        >
+                          <option value={0}>Auto (match input)</option>
+                          <option value={1}>1 page</option>
+                          <option value={2}>2 pages</option>
+                        </select>
+                      </div>
+                      <span className="text-2xs text-ink-3 truncate">
+                        Applied to the PDF render
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* 5. Human-in-the-loop review checkpoint (skipped when the scan
+                   found no gaps: data.session flows straight to Step 2) */}
+              {reviewOpen && (stage === "step1_review" || stage === "step2_running") && (
+                <HumanReviewModal
+                  missingSkills={missingSkills}
+                  userNotes={userNotes}
+                  setUserNotes={setUserNotes}
+                  gapTriage={gapTriage}
+                  gapItems={gapItems}
+                  maxNotesChars={providerLimits?.notes_chars ?? 4000}
+                  onSubmit={(notes, decisions) => handleOptimizeStep2(notes, decisions)}
+                  isProcessing={stage === "step2_running"}
+                />
+              )}
+
+              {/* 6. Results (with skeleton while step 2 streams) */}
+              {stage === "step2_running" && <ResultsSkeleton />}
+              {result && (
+                <div ref={resultsRef} className="scroll-mt-16">
+                  <ResultsDashboard
+                    result={result}
+                    originalResume={result.original_resume
+                      ?? (resumeMode === "paste" ? resumeText : undefined)}
+                    isRerunning={isProcessing}
+                    maxNotesChars={providerLimits?.notes_chars ?? 4000}
+                    onConfirmGapNote={(gap, note) => {
+                      const trimmed = note.trim();
+                      if (!trimmed) return;
+                      const { decisions, notes } = appendConfirmedGapEvidence(
+                        reviewDecisionsRef.current,
+                        userNotesRef.current,
+                        gap,
+                        trimmed,
+                      );
+                      setUserNotes(notes);
+                      handleOptimizeStep2(notes, decisions);
+                    }}
+                  />
+                </div>
+              )}
+            </>
+          )}
+
+          {activeSpace === "journey" && (
+            <Suspense fallback={<SpaceSkeleton label="Loading journey" />}>
+              <JourneyView
+                onCraftSavedChapter={handleCraftSavedChapter}
+                onAddProofForSkill={handleAddProofForSkill}
+                refreshToken={journeyRefreshToken}
+              />
+            </Suspense>
+          )}
+
+          {activeSpace === "vault" && (
+            <Suspense fallback={<SpaceSkeleton label="Loading proof vault" />}>
+              <VaultView
+                initialDraftSkill={vaultDraftSkill}
+                onClearInitialDraftSkill={() => setVaultDraftSkill(null)}
+                onVaultChanged={() => setJourneyRefreshToken((n) => n + 1)}
+              />
+            </Suspense>
+          )}
+        </section>
       </main>
 
       {/* Footer */}
-      <footer className="w-full border-t border-line py-4 px-3 sm:px-6 text-2xs text-ink-3 text-center font-mono">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>AI Resume Optimizer · LangGraph pipeline</span>
-          <span className="flex items-center gap-1.5">
-            Local app · model provider processes data ·
-            <button
-              type="button"
-              onClick={() => setPrivacyOpen(true)}
-              className="text-accent hover:underline"
-            >
-              Privacy & terms
-            </button>
-          </span>
+      <footer className="w-full border-t border-line py-4 px-3 sm:px-6 text-xs text-ink-3 font-sans">
+        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>Canto · Local app · model provider processes data</span>
+          <button
+            type="button"
+            onClick={openPrivacy}
+            className="text-accent hover:underline inline-flex items-center min-h-9 px-2 py-1 rounded-sm2 press-scale cursor-pointer"
+          >
+            Privacy & terms
+          </button>
         </div>
       </footer>
 
@@ -656,12 +1095,21 @@ export function App() {
       <ToastStack toasts={toasts} onDismiss={dismiss} />
 
       {/* Modals */}
+      {privacyOpen && (
+        <Suspense fallback={null}>
+          <PrivacyTermsPage onClose={closePrivacy} />
+        </Suspense>
+      )}
       <Onboarding open={onboardingOpen} onDone={() => setOnboardingOpen(false)} />
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        onSettingsSaved={refreshHealth}
-      />
+      {isSettingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen
+            onClose={() => setIsSettingsOpen(false)}
+            onSettingsSaved={handleSettingsSaved}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
