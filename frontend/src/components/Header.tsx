@@ -1,136 +1,340 @@
-import React, { useState } from "react";
-import { Sparkle, ArrowClockwise, Gear, Monitor, Sun, Moon } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState, type ElementType, type FC, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { ArrowClockwise, Check, Gear, Monitor, Moon, Sun } from "@phosphor-icons/react";
+import { CantoMark } from "./CantoMark";
 import { useTheme, type ThemePref } from "../lib/theme";
+import type { WorkspaceSpace } from "../types";
 
-interface HeaderProps {
-  healthOk: boolean | null;
-  healthMessage?: string | null;
-  onReset: () => void;
+export interface HeaderProps {
+  activeSpace?: WorkspaceSpace;
+  onSelectSpace?: (space: WorkspaceSpace) => void;
+  onReset?: () => void;
   onOpenSettings?: () => void;
   isProcessing: boolean;
+  journeyCount?: number;
+  vaultCount?: number;
+  /** Optional compatibility props retained until Task 9 removes them from App.tsx and BreakUiHarness.tsx. */
+  healthOk?: boolean | null;
+  healthMessage?: string | null;
 }
 
-const THEME_OPTIONS: Array<{ pref: ThemePref; icon: React.ElementType; label: string }> = [
-  { pref: "system", icon: Monitor, label: "Follow system theme" },
-  { pref: "light", icon: Sun, label: "Light theme" },
-  { pref: "dark", icon: Moon, label: "Dark theme" },
+const SPACES: ReadonlyArray<{ id: WorkspaceSpace; label: string }> = [
+  { id: "craft", label: "Craft" },
+  { id: "journey", label: "Journey" },
+  { id: "vault", label: "Vault" },
 ];
 
-const HEALTH_META = {
-  ok: { label: "Provider online", dotClass: "bg-ok" },
-  down: { label: "Provider unreachable", dotClass: "bg-danger" },
-  checking: { label: "Checking provider", dotClass: "bg-warn animate-pulse" },
-} as const;
+const THEME_OPTIONS: ReadonlyArray<{ pref: ThemePref; icon: ElementType; label: string }> = [
+  { pref: "system", icon: Monitor, label: "System" },
+  { pref: "light", icon: Sun, label: "Light" },
+  { pref: "dark", icon: Moon, label: "Dark" },
+];
 
-export const Header: React.FC<HeaderProps> = ({
-  healthOk,
-  healthMessage,
+export const Header: FC<HeaderProps> = ({
+  activeSpace = "craft",
+  onSelectSpace,
   onReset,
   onOpenSettings,
   isProcessing,
+  journeyCount,
+  vaultCount,
 }) => {
   const { pref, resolved, setPref } = useTheme();
-  const [showHealthDetail, setShowHealthDetail] = useState(false);
-  const meta =
-    healthOk === true ? HEALTH_META.ok : healthOk === false ? HEALTH_META.down : HEALTH_META.checking;
+  const [transitionMode, setTransitionMode] = useState<"pointer" | "keyboard">("pointer");
+  const [themeOpen, setThemeOpen] = useState(false);
+  const [themeClosing, setThemeClosing] = useState(false);
+
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const themeTriggerRef = useRef<HTMLButtonElement>(null);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
+  const themeItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const closeTimerRef = useRef<number | null>(null);
+  const closingRef = useRef(false);
+  const pendingFocusModeRef = useRef<"selected" | "first" | "last" | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const selectSpace = (next: WorkspaceSpace, mode: "pointer" | "keyboard") => {
+    setTransitionMode(mode);
+    onSelectSpace?.(next);
+  };
+
+  const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === "ArrowRight") {
+      nextIndex = (index + 1) % SPACES.length;
+    } else if (e.key === "ArrowLeft") {
+      nextIndex = (index - 1 + SPACES.length) % SPACES.length;
+    } else if (e.key === "Home") {
+      nextIndex = 0;
+    } else if (e.key === "End") {
+      nextIndex = SPACES.length - 1;
+    }
+    if (nextIndex === null) return;
+
+    e.preventDefault();
+    const target = SPACES[nextIndex].id;
+    selectSpace(target, "keyboard");
+    tabRefs.current[nextIndex]?.focus();
+  };
+
+  const openThemeMenu = (focusTarget: "selected" | "first" | "last" | null = null) => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    closingRef.current = false;
+    pendingFocusModeRef.current = focusTarget;
+    setThemeClosing(false);
+    setThemeOpen(true);
+  };
+
+  const startCloseThemeMenu = useCallback((restoreFocus: boolean) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setThemeClosing(true);
+    if (restoreFocus) {
+      themeTriggerRef.current?.focus();
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closingRef.current = false;
+      setThemeOpen(false);
+      setThemeClosing(false);
+      closeTimerRef.current = null;
+    }, 160);
+  }, []);
+
+  useEffect(() => {
+    if (!themeOpen || themeClosing) return;
+    const focusMode = pendingFocusModeRef.current;
+    pendingFocusModeRef.current = null;
+    if (!focusMode) return;
+
+    let targetIndex = 0;
+    if (focusMode === "last") {
+      targetIndex = THEME_OPTIONS.length - 1;
+    } else if (focusMode === "selected") {
+      const idx = THEME_OPTIONS.findIndex((opt) => opt.pref === pref);
+      targetIndex = idx >= 0 ? idx : 0;
+    }
+    themeItemRefs.current[targetIndex]?.focus();
+  }, [themeOpen, themeClosing, pref]);
+
+  useEffect(() => {
+    if (!themeOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        startCloseThemeMenu(true);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        themeMenuRef.current?.contains(target) ||
+        themeTriggerRef.current?.contains(target)
+      ) {
+        return;
+      }
+      startCloseThemeMenu(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [themeOpen, startCloseThemeMenu]);
+
+  const handleThemeTriggerClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (themeOpen && !themeClosing) {
+      startCloseThemeMenu(false);
+      return;
+    }
+    openThemeMenu(e.detail === 0 ? "selected" : null);
+  };
+
+  const handleThemeTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!themeOpen || themeClosing) {
+        openThemeMenu("first");
+      } else {
+        themeItemRefs.current[0]?.focus();
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!themeOpen || themeClosing) {
+        openThemeMenu("last");
+      } else {
+        themeItemRefs.current[THEME_OPTIONS.length - 1]?.focus();
+      }
+    }
+  };
+
+  const handleThemeMenuKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      themeItemRefs.current[(index + 1) % THEME_OPTIONS.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      themeItemRefs.current[(index - 1 + THEME_OPTIONS.length) % THEME_OPTIONS.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      themeItemRefs.current[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      themeItemRefs.current[THEME_OPTIONS.length - 1]?.focus();
+    } else if (e.key === "Tab") {
+      startCloseThemeMenu(false);
+    }
+  };
+
+  const activeIndex = Math.max(
+    0,
+    SPACES.findIndex((space) => space.id === activeSpace),
+  );
+  const ActiveThemeIcon =
+    THEME_OPTIONS.find((opt) => opt.pref === pref)?.icon ?? Monitor;
+
+  const countForSpace = (id: WorkspaceSpace): number | undefined => {
+    if (id === "journey" && typeof journeyCount === "number" && journeyCount > 0) {
+      return journeyCount;
+    }
+    if (id === "vault" && typeof vaultCount === "number" && vaultCount > 0) {
+      return vaultCount;
+    }
+    return undefined;
+  };
 
   return (
-    <header className="w-full border-b border-line bg-surface/80 backdrop-blur-md sticky top-0 z-40">
-      <div className="w-full px-3 sm:px-6 h-12 flex items-center justify-between gap-2">
-        {/* Brand + attribution: icon carries identity; wordmark collapses on narrow panels */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-md2 bg-accent-tint border border-accent/30 flex items-center justify-center text-accent shrink-0">
-            <Sparkle weight="bold" className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <span className="block text-[13px] font-semibold tracking-tight text-ink truncate">
-              Resume Optimizer
-            </span>
-            <span className="hidden sm:inline text-2xs text-ink-3 font-mono tracking-wide">
-              ATS · cover letter · interview prep
-            </span>
+    <header className="w-full border-b border-line bg-surface/85 backdrop-blur-md sticky top-0 z-40">
+      <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 min-h-14 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
+        {/* Brand lockup */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0 order-1 sm:flex-1">
+          <CantoMark size={24} />
+          <span className="canto-wordmark">Canto</span>
+        </div>
+
+        {/* 3-segment workspace navigation */}
+        <div className="w-full sm:w-auto sm:min-w-[276px] order-3 sm:order-2">
+          <div
+            role="tablist"
+            aria-label="Workspace spaces"
+            className="relative grid grid-cols-3 p-1 rounded-md2 bg-inset border border-line"
+          >
+            <div aria-hidden="true" className="pointer-events-none absolute inset-1">
+              <div
+                className={`h-full w-1/3 rounded-sm2 bg-raised shadow-card border border-line/60 ${
+                  transitionMode === "pointer"
+                    ? "transition-transform duration-[200ms] ease-[var(--ease-in-out)] motion-reduce:transition-none"
+                    : "transition-none"
+                }`}
+                style={{ transform: `translateX(${activeIndex * 100}%)` }}
+              />
+            </div>
+
+            {SPACES.map((space, index) => {
+              const isActive = space.id === activeSpace;
+              const count = countForSpace(space.id);
+              return (
+                <button
+                  key={space.id}
+                  ref={(el) => {
+                    tabRefs.current[index] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => selectSpace(space.id, "pointer")}
+                  onKeyDown={(e) => handleTabKeyDown(e, index)}
+                  className={`relative z-10 min-h-9 px-2 sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-sm2 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
+                    isActive ? "text-ink" : "text-ink-2 hover:text-ink"
+                  }`}
+                >
+                  <span>{space.label}</span>
+                  {count !== undefined && (
+                    <span className="font-sans tabular-nums text-xs text-ink-3">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Tools: health, theme, settings, reset */}
-        <div className="flex items-center gap-1.5">
-          {/* Health pill doubles as the settings affordance when down */}
+        {/* Utility controls: theme popover, settings, optional reset */}
+        <div className="flex items-center justify-end gap-1.5 shrink-0 order-2 sm:order-3 sm:flex-1">
           <div className="relative">
             <button
+              ref={themeTriggerRef}
+              id="theme-menu-trigger"
               type="button"
-              onClick={() => setShowHealthDetail((s) => !s)}
-              aria-expanded={showHealthDetail}
-              aria-haspopup="dialog"
-              aria-label={`${meta.label}. ${healthMessage ?? ""}`.trim()}
-              className={`flex items-center gap-1.5 px-2 py-1 rounded-md2 border text-2xs font-mono transition-colors ${
-                healthOk === false
-                  ? "bg-danger-tint border-danger/30 text-danger hover:bg-danger-tint/70"
-                  : "bg-inset border-line text-ink-2 hover:border-line-strong"
-              }`}
+              onClick={handleThemeTriggerClick}
+              onKeyDown={handleThemeTriggerKeyDown}
+              aria-haspopup="menu"
+              aria-expanded={themeOpen && !themeClosing}
+              aria-label={`Color theme (${pref})`}
+              title="Color theme"
+              className="w-9 h-9 flex items-center justify-center rounded-md2 border border-line bg-inset text-ink-2 hover:text-ink hover:border-line-strong press-scale cursor-pointer"
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} aria-hidden="true" />
-              <span>{healthOk === true ? "Online" : healthOk === false ? "Offline" : "Checking"}</span>
+              <ActiveThemeIcon weight="regular" className="w-4 h-4" />
             </button>
 
-            {showHealthDetail && (
+            {themeOpen && (
               <div
-                role="dialog"
-                aria-label="Provider health details"
-                className="absolute right-0 top-full mt-2 w-64 p-3 rounded-md2 bg-raised border border-line-strong text-xs text-ink-2 shadow-pop z-50 animate-in"
+                ref={themeMenuRef}
+                role="menu"
+                aria-labelledby="theme-menu-trigger"
+                data-leaving={themeClosing ? "true" : undefined}
+                className="popover-surface absolute right-0 top-full mt-2 w-40 p-1 rounded-md2 bg-raised border border-line-strong shadow-pop z-50"
               >
-                <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-line">
-                  <span className={`font-semibold text-2xs uppercase tracking-wide ${healthOk ? "text-ok" : "text-danger"}`}>
-                    {healthOk === true ? "Provider active" : "Inference status"}
-                  </span>
-                  <span className="text-2xs text-ink-3 font-mono italic">/api/v1/health</span>
-                </div>
-                <p className="text-2xs text-ink-2 leading-relaxed break-words font-mono">
-                  {healthMessage || "No response from server yet."}
-                </p>
-                {healthOk === false && (
-                  <p className="text-2xs text-ink-3 mt-2 pt-1.5 border-t border-line">
-                    ATS scoring and document exports still function without the AI provider.
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowHealthDetail(false);
-                    onOpenSettings?.();
-                  }}
-                  className="mt-2 w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-sm2 bg-inset border border-line text-2xs text-accent hover:border-accent/50 transition-colors"
-                >
-                  <Gear weight="bold" className="w-3 h-3" />
-                  Open settings
-                </button>
+                {THEME_OPTIONS.map(({ pref: optionPref, icon: Icon, label }, index) => {
+                  const isChecked = pref === optionPref;
+                  return (
+                    <button
+                      key={optionPref}
+                      ref={(el) => {
+                        themeItemRefs.current[index] = el;
+                      }}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isChecked}
+                      onClick={(e) => {
+                        setPref(optionPref);
+                        startCloseThemeMenu(e.detail === 0);
+                      }}
+                      onKeyDown={(e) => handleThemeMenuKeyDown(e, index)}
+                      className={`w-full min-h-9 px-2.5 py-1.5 rounded-sm2 flex items-center gap-2 text-[13px] font-medium text-left press-scale cursor-pointer ${
+                        isChecked
+                          ? "bg-accent-tint text-accent"
+                          : "text-ink-2 hover:text-ink hover:bg-raised-hover"
+                      }`}
+                    >
+                      <Icon
+                        weight={isChecked ? "bold" : "regular"}
+                        className="w-4 h-4 shrink-0"
+                      />
+                      <span className="flex-1">{label}</span>
+                      {isChecked && (
+                        <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
-          </div>
-
-          {/* Theme control: 3-state segmented (system / light / dark) */}
-          <div
-            role="radiogroup"
-            aria-label="Color theme"
-            className="flex items-center p-0.5 rounded-md2 border border-line bg-inset"
-          >
-            {THEME_OPTIONS.map(({ pref: p, icon: Icon, label }) => (
-              <button
-                key={p}
-                type="button"
-                role="radio"
-                aria-checked={pref === p}
-                aria-label={label}
-                title={label}
-                onClick={() => setPref(p)}
-                className={`flex items-center justify-center w-7 h-7 rounded-sm2 transition-colors ${
-                  pref === p
-                    ? "bg-raised text-accent shadow-card"
-                    : "text-ink-3 hover:text-ink hover:bg-raised-hover"
-                }`}
-              >
-                <Icon weight="bold" className="w-3.5 h-3.5" />
-              </button>
-            ))}
           </div>
 
           {onOpenSettings && (
@@ -139,22 +343,25 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={onOpenSettings}
               title="Settings and connection"
               aria-label="Settings and connection"
-              className="p-1.5 rounded-md2 text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line transition-all active:scale-95"
+              className="w-9 h-9 flex items-center justify-center rounded-md2 text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line press-scale cursor-pointer"
             >
-              <Gear weight="bold" className="w-4 h-4" />
+              <Gear weight="regular" className="w-4 h-4" />
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onReset}
-            disabled={isProcessing}
-            title={isProcessing ? "Can't reset during a run" : "Start over (clears results, keeps your resume)"}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md2 text-xs font-medium text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line transition-all disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
-          >
-            <ArrowClockwise weight="bold" className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Reset</span>
-          </button>
+          {onReset && (
+            <button
+              type="button"
+              onClick={onReset}
+              disabled={isProcessing}
+              aria-label={isProcessing ? "Cannot reset during a run" : "Reset workspace"}
+              title={isProcessing ? "Cannot reset during a run" : "Start over (clears results, keeps your resume)"}
+              className="h-9 min-w-9 px-2 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-md2 text-[13px] font-medium text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line press-scale cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <ArrowClockwise weight="regular" className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Reset</span>
+            </button>
+          )}
         </div>
       </div>
       {/* current theme's resolved value exposed for e2e/testing hooks */}
