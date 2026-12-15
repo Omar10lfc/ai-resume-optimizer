@@ -7,6 +7,7 @@ import {
   parseInlineSegments,
   parseResumeBlocks,
   type BulletAnnotation,
+  type InlineSegment,
 } from "../lib/authorship";
 import type { OptimizationResult } from "../types";
 
@@ -16,7 +17,12 @@ export interface AuthorshipSheetProps {
   useAuthFetch?: boolean;
 }
 
-function renderInlineContent(text: string, keyPrefix: string): React.ReactNode {
+function renderInlineContent(
+  text: string,
+  keyPrefix: string,
+  options?: { interactiveLinks?: boolean },
+): React.ReactNode {
+  const interactiveLinks = options?.interactiveLinks ?? true;
   const segments = parseInlineSegments(text);
   return segments.map((seg, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -43,6 +49,16 @@ function renderInlineContent(text: string, keyPrefix: string): React.ReactNode {
           </code>
         );
       case "link":
+        if (!interactiveLinks) {
+          return (
+            <span
+              key={key}
+              className="text-accent underline underline-offset-2 [overflow-wrap:anywhere]"
+            >
+              {seg.text}
+            </span>
+          );
+        }
         return (
           <a
             key={key}
@@ -79,8 +95,9 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
   useAuthFetch = false,
 }) => {
   const baseId = useId();
-  const [viewMode, setViewMode] = useState<"sheet" | "preview">("sheet");
-  const [openBullets, setOpenBullets] = useState<Record<string, boolean>>({});
+  const sessionKey = result.session || "__default__";
+  const [viewModeBySession, setViewModeBySession] = useState<Record<string, "sheet" | "preview">>({});
+  const [openBulletsBySession, setOpenBulletsBySession] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -95,6 +112,7 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
     };
   }, []);
 
+  const viewMode = viewModeBySession[sessionKey] ?? "sheet";
   const previewUrl = resumeHtmlUrl && resumeHtmlUrl.trim() ? resumeHtmlUrl.trim() : null;
   const showingPreview = viewMode === "preview" && Boolean(previewUrl);
 
@@ -155,12 +173,16 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
     );
   }, [result.optimized_resume]);
 
-  const toggleBullet = useCallback((bulletKey: string) => {
-    setOpenBullets((prev) => ({
-      ...prev,
-      [bulletKey]: !prev[bulletKey],
-    }));
-  }, []);
+  const toggleBullet = useCallback(
+    (bulletKey: string) => {
+      const scopedKey = `${sessionKey}:${bulletKey}`;
+      setOpenBulletsBySession((prev) => ({
+        ...prev,
+        [scopedKey]: !prev[scopedKey],
+      }));
+    },
+    [sessionKey],
+  );
 
   return (
     <article className="bg-surface border border-line rounded-lg2 p-5 sm:p-8 font-sans">
@@ -183,7 +205,9 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
               >
                 <button
                   type="button"
-                  onClick={() => setViewMode("sheet")}
+                  onClick={() =>
+                    setViewModeBySession((prev) => ({ ...prev, [sessionKey]: "sheet" }))
+                  }
                   aria-pressed={!showingPreview}
                   className={`min-h-8 px-2.5 py-1 inline-flex items-center rounded-sm text-[13px] font-medium transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer ${
                     !showingPreview
@@ -195,7 +219,9 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewMode("preview")}
+                  onClick={() =>
+                    setViewModeBySession((prev) => ({ ...prev, [sessionKey]: "preview" }))
+                  }
                   aria-pressed={showingPreview}
                   className={`min-h-8 px-2.5 py-1 inline-flex items-center rounded-sm text-[13px] font-medium transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer ${
                     showingPreview
@@ -313,8 +339,11 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                       );
                     }
 
-                    const isOpen = Boolean(openBullets[rowKey]);
+                    const isOpen = Boolean(openBulletsBySession[`${sessionKey}:${rowKey}`]);
                     const panelId = `${baseId}-bullet-${rowKey}`;
+                    const bulletLinks = parseInlineSegments(itemText).filter(
+                      (seg): seg is Extract<InlineSegment, { type: "link" }> => seg.type === "link",
+                    );
 
                     return (
                       <li key={rowKey} className="rounded-md2">
@@ -323,7 +352,7 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                           aria-expanded={isOpen}
                           aria-controls={panelId}
                           onClick={() => toggleBullet(rowKey)}
-                          className={`group w-full text-left flex items-start gap-2.5 px-2.5 py-2 -mx-2.5 rounded-md2 transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer press-scale [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover ${
+                          className={`group w-full text-left flex items-start gap-2.5 px-2.5 py-2 -mx-2.5 rounded-md2 transition-[background-color,border-color,color,transform] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer press-scale [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover ${
                             isOpen ? "bg-raised-hover" : ""
                           }`}
                         >
@@ -339,7 +368,7 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                             }`}
                           />
                           <span className="flex-1 min-w-0 font-serif text-[15px] leading-[1.6] text-ink [overflow-wrap:anywhere]">
-                            {renderInlineContent(itemText, `ann-${rowKey}`)}
+                            {renderInlineContent(itemText, `ann-${rowKey}`, { interactiveLinks: false })}
                           </span>
                         </button>
 
@@ -348,6 +377,22 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                             id={panelId}
                             className="font-sans mt-1.5 ml-3 pl-3.5 pr-3.5 py-3 rounded-md2 bg-inset border border-line space-y-2.5 starting:opacity-0 starting:-translate-y-1 opacity-100 translate-y-0 transition-[opacity,transform] duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none motion-reduce:starting:translate-y-0"
                           >
+                            {bulletLinks.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-2 border-b border-line text-[13px]">
+                                <span className="font-semibold text-ink">Links</span>
+                                {bulletLinks.map((linkSeg, lIdx) => (
+                                  <a
+                                    key={`${rowKey}-link-${lIdx}`}
+                                    href={linkSeg.href}
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    className="text-accent underline underline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-strong [overflow-wrap:anywhere]"
+                                  >
+                                    {linkSeg.text}
+                                  </a>
+                                ))}
+                              </div>
+                            )}
                             <div className="space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[13px] font-semibold text-ink">Origin</span>

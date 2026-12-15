@@ -1194,6 +1194,7 @@ export function App() {
               {result && (
                 <div ref={resultsRef} className="scroll-mt-16">
                   <ResultsDashboard
+                    key={result.session}
                     result={result}
                     originalResume={result.original_resume
                       ?? (resumeMode === "paste" ? resumeText : undefined)}

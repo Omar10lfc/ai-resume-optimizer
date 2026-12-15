@@ -157,19 +157,44 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   initialStage,
   onStageUpdated,
 }) => {
-  const [confirmingGap, setConfirmingGap] = useState<string | null>(null);
-  const [gapNoteInput, setGapNoteInput] = useState("");
-  const [gapNoteConfirmed, setGapNoteConfirmed] = useState(false);
+  const sessionKey = result.session || "__default__";
+  const [confirmingGapState, setConfirmingGapState] = useState<{
+    session: string;
+    gap: string;
+    note: string;
+    confirmed: boolean;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>(() => readTabFromHash() ?? "resume");
   const [artifactUrls, setArtifactUrls] = useState<Record<string, string>>({});
   const [useAuthFetch, setUseAuthFetch] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [showAllGapPotentials, setShowAllGapPotentials] = useState(false);
-  const [fitLimit, setFitLimit] = useState(LIST_PAGE_SIZE);
-  const [impactLimit, setImpactLimit] = useState(LIST_PAGE_SIZE);
-  const [sourceLimit, setSourceLimit] = useState(LIST_PAGE_SIZE);
-  const [diffOpen, setDiffOpen] = useState(false);
-  const [requirementOpenOverride, setRequirementOpenOverride] = useState<boolean | null>(null);
+  const [downloadErrorState, setDownloadErrorState] = useState<{
+    session: string;
+    message: string;
+  } | null>(null);
+  const [showAllGapPotentialsBySession, setShowAllGapPotentialsBySession] = useState<
+    Record<string, boolean>
+  >({});
+  const [fitLimitBySession, setFitLimitBySession] = useState<Record<string, number>>({});
+  const [impactLimitBySession, setImpactLimitBySession] = useState<Record<string, number>>({});
+  const [sourceLimitBySession, setSourceLimitBySession] = useState<Record<string, number>>({});
+  const [diffOpenBySession, setDiffOpenBySession] = useState<Record<string, boolean>>({});
+  const [requirementOpenBySession, setRequirementOpenBySession] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  const confirmingGap =
+    confirmingGapState?.session === sessionKey ? confirmingGapState.gap : null;
+  const gapNoteInput =
+    confirmingGapState?.session === sessionKey ? confirmingGapState.note : "";
+  const gapNoteConfirmed =
+    confirmingGapState?.session === sessionKey ? confirmingGapState.confirmed : false;
+  const downloadError =
+    downloadErrorState?.session === sessionKey ? downloadErrorState.message : null;
+  const showAllGapPotentials = Boolean(showAllGapPotentialsBySession[sessionKey]);
+  const fitLimit = fitLimitBySession[sessionKey] ?? LIST_PAGE_SIZE;
+  const impactLimit = impactLimitBySession[sessionKey] ?? LIST_PAGE_SIZE;
+  const sourceLimit = sourceLimitBySession[sessionKey] ?? LIST_PAGE_SIZE;
+  const diffOpen = Boolean(diffOpenBySession[sessionKey]);
 
   const [stageByAppId, setStageByAppId] = useState<Record<number, ChapterStage>>({});
   const [updatingStageAppId, setUpdatingStageAppId] = useState<number | null>(null);
@@ -290,7 +315,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   ) => {
     if (!useAuthFetch) return;
     e.preventDefault();
-    setDownloadError(null);
+    setDownloadErrorState(null);
     try {
       const { blobUrl, revoke } = await fetchProtectedBlobUrl(href);
       const a = document.createElement("a");
@@ -301,7 +326,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       a.remove();
       setTimeout(revoke, 1000);
     } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : "Failed to download file.");
+      setDownloadErrorState({
+        session: sessionKey,
+        message: err instanceof Error ? err.message : "Failed to download file.",
+      });
     }
   };
 
@@ -375,7 +403,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
     [result, roleTitle],
   );
   const safeAtsPct = clampPercent(result.ats_percentage);
-  const effectiveRequirementOpen = requirementOpenOverride ?? unfilledGaps.length > 0;
+  const effectiveRequirementOpen =
+    requirementOpenBySession[sessionKey] ?? unfilledGaps.length > 0;
 
   const fitCounts = fitRows.length
     ? [
@@ -469,10 +498,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setRequirementOpenOverride(true);
+                  setRequirementOpenBySession((prev) => ({ ...prev, [sessionKey]: true }));
                   selectTab("fit");
                 }}
-                className="text-[13px] font-medium text-accent underline underline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-strong cursor-pointer tabular-nums"
+                className="min-h-7 inline-flex items-center py-0.5 text-[13px] font-medium text-accent underline underline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-accent-strong cursor-pointer tabular-nums"
               >
                 Review {plural(unfilledGaps.length, "gap")} in Fit &amp; details
               </button>
@@ -501,7 +530,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     aria-pressed={isSelected}
                     disabled={updatingStageAppId === appId}
                     onClick={() => void handleStageSelect(stageItem.id)}
-                    className={`min-h-8 px-3 py-1 rounded-full border text-[13px] cursor-pointer press-scale transition-[background-color,border-color,color] duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none disabled:opacity-60 disabled:cursor-not-allowed ${
+                    className={`min-h-8 px-3 py-1 rounded-full border text-[13px] cursor-pointer press-scale transition-[background-color,border-color,color,transform] duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none disabled:opacity-60 disabled:cursor-not-allowed ${
                       isSelected
                         ? activeTone
                         : "bg-raised border-line text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover"
@@ -522,9 +551,9 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
         {/* Download bar */}
         <div className="space-y-2" aria-label="Downloads">
-          {result.artifacts.length === 0 ? (
+          {downloadableArtifacts.length === 0 ? (
             <p className="px-3.5 py-2.5 rounded-md2 bg-warn-tint border border-warn/25 text-[13px] text-warn" role="status">
-              No files came back with this run. The tabs below hold everything that was generated.
+              No downloadable files came back with this run. The tabs below hold everything that was generated.
             </p>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
@@ -627,6 +656,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         {activeTab === "resume" && (
           <div id="panel-resume" role="tabpanel" aria-labelledby="tab-resume" tabIndex={0}>
             <AuthorshipSheet
+              key={result.session}
               result={result}
               resumeHtmlUrl={previewUrl}
               useAuthFetch={useAuthFetch}
@@ -727,7 +757,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               {/* Section 2: Requirement fit & gaps */}
               <details
                 open={effectiveRequirementOpen}
-                onToggle={(e) => setRequirementOpenOverride(e.currentTarget.open)}
+                onToggle={(e) => {
+                  const isOpen = e.currentTarget.open;
+                  setRequirementOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }));
+                }}
                 className="group py-4"
               >
                 <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
@@ -784,7 +817,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                             {!isLowFit && positiveGaps.length > 4 && (
                               <button
                                 type="button"
-                                onClick={() => setShowAllGapPotentials((v) => !v)}
+                                onClick={() =>
+                                  setShowAllGapPotentialsBySession((prev) => ({
+                                    ...prev,
+                                    [sessionKey]: !prev[sessionKey],
+                                  }))
+                                }
                                 className="px-2 py-0.5 rounded-sm2 bg-surface border border-line text-[13px] text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink cursor-pointer"
                               >
                                 {showAllGapPotentials ? "Show fewer" : `+${positiveGaps.length - 4} more`}
@@ -814,9 +852,16 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                                       type="button"
                                       disabled={isRerunning}
                                       onClick={() => {
-                                        setConfirmingGap(confirmingGap === gap ? null : gap);
-                                        setGapNoteInput("");
-                                        setGapNoteConfirmed(false);
+                                        setConfirmingGapState(
+                                          confirmingGap === gap
+                                            ? null
+                                            : {
+                                                session: sessionKey,
+                                                gap,
+                                                note: "",
+                                                confirmed: false,
+                                              },
+                                        );
                                       }}
                                       className="btn btn-secondary btn-sm shrink-0"
                                     >
@@ -830,7 +875,19 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                                       <input
                                         value={gapNoteInput}
                                         maxLength={maxNotesChars}
-                                        onChange={(e) => setGapNoteInput(e.target.value)}
+                                        onChange={(e) => {
+                                          const nextNote = e.target.value;
+                                          setConfirmingGapState((prev) =>
+                                            prev && prev.session === sessionKey && prev.gap === gap
+                                              ? { ...prev, note: nextNote }
+                                              : {
+                                                  session: sessionKey,
+                                                  gap,
+                                                  note: nextNote,
+                                                  confirmed: false,
+                                                },
+                                          );
+                                        }}
                                         placeholder={`Where or how did you use ${gap}? (only if you have this experience)`}
                                         className="input input-sm flex-1 min-w-[160px]"
                                         aria-label={`Evidence note for ${gap}`}
@@ -841,9 +898,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                                         onClick={() => {
                                           const noteText = gapNoteInput.trim();
                                           if (!noteText || !gapNoteConfirmed) return;
-                                          setConfirmingGap(null);
-                                          setGapNoteInput("");
-                                          setGapNoteConfirmed(false);
+                                          setConfirmingGapState(null);
                                           onConfirmGapNote(gap, noteText);
                                         }}
                                         className="btn btn-primary btn-sm shrink-0"
@@ -856,7 +911,19 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                                         type="checkbox"
                                         className="mt-1 shrink-0 accent-[var(--accent)]"
                                         checked={gapNoteConfirmed}
-                                        onChange={(e) => setGapNoteConfirmed(e.target.checked)}
+                                        onChange={(e) => {
+                                          const checked = e.target.checked;
+                                          setConfirmingGapState((prev) =>
+                                            prev && prev.session === sessionKey && prev.gap === gap
+                                              ? { ...prev, confirmed: checked }
+                                              : {
+                                                  session: sessionKey,
+                                                  gap,
+                                                  note: "",
+                                                  confirmed: checked,
+                                                },
+                                          );
+                                        }}
                                         disabled={isRerunning}
                                       />
                                       <span className="min-w-0 [overflow-wrap:anywhere]">I confirm this is true ({gap})</span>
@@ -928,7 +995,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       <span>Showing {formatInt(Math.min(fitLimit, fitRows.length))} of {formatInt(fitRows.length)}</span>
                       <button
                         type="button"
-                        onClick={() => setFitLimit((n) => n + LIST_PAGE_SIZE)}
+                        onClick={() =>
+                          setFitLimitBySession((prev) => ({
+                            ...prev,
+                            [sessionKey]: (prev[sessionKey] ?? LIST_PAGE_SIZE) + LIST_PAGE_SIZE,
+                          }))
+                        }
                         className="btn btn-secondary btn-sm"
                       >
                         Show {Math.min(LIST_PAGE_SIZE, fitRows.length - fitLimit)} more
@@ -942,7 +1014,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               {canDiff && (
                 <details
                   open={diffOpen}
-                  onToggle={(e) => setDiffOpen(e.currentTarget.open)}
+                  onToggle={(e) => {
+                    const isOpen = e.currentTarget.open;
+                    setDiffOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }));
+                  }}
                   className="group py-4"
                 >
                   <summary className="list-none flex items-center justify-between gap-3 cursor-pointer select-none min-h-9">
@@ -1057,7 +1132,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                             <span>Showing {formatInt(Math.min(impactLimit, impactRows.length))} of {formatInt(impactRows.length)}</span>
                             <button
                               type="button"
-                              onClick={() => setImpactLimit((n) => n + LIST_PAGE_SIZE)}
+                              onClick={() =>
+                                setImpactLimitBySession((prev) => ({
+                                  ...prev,
+                                  [sessionKey]:
+                                    (prev[sessionKey] ?? LIST_PAGE_SIZE) + LIST_PAGE_SIZE,
+                                }))
+                              }
                               className="btn btn-secondary btn-sm"
                             >
                               Show {Math.min(LIST_PAGE_SIZE, impactRows.length - impactLimit)} more
@@ -1161,7 +1242,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                             <span>Showing {formatInt(Math.min(sourceLimit, sourceRows.length))} of {formatInt(sourceRows.length)}</span>
                             <button
                               type="button"
-                              onClick={() => setSourceLimit((n) => n + LIST_PAGE_SIZE)}
+                              onClick={() =>
+                                setSourceLimitBySession((prev) => ({
+                                  ...prev,
+                                  [sessionKey]:
+                                    (prev[sessionKey] ?? LIST_PAGE_SIZE) + LIST_PAGE_SIZE,
+                                }))
+                              }
                               className="btn btn-secondary btn-sm"
                             >
                               Show {Math.min(LIST_PAGE_SIZE, sourceRows.length - sourceLimit)} more

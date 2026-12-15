@@ -1158,8 +1158,8 @@ test("AuthorshipSheet SSR renders interactive annotated bullets, conditional She
         "",
         "## Experience",
         "### Senior Engineer",
-        "- **Cut** FastAPI p95 latency by 42% with `Redis`",
-        "- Unannotated plain bullet",
+        "- **Cut** [FastAPI](https://example.com/docs) p95 latency by 42% with `Redis`",
+        "- Unannotated plain bullet with [portfolio](https://example.com/portfolio)",
       ].join("\n"),
       feedback: "Strong measurable outcomes throughout.",
       bullet_sources: [
@@ -1199,7 +1199,16 @@ test("AuthorshipSheet SSR renders interactive annotated bullets, conditional She
       }),
     );
 
-    assert.match(withPreviewHtml, /<button[^>]*aria-expanded="false"[^>]*>[\s\S]*<strong[^>]*>Cut<\/strong> FastAPI p95 latency by 42% with <code[^>]*>Redis<\/code>/);
+    assert.match(withPreviewHtml, /<button[^>]*aria-expanded="false"[^>]*>[\s\S]*<strong[^>]*>Cut<\/strong> <span[^>]*>FastAPI<\/span> p95 latency by 42% with <code[^>]*>Redis<\/code>/);
+    const renderedButtons = [...withPreviewHtml.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
+    assert.ok(renderedButtons.length >= 1);
+    for (const btnHtml of renderedButtons) {
+      assert.equal(/<a\b/i.test(btnHtml), false, `Nested <a> inside <button> violates WCAG 4.1.2: ${btnHtml}`);
+    }
+    assert.match(
+      withPreviewHtml,
+      /<li[^>]*>[\s\S]*Unannotated plain bullet with <a[^>]*href="https:\/\/example\.com\/portfolio"[^>]*>portfolio<\/a>/,
+    );
     assert.ok(withPreviewHtml.includes('role="group" aria-label="Resume view mode"'));
     assert.ok(withPreviewHtml.includes(">Sheet</button>"));
     assert.ok(withPreviewHtml.includes(">Print preview</button>"));
@@ -1229,6 +1238,9 @@ test("AuthorshipSheet SSR renders interactive annotated bullets, conditional She
     assert.equal(sheetSrc.includes("transition-all"), false);
     assert.equal(sheetSrc.includes("ease-in"), false);
     assert.equal(sheetSrc.includes("scale(0)"), false);
+    assert.ok(sheetSrc.includes("openBulletsBySession"));
+    assert.ok(sheetSrc.includes("viewModeBySession"));
+    assert.ok(sheetSrc.includes("transition-[background-color,border-color,color,transform]"));
   } finally {
     await vite.close();
   }
@@ -1289,10 +1301,30 @@ test("ResultsDashboard SSR renders Calm Readiness header, 4 tabs, optional stage
     assert.ok(withoutApp.includes("Grounded in your original resume"));
     assert.equal(withoutApp.includes("Interviewing"), false);
 
+    // HTML-only artifacts must show empty downloads notice without rendering an empty button container.
+    const htmlOnlyArtifacts = renderToStaticMarkup(
+      React.createElement(mod.ResultsDashboard, {
+        result: makeOptimizationResult({
+          artifacts: [
+            { kind: "resume-html", filename: "resume.html", url: "api/v1/artifacts/s1/resume-html?file=resume.html" },
+          ],
+        }),
+      }),
+    );
+    assert.ok(htmlOnlyArtifacts.includes("No downloadable files came back with this run."));
+    assert.equal(htmlOnlyArtifacts.includes('class="flex flex-wrap items-center gap-2"'), false);
+
     const dashSrc = fs.readFileSync(path.resolve("src/components/ResultsDashboard.tsx"), "utf-8");
     assert.ok(dashSrc.includes('lazy(() => import("./Markdown")'));
     assert.ok(dashSrc.includes('lazy(() => import("./DiffView")'));
     assert.ok(dashSrc.includes("prose_guard_hits"));
+    assert.match(dashSrc, /<AuthorshipSheet\s+key=\{result\.session\}/);
+    assert.ok(dashSrc.includes("min-h-7"));
+    assert.ok(dashSrc.includes("confirmingGapState"));
+    assert.ok(dashSrc.includes("requirementOpenBySession"));
+    assert.ok(dashSrc.includes("diffOpenBySession"));
+    assert.ok(dashSrc.includes("downloadErrorState"));
+    assert.ok(dashSrc.includes("transition-[background-color,border-color,color,transform]"));
     assert.equal(dashSrc.includes("\u2014"), false);
     assert.equal(dashSrc.includes(" \u2013 "), false);
     assert.equal(dashSrc.includes("font-mono"), false);
@@ -1300,6 +1332,9 @@ test("ResultsDashboard SSR renders Calm Readiness header, 4 tabs, optional stage
     assert.equal(dashSrc.includes("ease-in"), false);
     assert.equal(dashSrc.includes("scale(0)"), false);
     assertCleanProse(dashSrc, "ResultsDashboard.tsx");
+
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+    assert.match(appSrc, /<ResultsDashboard\s+key=\{result\.session\}/);
 
     const authorshipSrc = fs.readFileSync(path.resolve("src/lib/authorship.ts"), "utf-8");
     assert.equal(authorshipSrc.includes("\u2014"), false);
