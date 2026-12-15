@@ -1344,3 +1344,415 @@ test("ResultsDashboard SSR renders Calm Readiness header, 4 tabs, optional stage
     await vite.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Task 12: JourneyView, InterviewPocketModal, HistoryPanel Removal & Fixtures
+// ---------------------------------------------------------------------------
+
+function makeSampleApplicationDetail(overrides = {}) {
+  return {
+    id: 42,
+    title: "Staff Platform Engineer",
+    status: "tailored",
+    note: "Hiring manager screening next Tuesday",
+    applied_at: 1765003600,
+    created_at: 1765000000,
+    updated_at: 1765003600,
+    attempts: 1,
+    best_score: 88,
+    last_run_at: 1765003600,
+    job_text: "Build reliable Python APIs and Kubernetes infrastructure.",
+    resume_text: "Built FastAPI services and Redis caches.",
+    runs: [
+      {
+        id: 201,
+        session: "pocket-session-42",
+        score: 88,
+        ats_percentage: 86,
+        llm_score: 91,
+        review_failed: 0,
+        created_at: 1765003600,
+        result: makeOptimizationResult({
+          interview_questions: [
+            "## Top 7 Likely Interview Questions",
+            "1. How did you cut checkout latency? (Looking for query profiling.)",
+            "",
+            '## "Tell Me About Yourself" Pitch',
+            "I am a backend engineer focused on low-latency Python APIs. At Acme Cloud I cut checkout p95 latency from 420ms to 165ms and kept availability at 99.95%.",
+            "",
+            "## STAR Story Bank",
+            "**Story: Redis latency reduction** - Use for: Backend performance",
+            "- S: Checkout p95 latency climbed during seasonal traffic spikes.",
+            "- T: Cut endpoint latency without adding operational risk.",
+            "- A: Profiled slow SQL queries and introduced Redis read-through caching.",
+            "- R: Reduced p95 latency by 42% across checkout endpoints.",
+            "",
+            "## Bullet Talking Points",
+            "- **Cut FastAPI p95 latency:** We traced slow SQL queries first and added Redis caching to cut latency by 42%.",
+            "- **Added composite Postgres indexes**: I indexed high-cardinality filter columns and halved database CPU load.",
+          ].join("\n"),
+          bullet_talking_points: [
+            {
+              bullet_excerpt: "Cut FastAPI p95 latency from 420ms to 165ms",
+              talking_point: "We traced slow SQL queries and added Redis read-through caching to cut p95 latency from 420ms to 165ms.",
+            },
+          ],
+        }),
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test("InterviewPocketModal SSR handles null, rich runs, Section 6 fallback, plain text, empty runs, and hygiene rules", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/InterviewPocketModal.tsx");
+    assert.equal(typeof mod.InterviewPocketModal, "function");
+    assert.equal(mod.default, mod.InterviewPocketModal);
+
+    const nullHtml = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, { app: null, onClose: () => {} }),
+    );
+    assert.equal(nullHtml, "");
+
+    const richApp = makeSampleApplicationDetail();
+    const richHtml = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, { app: richApp, onClose: () => {} }),
+    );
+    assert.ok(richHtml.includes("Staff Platform Engineer"));
+    assert.ok(richHtml.includes("I am a backend engineer focused on low-latency Python APIs."));
+    assert.ok(richHtml.includes("Redis latency reduction"));
+    assert.ok(richHtml.includes("Backend performance"));
+    assert.ok(richHtml.includes("Checkout p95 latency climbed during seasonal traffic spikes."));
+    assert.ok(richHtml.includes("Cut FastAPI p95 latency from 420ms to 165ms"));
+    assert.ok(richHtml.includes("We traced slow SQL queries and added Redis read-through caching"));
+    assert.ok(richHtml.includes("Copy talking points"));
+    assert.equal(richHtml.includes("\u2014"), false);
+    assert.equal(richHtml.includes(" \u2013 "), false);
+    assert.equal(richHtml.includes("font-mono"), false);
+
+    const legacyRunApp = makeSampleApplicationDetail({
+      id: 43,
+      runs: [
+        {
+          id: 202,
+          session: "legacy-pocket-43",
+          score: 84,
+          ats_percentage: 82,
+          llm_score: 87,
+          review_failed: 0,
+          created_at: 1765003600,
+          result: makeOptimizationResult({
+            bullet_talking_points: undefined,
+            interview_questions: [
+              '## "Tell Me About Yourself" Pitch',
+              "I build dependable APIs for developer platforms.",
+              "",
+              "## Bullet Talking Points",
+              "- **Cut FastAPI p95 latency:** Profiled queries and added Redis caching.",
+              "- **Added composite Postgres indexes** - Halved database CPU under peak load.",
+            ].join("\n"),
+          }),
+        },
+      ],
+    });
+    const legacyHtml = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, { app: legacyRunApp, onClose: () => {} }),
+    );
+    assert.ok(legacyHtml.includes("Cut FastAPI p95 latency"));
+    assert.ok(legacyHtml.includes("Profiled queries and added Redis caching."));
+    assert.ok(legacyHtml.includes("Added composite Postgres indexes"));
+    assert.ok(legacyHtml.includes("Halved database CPU under peak load."));
+
+    const plainNotesApp = makeSampleApplicationDetail({
+      id: 44,
+      runs: [
+        {
+          id: 203,
+          session: "plain-pocket-44",
+          score: 80,
+          ats_percentage: 78,
+          llm_score: 82,
+          review_failed: 0,
+          created_at: 1765003600,
+          result: makeOptimizationResult({
+            bullet_talking_points: [],
+            interview_questions: "Walk through how you debugged slow queries in production.",
+          }),
+        },
+      ],
+    });
+    const plainHtml = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, { app: plainNotesApp, onClose: () => {} }),
+    );
+    assert.ok(plainHtml.includes("Interview notes"));
+    assert.ok(plainHtml.includes("Walk through how you debugged slow queries in production."));
+
+    const emptyRunsApp = makeSampleApplicationDetail({ id: 45, runs: [] });
+    const emptyRunsHtml = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, { app: emptyRunsApp, onClose: () => {} }),
+    );
+    assert.ok(emptyRunsHtml.includes("Staff Platform Engineer"));
+    assert.ok(emptyRunsHtml.includes("Craft"));
+    assert.equal(emptyRunsHtml.includes("Copy talking points"), false);
+
+    const pocketSrc = fs.readFileSync(
+      path.resolve("src/components/InterviewPocketModal.tsx"),
+      "utf-8",
+    );
+    assert.equal(pocketSrc.includes("dangerouslySetInnerHTML"), false);
+    assert.equal(pocketSrc.includes("react-markdown"), false);
+    assert.equal(pocketSrc.includes("Markdown"), false);
+    assert.equal(pocketSrc.includes("font-mono"), false);
+    assert.equal(pocketSrc.includes("transition-all"), false);
+    assert.equal(pocketSrc.includes("ease-in"), false);
+    assert.equal(pocketSrc.includes("scale(0)"), false);
+    assert.ok(pocketSrc.includes("useFocusTrap"));
+    assert.ok(pocketSrc.includes("modal-backdrop"));
+    assert.ok(pocketSrc.includes("modal-panel"));
+    assertCleanProse(pocketSrc, "InterviewPocketModal.tsx");
+  } finally {
+    await vite.close();
+  }
+});
+
+test("JourneyView SSR renders Effort Pulse, Field Gaps, 7 stage tabs, passes hygiene scan, and HistoryPanel is removed", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/JourneyView.tsx");
+    assert.equal(typeof mod.JourneyView, "function");
+    assert.equal(mod.default, mod.JourneyView);
+
+    const html = renderToStaticMarkup(
+      React.createElement(mod.JourneyView, {
+        onCraftSavedChapter: () => {},
+        onAddProofForSkill: () => {},
+      }),
+    );
+
+    assert.match(html, /<h1[^>]*>Your journey<\/h1>/);
+    assert.ok(html.includes("Every try sharpens the next chapter."));
+    for (const metricLabel of [
+      "Crafted this week",
+      "Applied this week",
+      "Stories in Vault",
+      "Active chapters",
+    ]) {
+      assert.ok(html.includes(metricLabel), `Missing Effort Pulse metric label ${metricLabel}`);
+    }
+    assert.ok(html.includes("What your field is asking for"));
+    for (const tabLabel of [
+      "All",
+      "Saved",
+      "Tailored",
+      "Applied",
+      "Interviewing",
+      "Offer",
+      "Archived",
+    ]) {
+      assert.ok(html.includes(tabLabel), `Missing Journey filter tab ${tabLabel}`);
+    }
+    assert.equal(html.includes("\u2014"), false);
+    assert.equal(html.includes(" \u2013 "), false);
+    assert.equal(html.includes("font-mono"), false);
+
+    const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
+    assert.equal(journeySrc.includes("dangerouslySetInnerHTML"), false);
+    assert.equal(journeySrc.includes("font-mono"), false);
+    assert.equal(journeySrc.includes("transition-all"), false);
+    assert.equal(journeySrc.includes("ease-in"), false);
+    assert.equal(journeySrc.includes("scale(0)"), false);
+    assert.ok(journeySrc.includes("scaleX("));
+    assert.ok(journeySrc.includes("stagger-item"));
+    assert.ok(journeySrc.includes("gold-tint"));
+    assert.ok(journeySrc.includes("fetchJourneyInsights"));
+    assert.ok(journeySrc.includes("fetchApplicationsPage"));
+    assert.ok(journeySrc.includes("updateApplication"));
+    assert.ok(journeySrc.includes("deleteApplication"));
+    assert.ok(journeySrc.includes("resolveRunArtifactUrl"));
+    assertCleanProse(journeySrc, "JourneyView.tsx");
+
+    assert.equal(
+      fs.existsSync(path.resolve("src/components/HistoryPanel.tsx")),
+      false,
+      "Legacy HistoryPanel.tsx must be deleted",
+    );
+  } finally {
+    await vite.close();
+  }
+});
+
+test("breakFixtures provides complete journeyInsights, vaultItems, and interview pocket sections across all modes", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/dev/breakFixtures.ts");
+    const fixtures = mod.BREAK_FIXTURES;
+    for (const mode of ["demo", "worst", "empty", "one", "huge"]) {
+      const fx = fixtures[mode];
+      assert.ok(fx.journeyInsights, `Missing journeyInsights for ${mode}`);
+      assert.ok(fx.journeyInsights.weekly_effort, `Missing weekly_effort for ${mode}`);
+      assert.ok(fx.journeyInsights.stage_counts, `Missing stage_counts for ${mode}`);
+      assert.ok(Array.isArray(fx.journeyInsights.field_gaps), `Missing field_gaps for ${mode}`);
+      assert.ok(Array.isArray(fx.vaultItems), `Missing vaultItems for ${mode}`);
+    }
+
+    const demoDetailRun = fixtures.demo.applicationDetails[1]?.runs?.[0]?.result;
+    assert.ok(demoDetailRun, "DEMO_FIXTURE.applicationDetails[1].runs[0].result must be populated");
+    assert.ok(demoDetailRun.interview_questions.includes("STAR Story Bank"));
+    assert.ok(demoDetailRun.interview_questions.includes("Tell Me About Yourself"));
+    assert.ok(demoDetailRun.interview_questions.includes("Bullet Talking Points"));
+    assert.ok((demoDetailRun.bullet_talking_points ?? []).length > 0);
+
+    const demoStatuses = new Set(fixtures.demo.applications.map((a) => a.status));
+    assert.ok(demoStatuses.has("tailored"));
+    assert.ok(demoStatuses.has("applied"));
+    assert.ok(demoStatuses.has("saved"));
+
+    assert.equal(fixtures.huge.applications.length, 1000);
+    const hugeCounts = fixtures.huge.journeyInsights.stage_counts;
+    const hugeTotal =
+      hugeCounts.saved +
+      hugeCounts.tailored +
+      hugeCounts.applied +
+      hugeCounts.interviewing +
+      hugeCounts.offer +
+      hugeCounts.archived;
+    assert.equal(hugeTotal, 1000);
+    for (const stage of ["saved", "tailored", "applied", "interviewing", "offer", "archived"]) {
+      assert.ok(hugeCounts[stage] > 0, `Expected non-zero ${stage} count in huge fixture`);
+    }
+  } finally {
+    await vite.close();
+  }
+});
+
+test("InterviewPocketModal handles inline Section 4 pitch, ### subheadings, colon-outside-bold STAR lines, and dark-safe sibling backdrop", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/InterviewPocketModal.tsx");
+
+    const variantApp = makeSampleApplicationDetail({
+      id: 46,
+      runs: [
+        {
+          id: 204,
+          session: "variant-pocket-46",
+          score: 90,
+          ats_percentage: 88,
+          llm_score: 92,
+          review_failed: 0,
+          created_at: 1765003600,
+          result: makeOptimizationResult({
+            bullet_talking_points: undefined,
+            interview_questions: [
+              '## "Tell Me About Yourself" Pitch: I build resilient backend services with Python.',
+              "### Core focus",
+              "I led our checkout database optimization across peak traffic.",
+              "",
+              "## STAR Story Bank",
+              "**Story: Zero-downtime schema migration** - Use for: Reliability",
+              "- **S**: Legacy billing table locked writes during migrations.",
+              "- **T**: Migrate 12M rows with zero customer errors.",
+              "- **A**: Backfilled in batches behind dual-write triggers.",
+              "- **R**: Finished migration with zero downtime.",
+              "",
+              "## Bullet Talking Points",
+              "### Backend impact",
+              "- **Migrated 12M billing rows**: Backfilled in small batches and kept p95 flat.",
+            ].join("\n"),
+          }),
+        },
+      ],
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, { app: variantApp, onClose: () => {} }),
+    );
+    assert.ok(html.includes("I build resilient backend services with Python."));
+    assert.ok(html.includes("I led our checkout database optimization across peak traffic."));
+    assert.ok(html.includes("Legacy billing table locked writes during migrations."));
+    assert.ok(html.includes("Migrate 12M rows with zero customer errors."));
+    assert.ok(html.includes("Backfilled in batches behind dual-write triggers."));
+    assert.ok(html.includes("Finished migration with zero downtime."));
+    assert.ok(html.includes("Migrated 12M billing rows"));
+    assert.ok(html.includes("Backfilled in small batches and kept p95 flat."));
+
+    // Sibling scrim & dark-mode-safe bg-black/50 (not bg-ink/45, and .modal-backdrop closes before .modal-panel).
+    assert.ok(html.includes("bg-black/50"));
+    assert.equal(html.includes("bg-ink/45"), false);
+    assert.match(html, /class="modal-backdrop[^"]*"[^>]*><\/div><div[^>]*class="modal-panel/);
+
+    const pocketSrc = fs.readFileSync(
+      path.resolve("src/components/InterviewPocketModal.tsx"),
+      "utf-8",
+    );
+    assert.equal(pocketSrc.includes("latestRun!"), false);
+    assert.equal(pocketSrc.includes("bg-ink/45"), false);
+    assert.ok(pocketSrc.includes("bg-black/50"));
+    assert.ok(pocketSrc.includes("relative z-10"));
+  } finally {
+    await vite.close();
+  }
+});
+
+test("JourneyView isolates fixed overlays from animate-in, aligns All badge count, hardens async guards & a11y", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/JourneyView.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(mod.JourneyView, {
+        onCraftSavedChapter: () => {},
+        onAddProofForSkill: () => {},
+      }),
+    );
+
+    // ToastStack's aria-live container must NOT sit inside the .animate-in transform wrapper.
+    const toastIdx = html.indexOf('aria-live="polite"');
+    assert.ok(toastIdx > 0, "Expected ToastStack aria-live container in JourneyView SSR output");
+    const prefix = html.slice(0, toastIdx);
+    assert.ok(prefix.startsWith('<div class="space-y-8 animate-in">'));
+    assert.ok(html.includes('id="journey-chapters-panel"'));
+    assert.ok(html.includes('aria-controls="journey-chapters-panel"'));
+    assert.ok(html.includes('aria-busy="true"'));
+
+    const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
+    assert.equal(journeySrc.includes("min-h-8"), false, "All compact controls must be >= min-h-9");
+    assert.equal(journeySrc.includes("px-3 -mx-3"), false, "Gold settle highlight must not shift padding");
+    assert.ok(journeySrc.includes("rtl:origin-right"));
+    assert.ok(journeySrc.includes("appsRequestKeyRef"));
+    assert.ok(journeySrc.includes("detailCacheRef.current.clear()"));
+    assert.ok(journeySrc.includes("runRowAction"));
+    assert.ok(journeySrc.includes("triggerDownload"));
+    assert.ok(journeySrc.includes("counts.archived"));
+    assert.equal(journeySrc.includes("insightsState.error && !insights"), false);
+    assert.match(journeySrc, /return\s*\(\s*<>\s*<div className="space-y-8 animate-in">/);
+  } finally {
+    await vite.close();
+  }
+});

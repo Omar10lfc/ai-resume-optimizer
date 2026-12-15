@@ -1,5 +1,43 @@
-import type { FC } from "react";
-import type { ApplicationDetail } from "../types";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FC,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import {
+  Archive,
+  ArrowCounterClockwise,
+  ArrowRight,
+  Check,
+  DownloadSimple,
+  NotePencil,
+  Plus,
+  Trash,
+  WarningCircle,
+} from "@phosphor-icons/react";
+import {
+  deleteApplication,
+  fetchApplication,
+  fetchApplicationsPage,
+  fetchJourneyInsights,
+  fetchProtectedBlobUrl,
+  resolveRunArtifactUrl,
+  updateApplication,
+} from "../api";
+import { clampPercent, formatInt, formatTimestamp, plural } from "../lib/format";
+import { useToasts } from "../lib/useToasts";
+import type {
+  ApplicationDetail,
+  ApplicationSummary,
+  ChapterStage,
+  JourneyInsights,
+  StageCounts,
+} from "../types";
+import { InterviewPocketModal } from "./InterviewPocketModal";
+import { ToastStack } from "./ToastStack";
 
 export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
@@ -7,18 +45,1161 @@ export interface JourneyViewProps {
   refreshToken?: number;
 }
 
-/**
- * Journey workspace shell. Lists saved/tailored chapters, application stages,
- * and recurring skill gaps across roles.
- */
-export const JourneyView: FC<JourneyViewProps> = () => {
+type JourneyFilter = "all" | ChapterStage;
+type ActiveStage = "saved" | "tailored" | "applied" | "interviewing" | "offer";
+
+const JOURNEY_PAGE_SIZE = 50;
+const MILESTONE_STAGES = new Set<ChapterStage>(["applied", "interviewing", "offer"]);
+
+const FILTER_TABS: ReadonlyArray<{ id: JourneyFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "saved", label: "Saved" },
+  { id: "tailored", label: "Tailored" },
+  { id: "applied", label: "Applied" },
+  { id: "interviewing", label: "Interviewing" },
+  { id: "offer", label: "Offer" },
+  { id: "archived", label: "Archived" },
+];
+
+const STAGE_PILLS: ReadonlyArray<{ id: ActiveStage; label: string }> = [
+  { id: "saved", label: "Saved" },
+  { id: "tailored", label: "Tailored" },
+  { id: "applied", label: "Applied" },
+  { id: "interviewing", label: "Interviewing" },
+  { id: "offer", label: "Offer" },
+];
+
+function isValidTimestamp(unixSeconds: number | null | undefined): unixSeconds is number {
+  return typeof unixSeconds === "number" && Number.isFinite(unixSeconds) && unixSeconds > 86400;
+}
+
+function currentEpochSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+function formatMetricCount(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "--";
+  return formatInt(value);
+}
+
+function normalizeActiveStage(status: string): ActiveStage | null {
+  if (status === "active" || status === "tailored") return "tailored";
+  if (
+    status === "saved" ||
+    status === "applied" ||
+    status === "interviewing" ||
+    status === "offer"
+  ) {
+    return status;
+  }
+  return null;
+}
+
+function stageBucket(status: string): keyof StageCounts | null {
+  if (status === "active") return "tailored";
+  if (
+    status === "saved" ||
+    status === "tailored" ||
+    status === "applied" ||
+    status === "interviewing" ||
+    status === "offer" ||
+    status === "archived"
+  ) {
+    return status;
+  }
+  return null;
+}
+
+function dedupeApplications(items: ApplicationSummary[]): ApplicationSummary[] {
+  const seen = new Set<number>();
+  const out: ApplicationSummary[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function countForFilterTab(
+  tabId: JourneyFilter,
+  insights: JourneyInsights | null,
+  allLoadedTotal: number | null,
+): number | null {
+  if (tabId === "all") {
+    if (allLoadedTotal !== null) return allLoadedTotal;
+    if (!insights) return null;
+    const counts = insights.stage_counts;
+    return (
+      counts.saved +
+      counts.tailored +
+      counts.applied +
+      counts.interviewing +
+      counts.offer +
+      counts.archived
+    );
+  }
+  return insights ? insights.stage_counts[tabId] : null;
+}
+
+function applyOptimisticStageCounts(
+  insights: JourneyInsights,
+  fromStatus: string,
+  toStatus: string | null,
+): JourneyInsights {
+  const fromBucket = stageBucket(fromStatus);
+  const toBucket = toStatus === null ? null : stageBucket(toStatus);
+  if (toStatus !== null && fromBucket === toBucket) return insights;
+
+  const nextCounts: StageCounts = { ...insights.stage_counts };
+  if (fromBucket) {
+    nextCounts[fromBucket] = Math.max(0, nextCounts[fromBucket] - 1);
+  }
+  if (toBucket) {
+    nextCounts[toBucket] = nextCounts[toBucket] + 1;
+  }
+
+  const wasActive = fromStatus !== "archived" && fromStatus !== "rejected";
+  const willBeActive =
+    toStatus !== null && toStatus !== "archived" && toStatus !== "rejected";
+  const activeDelta = (willBeActive ? 1 : 0) - (wasActive ? 1 : 0);
+
+  return {
+    ...insights,
+    stage_counts: nextCounts,
+    weekly_effort: {
+      ...insights.weekly_effort,
+      active_chapters: Math.max(0, insights.weekly_effort.active_chapters + activeDelta),
+    },
+  };
+}
+
+function triggerDownload(href: string, filename: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
+export const JourneyView: FC<JourneyViewProps> = ({
+  onCraftSavedChapter,
+  onAddProofForSkill,
+  refreshToken = 0,
+}) => {
+  const baseId = useId();
+  const { toasts, push, dismiss } = useToasts();
+
+  const [filter, setFilter] = useState<JourneyFilter>("all");
+  const [hasSwitchedFilter, setHasSwitchedFilter] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  const insightsRequestKey = `${refreshToken}:${retryTick}`;
+  const [insightsState, setInsightsState] = useState<{
+    key: string;
+    data: JourneyInsights | null;
+    error: string | null;
+  }>({ key: "", data: null, error: null });
+
+  const appsRequestKey = `${filter}:${refreshToken}:${retryTick}`;
+  const [appsState, setAppsState] = useState<{
+    key: string;
+    apps: ApplicationSummary[];
+    totalItems: number;
+    hasMore: boolean;
+    error: string | null;
+    initialIds: Set<number> | null;
+  }>({
+    key: "",
+    apps: [],
+    totalItems: 0,
+    hasMore: false,
+    error: null,
+    initialIds: null,
+  });
+
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [updatingAppId, setUpdatingAppId] = useState<number | null>(null);
+  const [settlingId, setSettlingId] = useState<number | null>(null);
+  const [openNotes, setOpenNotes] = useState<Record<number, boolean>>({});
+  const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>({});
+  const [savingNoteId, setSavingNoteId] = useState<number | null>(null);
+  const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
+  const [deletingAppId, setDeletingAppId] = useState<number | null>(null);
+  const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
+  const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
+  const [pocketApp, setPocketApp] = useState<ApplicationDetail | null>(null);
+
+  const tabRefs = useRef(new Map<JourneyFilter, HTMLButtonElement | null>());
+  const detailCacheRef = useRef(new Map<number, ApplicationDetail>());
+  const appsRequestKeyRef = useRef(appsRequestKey);
+  const settleTimerRef = useRef<number | null>(null);
+  const unmountedRef = useRef(false);
+
+  const insightsLoading = insightsState.key !== insightsRequestKey;
+  const appsLoading = appsState.key !== appsRequestKey;
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    detailCacheRef.current.clear();
+    let cancelled = false;
+    void (async () => {
+      try {
+        const data = await fetchJourneyInsights();
+        if (!cancelled) {
+          setInsightsState({ key: insightsRequestKey, data, error: null });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setInsightsState((prev) => ({
+            key: insightsRequestKey,
+            data: prev.data,
+            error: err instanceof Error ? err.message : "Could not load journey insights.",
+          }));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [insightsRequestKey]);
+
+  useEffect(() => {
+    appsRequestKeyRef.current = appsRequestKey;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const page = await fetchApplicationsPage({
+          limit: JOURNEY_PAGE_SIZE,
+          offset: 0,
+          status: filter === "all" ? undefined : filter,
+        });
+        if (!cancelled) {
+          const deduped = dedupeApplications(page.applications);
+          setLoadMoreError(null);
+          setAppsState((prev) => ({
+            key: appsRequestKey,
+            apps: deduped,
+            totalItems: page.pagination.total_items,
+            hasMore: page.pagination.has_more,
+            error: null,
+            initialIds:
+              prev.initialIds !== null
+                ? prev.initialIds
+                : deduped.length > 0
+                  ? new Set(deduped.slice(0, 5).map((a) => a.id))
+                  : null,
+          }));
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAppsState((prev) => ({
+            key: appsRequestKey,
+            apps: prev.key.startsWith(`${filter}:`) ? prev.apps : [],
+            totalItems: prev.key.startsWith(`${filter}:`) ? prev.totalItems : 0,
+            hasMore: prev.key.startsWith(`${filter}:`) ? prev.hasMore : false,
+            error: err instanceof Error ? err.message : "Could not load your chapters.",
+            initialIds: prev.initialIds,
+          }));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [appsRequestKey, filter]);
+
+  const refreshInsightsQuietly = useCallback(async () => {
+    try {
+      const latest = await fetchJourneyInsights();
+      if (!unmountedRef.current) {
+        setInsightsState((prev) => ({ ...prev, data: latest, error: null }));
+      }
+    } catch {
+      // Keep optimistic insight state when silent refresh fails.
+    }
+  }, []);
+
+  const getCachedOrFetchDetail = useCallback(async (appId: number): Promise<ApplicationDetail> => {
+    const cached = detailCacheRef.current.get(appId);
+    if (cached) return cached;
+    const fetched = await fetchApplication(appId);
+    detailCacheRef.current.set(appId, fetched);
+    return fetched;
+  }, []);
+
+  const setRowError = useCallback((appId: number, message: string | null) => {
+    setRowErrors((prev) => {
+      if (message === null) {
+        if (!(appId in prev)) return prev;
+        const next = { ...prev };
+        delete next[appId];
+        return next;
+      }
+      return { ...prev, [appId]: message };
+    });
+  }, []);
+
+  const selectFilterTab = useCallback((nextFilter: JourneyFilter) => {
+    setHasSwitchedFilter(true);
+    setFilter(nextFilter);
+    setLoadingMore(false);
+    setArmedDeleteId(null);
+    setLoadMoreError(null);
+  }, []);
+
+  const handleFilterTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") {
+      nextIdx = (idx + 1) % FILTER_TABS.length;
+    } else if (e.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + FILTER_TABS.length) % FILTER_TABS.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = FILTER_TABS.length - 1;
+    }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = FILTER_TABS[nextIdx].id;
+    selectFilterTab(target);
+    tabRefs.current.get(target)?.focus();
+  };
+
+  const triggerGoldSettle = useCallback((appId: number) => {
+    setSettlingId(appId);
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+    }
+    settleTimerRef.current = window.setTimeout(() => {
+      settleTimerRef.current = null;
+      if (!unmountedRef.current) {
+        setSettlingId((cur) => (cur === appId ? null : cur));
+      }
+    }, 700);
+  }, []);
+
+  const runRowAction = async (
+    appId: number,
+    actionKey: string,
+    fallbackMessage: string,
+    fn: (detail: ApplicationDetail) => Promise<void> | void,
+  ) => {
+    if (busyActions.has(actionKey)) return;
+    setRowError(appId, null);
+    setBusyActions((prev) => new Set(prev).add(actionKey));
+    try {
+      const detail = await getCachedOrFetchDetail(appId);
+      if (unmountedRef.current) return;
+      await fn(detail);
+    } catch (err) {
+      if (!unmountedRef.current) {
+        const msg = err instanceof Error ? err.message : fallbackMessage;
+        setRowError(appId, msg);
+        push("danger", msg);
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setBusyActions((prev) => {
+          if (!prev.has(actionKey)) return prev;
+          const next = new Set(prev);
+          next.delete(actionKey);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleStageChange = async (app: ApplicationSummary, targetStatus: ChapterStage) => {
+    const normalizedCurrent = normalizeActiveStage(app.status);
+    if (
+      targetStatus === app.status ||
+      targetStatus === normalizedCurrent ||
+      updatingAppId === app.id
+    ) {
+      return;
+    }
+
+    const previousStatus = app.status;
+    const previousAppliedAt = app.applied_at;
+    const optimisticAppliedAt =
+      MILESTONE_STAGES.has(targetStatus) && !isValidTimestamp(app.applied_at)
+        ? currentEpochSeconds()
+        : app.applied_at;
+
+    setRowError(app.id, null);
+    setUpdatingAppId(app.id);
+
+    setAppsState((prev) => ({
+      ...prev,
+      apps: prev.apps.map((item) =>
+        item.id === app.id
+          ? { ...item, status: targetStatus, applied_at: optimisticAppliedAt }
+          : item,
+      ),
+    }));
+    setInsightsState((prev) => ({
+      ...prev,
+      data: prev.data
+        ? applyOptimisticStageCounts(prev.data, previousStatus, targetStatus)
+        : null,
+    }));
+
+    try {
+      const updated = await updateApplication(app.id, { status: targetStatus });
+      if (unmountedRef.current) return;
+      setAppsState((prev) => ({
+        ...prev,
+        apps: prev.apps.map((item) => (item.id === app.id ? updated : item)),
+      }));
+      const cachedDetail = detailCacheRef.current.get(app.id);
+      if (cachedDetail) {
+        detailCacheRef.current.set(app.id, {
+          ...cachedDetail,
+          status: updated.status,
+          applied_at: updated.applied_at,
+          updated_at: updated.updated_at,
+        });
+      }
+      if (MILESTONE_STAGES.has(targetStatus)) {
+        triggerGoldSettle(app.id);
+      }
+      void refreshInsightsQuietly();
+    } catch (err) {
+      if (unmountedRef.current) return;
+      const msg = err instanceof Error ? err.message : "Could not update chapter stage.";
+      setAppsState((prev) => ({
+        ...prev,
+        apps: prev.apps.map((item) =>
+          item.id === app.id
+            ? { ...item, status: previousStatus, applied_at: previousAppliedAt }
+            : item,
+        ),
+      }));
+      setInsightsState((prev) => ({
+        ...prev,
+        data: prev.data
+          ? applyOptimisticStageCounts(prev.data, targetStatus, previousStatus)
+          : null,
+      }));
+      setRowError(app.id, msg);
+      push("danger", msg);
+    } finally {
+      if (!unmountedRef.current) {
+        setUpdatingAppId((cur) => (cur === app.id ? null : cur));
+      }
+    }
+  };
+
+  const handleSaveNote = async (app: ApplicationSummary, draftValue: string) => {
+    const savedNote = app.note ?? "";
+    if (draftValue === savedNote || savingNoteId === app.id) return;
+
+    setRowError(app.id, null);
+    setSavingNoteId(app.id);
+
+    try {
+      const updated = await updateApplication(app.id, { note: draftValue });
+      if (unmountedRef.current) return;
+      const committedNote = updated.note ?? draftValue;
+      setAppsState((prev) => ({
+        ...prev,
+        apps: prev.apps.map((item) => (item.id === app.id ? updated : item)),
+      }));
+      const cachedDetail = detailCacheRef.current.get(app.id);
+      if (cachedDetail) {
+        detailCacheRef.current.set(app.id, {
+          ...cachedDetail,
+          note: committedNote,
+          updated_at: updated.updated_at,
+        });
+      }
+      setNoteDrafts((prev) => {
+        if (prev[app.id] !== draftValue) return prev;
+        const next = { ...prev };
+        delete next[app.id];
+        return next;
+      });
+      push("success", "Note saved");
+    } catch (err) {
+      if (unmountedRef.current) return;
+      const msg = err instanceof Error ? err.message : "Could not save your note.";
+      setRowError(app.id, msg);
+      push("danger", msg);
+    } finally {
+      if (!unmountedRef.current) {
+        setSavingNoteId((cur) => (cur === app.id ? null : cur));
+      }
+    }
+  };
+
+  const handleDownloadRunPdf = (
+    app: ApplicationSummary,
+    kind: "resume-pdf" | "cover-pdf",
+  ) => {
+    void runRowAction(app.id, `${kind}-${app.id}`, "Could not download PDF.", async (detail) => {
+      const latestRun = detail.runs[0];
+      if (!latestRun) {
+        const emptyMsg = "No tailored run artifacts are available for this chapter yet.";
+        setRowError(app.id, emptyMsg);
+        push("danger", emptyMsg);
+        return;
+      }
+
+      if (latestRun.result) {
+        const docText =
+          kind === "resume-pdf"
+            ? latestRun.result.optimized_resume
+            : latestRun.result.cover_letter;
+        const listedArtifacts = latestRun.result.artifacts ?? [];
+        const hasMatchingArtifact = listedArtifacts.some((art) => art.kind === kind);
+        if (!hasMatchingArtifact && !docText?.trim()) {
+          const missingMsg =
+            kind === "resume-pdf"
+              ? "No Resume PDF is available for this run."
+              : "No Cover PDF is available for this run.";
+          setRowError(app.id, missingMsg);
+          push("danger", missingMsg);
+          return;
+        }
+      }
+
+      const url = await resolveRunArtifactUrl(app.id, latestRun.id, kind);
+      const { blobUrl, revoke } = await fetchProtectedBlobUrl(url);
+      const filename =
+        kind === "resume-pdf"
+          ? `resume-run-${latestRun.id}.pdf`
+          : `cover-run-${latestRun.id}.pdf`;
+      triggerDownload(blobUrl, filename);
+      window.setTimeout(revoke, 1000);
+    });
+  };
+
+  const handleDelete = async (app: ApplicationSummary) => {
+    if (deletingAppId === app.id) return;
+    setRowError(app.id, null);
+    setDeletingAppId(app.id);
+    try {
+      await deleteApplication(app.id);
+      if (unmountedRef.current) return;
+      detailCacheRef.current.delete(app.id);
+      setArmedDeleteId(null);
+      setPocketApp((cur) => (cur?.id === app.id ? null : cur));
+      setAppsState((prev) => ({
+        ...prev,
+        apps: prev.apps.filter((item) => item.id !== app.id),
+        totalItems: Math.max(0, prev.totalItems - 1),
+      }));
+      setInsightsState((prev) => ({
+        ...prev,
+        data: prev.data ? applyOptimisticStageCounts(prev.data, app.status, null) : null,
+      }));
+      push("info", "Chapter removed");
+      void refreshInsightsQuietly();
+    } catch (err) {
+      if (!unmountedRef.current) {
+        const msg = err instanceof Error ? err.message : "Could not delete chapter.";
+        setRowError(app.id, msg);
+        push("danger", msg);
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setDeletingAppId((cur) => (cur === app.id ? null : cur));
+      }
+    }
+  };
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !appsState.hasMore) return;
+    const requestKey = appsRequestKey;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const page = await fetchApplicationsPage({
+        limit: JOURNEY_PAGE_SIZE,
+        offset: appsState.apps.length,
+        status: filter === "all" ? undefined : filter,
+      });
+      if (unmountedRef.current || appsRequestKeyRef.current !== requestKey) return;
+      setAppsState((prev) => ({
+        ...prev,
+        apps: dedupeApplications([...prev.apps, ...page.applications]),
+        totalItems: page.pagination.total_items,
+        hasMore: page.pagination.has_more,
+      }));
+    } catch (err) {
+      if (!unmountedRef.current && appsRequestKeyRef.current === requestKey) {
+        const msg = err instanceof Error ? err.message : "Could not load more chapters.";
+        setLoadMoreError(msg);
+        push("danger", msg);
+      }
+    } finally {
+      if (!unmountedRef.current && appsRequestKeyRef.current === requestKey) {
+        setLoadingMore(false);
+      }
+    }
+  };
+
+  const insights = insightsState.data;
+  const fieldGaps = (insights?.field_gaps ?? []).slice(0, 5);
+  const maxRoleCount = Math.max(
+    1,
+    ...fieldGaps.map((g) =>
+      Number.isFinite(g.role_count) && g.role_count > 0 ? g.role_count : 0,
+    ),
+  );
+  const allLoadedTotal =
+    filter === "all" && appsState.key === appsRequestKey && !appsState.error
+      ? appsState.totalItems
+      : null;
+
+  const pulseMetrics = [
+    { label: "Crafted this week", value: insights?.weekly_effort.crafted_7d },
+    { label: "Applied this week", value: insights?.weekly_effort.applied_7d },
+    { label: "Stories in Vault", value: insights?.weekly_effort.stories_total },
+    { label: "Active chapters", value: insights?.weekly_effort.active_chapters },
+  ];
+
   return (
-    <section className="panel p-6 sm:p-8 space-y-3 animate-in">
-      <h1 className="canto-h1">Your journey</h1>
-      <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
-        Every chapter you bookmark or tailor settles here so you can follow its progress and spot what roles keep asking for.
-      </p>
-    </section>
+    <>
+      <div className="space-y-8 animate-in">
+        {/* 1. Header & Quiet Effort Pulse strip */}
+        <section className="space-y-4" aria-label="Journey effort summary">
+          <div className="space-y-1.5">
+            <h1 className="canto-h1">Your journey</h1>
+            <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
+              Every try sharpens the next chapter.
+            </p>
+          </div>
+
+          <dl
+            aria-busy={insightsLoading}
+            className="border-y border-line py-4 grid grid-cols-2 sm:grid-cols-4 gap-4"
+          >
+            {pulseMetrics.map((metric) => (
+              <div key={metric.label} className="space-y-1">
+                <dt className="text-[13px] text-ink-3">{metric.label}</dt>
+                <dd className="text-[18px] font-semibold text-ink tabular-nums leading-snug">
+                  {formatMetricCount(metric.value)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          {insightsState.error && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-md2 bg-danger-tint border border-danger/25 text-[13px] text-danger"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0 [overflow-wrap:anywhere]">
+                <WarningCircle weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{insightsState.error}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setRetryTick((n) => n + 1)}
+                className="btn btn-secondary btn-sm min-h-9 shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* 2. What your field is asking for */}
+        <section className="space-y-4" aria-labelledby={`${baseId}-field-gaps`}>
+          <div className="space-y-1">
+            <h2 id={`${baseId}-field-gaps`} className="font-serif text-[18px] font-semibold text-ink">
+              What your field is asking for
+            </h2>
+            <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
+              Skills that come up most often across your target roles, checked against your Proof Vault.
+            </p>
+          </div>
+
+          {fieldGaps.length === 0 ? (
+            <p className="text-[13px] text-ink-3 max-w-[65ch] leading-relaxed py-2">
+              {insightsLoading
+                ? "Checking your recent chapters for recurring role skills..."
+                : "No recurring role gaps recorded yet. Craft a few chapters and Canto will highlight what your target roles ask for most."}
+            </p>
+          ) : (
+            <ul className="divide-y divide-line border-t border-line">
+              {fieldGaps.map((gap) => {
+                const roleCount =
+                  Number.isFinite(gap.role_count) && gap.role_count > 0 ? gap.role_count : 0;
+                const ratio = Math.max(0, Math.min(1, roleCount / maxRoleCount));
+                const exampleRoles = gap.example_roles.slice(0, 3).filter(Boolean);
+                return (
+                  <li
+                    key={gap.skill}
+                    className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                        <span className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
+                          {gap.skill}
+                        </span>
+                        <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
+                          Asked in {plural(roleCount, "role")}
+                        </span>
+                      </div>
+
+                      <div
+                        aria-hidden="true"
+                        className="h-1.5 w-full rounded-full bg-inset overflow-hidden"
+                      >
+                        <div
+                          className="h-full w-full origin-left rtl:origin-right rounded-full bg-accent transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                          style={{ transform: `scaleX(${ratio})` }}
+                        />
+                      </div>
+
+                      {exampleRoles.length > 0 && (
+                        <p className="text-[13px] text-ink-3 leading-snug max-w-[65ch] [overflow-wrap:anywhere]">
+                          Seen in: {exampleRoles.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="shrink-0 self-start sm:self-center">
+                      {gap.covered_in_vault ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok-tint border border-ok/25 text-[13px] font-semibold text-ok">
+                          <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Covered in your Vault</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onAddProofForSkill(gap.skill)}
+                          className="btn btn-secondary btn-sm min-h-9"
+                        >
+                          <Plus weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Add proof to Vault</span>
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        {/* 3. Your chapters tracker */}
+        <section className="space-y-4" aria-labelledby={`${baseId}-chapters`}>
+          <h2 id={`${baseId}-chapters`} className="font-serif text-[18px] font-semibold text-ink">
+            Your chapters
+          </h2>
+
+          <div className="border-b border-line">
+            <div
+              role="tablist"
+              aria-label="Filter chapters by stage"
+              className="flex items-center gap-1 overflow-x-auto"
+            >
+              {FILTER_TABS.map((tab, idx) => {
+                const isSelected = filter === tab.id;
+                const count = countForFilterTab(tab.id, insights, allLoadedTotal);
+                return (
+                  <button
+                    key={tab.id}
+                    id={`${baseId}-tab-${tab.id}`}
+                    ref={(el) => {
+                      tabRefs.current.set(tab.id, el);
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-controls="journey-chapters-panel"
+                    tabIndex={isSelected ? 0 : -1}
+                    onClick={() => selectFilterTab(tab.id)}
+                    onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
+                    className={`min-h-10 px-3 py-2 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap border-b-2 transition-none cursor-pointer shrink-0 ${
+                      isSelected
+                        ? "border-accent text-accent font-semibold"
+                        : "border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {count !== null && (
+                      <span className="tabular-nums text-[13px] text-ink-3">{formatInt(count)}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            id="journey-chapters-panel"
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-${filter}`}
+            aria-busy={appsLoading}
+            className="space-y-4"
+          >
+            {appsState.error && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-md2 bg-danger-tint border border-danger/25 text-[13px] text-danger"
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0 [overflow-wrap:anywhere]">
+                  <WarningCircle weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{appsState.error}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRetryTick((n) => n + 1)}
+                  className="btn btn-secondary btn-sm min-h-9 shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {appsLoading && appsState.apps.length === 0 ? (
+              <p role="status" className="py-6 text-[13px] text-ink-3">
+                Loading chapters...
+              </p>
+            ) : !appsState.error && appsState.apps.length === 0 ? (
+              <p className="py-6 text-[13px] text-ink-3 max-w-[65ch] leading-relaxed">
+                {filter === "all"
+                  ? "No chapters here yet. Paste a job posting in Craft to tailor your first chapter or save one for later."
+                  : "No chapters in this stage yet."}
+              </p>
+            ) : (
+              <>
+                <ul className="divide-y divide-line">
+                  {appsState.apps.map((app, idx) => {
+                    const displayTitle = app.title?.trim() || "(untitled posting)";
+                    const currentStage = normalizeActiveStage(app.status);
+                    const bestScore = clampPercent(app.best_score);
+                    const primaryTs = isValidTimestamp(app.last_run_at)
+                      ? app.last_run_at
+                      : isValidTimestamp(app.updated_at)
+                        ? app.updated_at
+                        : null;
+                    const noteOpen = Boolean(openNotes[app.id]);
+                    const savedNote = app.note ?? "";
+                    const noteDraft = noteDrafts[app.id] ?? savedNote;
+                    const isNoteDirty = noteDraft !== savedNote;
+                    const isArmedDelete = armedDeleteId === app.id;
+                    const rowError = rowErrors[app.id] ?? null;
+                    const useStagger =
+                      !hasSwitchedFilter &&
+                      idx < 5 &&
+                      Boolean(appsState.initialIds?.has(app.id));
+                    const isSettling = settlingId === app.id;
+                    const noteInputId = `${baseId}-note-${app.id}`;
+
+                    return (
+                      <li
+                        key={app.id}
+                        className={`py-4 space-y-3 rounded-md2 transition-[background-color] duration-[260ms] ease-[var(--ease-out)] ${
+                          useStagger ? "stagger-item" : ""
+                        } ${isSettling ? "bg-gold-tint" : ""}`}
+                      >
+                        <div className="space-y-1.5">
+                          <h3 className="text-[15px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]">
+                            {displayTitle}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-3 tabular-nums">
+                            <span>
+                              {app.attempts > 0
+                                ? plural(app.attempts, "attempt")
+                                : "Saved bookmark"}
+                            </span>
+                            {bestScore !== null && app.attempts > 0 && (
+                              <span className="text-ink-2 font-medium">Best {bestScore}/100</span>
+                            )}
+                            {primaryTs !== null && (
+                              <span>Updated {formatTimestamp(primaryTs)}</span>
+                            )}
+                            {isValidTimestamp(app.applied_at) && (
+                              <span className="text-gold font-medium">
+                                Applied {formatTimestamp(app.applied_at)}
+                              </span>
+                            )}
+                            {app.status === "rejected" && (
+                              <span className="px-2 py-0.5 rounded-sm2 bg-inset border border-line text-ink-2 text-[13px]">
+                                Closed
+                              </span>
+                            )}
+                            {app.status === "archived" && (
+                              <span className="px-2 py-0.5 rounded-sm2 bg-inset border border-line text-ink-3 text-[13px]">
+                                Archived
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Interactive Stage Pill Group */}
+                        <div
+                          role="group"
+                          aria-label={`Stage for ${displayTitle}`}
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          {STAGE_PILLS.map((pill) => {
+                            const isSelected = currentStage === pill.id;
+                            const activeClasses = MILESTONE_STAGES.has(pill.id)
+                              ? "bg-gold-tint border-gold-mark/40 text-gold font-semibold"
+                              : "bg-accent-tint border-accent/35 text-accent font-semibold";
+                            return (
+                              <button
+                                key={pill.id}
+                                type="button"
+                                aria-pressed={isSelected}
+                                disabled={updatingAppId === app.id}
+                                onClick={() => void handleStageChange(app, pill.id)}
+                                className={`min-h-9 px-3 py-1 rounded-full border text-[13px] cursor-pointer press-scale transition-[background-color,border-color,color,transform] duration-[200ms] ease-[var(--ease-out)] motion-reduce:transition-none disabled:opacity-60 disabled:cursor-not-allowed ${
+                                  isSelected
+                                    ? activeClasses
+                                    : "bg-raised border-line text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover"
+                                }`}
+                              >
+                                {pill.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Expandable Personal note */}
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+                            <button
+                              type="button"
+                              aria-expanded={noteOpen}
+                              onClick={() =>
+                                setOpenNotes((prev) => ({ ...prev, [app.id]: !prev[app.id] }))
+                              }
+                              className="inline-flex items-center gap-1.5 min-h-9 px-2 -ml-2 rounded-sm2 text-[13px] font-medium text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer shrink-0"
+                            >
+                              <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>{noteOpen ? "Hide note" : "Personal note"}</span>
+                            </button>
+                            {!noteOpen && savedNote.trim() && (
+                              <p className="text-[13px] text-ink-3 leading-relaxed max-w-[65ch] line-clamp-2 [overflow-wrap:anywhere] pt-1.5">
+                                {savedNote}
+                              </p>
+                            )}
+                          </div>
+
+                          {noteOpen && (
+                            <div className="space-y-2 max-w-[65ch]">
+                              <label htmlFor={noteInputId} className="sr-only">
+                                Personal note for {displayTitle}
+                              </label>
+                              <textarea
+                                id={noteInputId}
+                                value={noteDraft}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setNoteDrafts((prev) => ({ ...prev, [app.id]: nextVal }));
+                                }}
+                                onBlur={() => {
+                                  if (noteDraft !== savedNote && savingNoteId !== app.id) {
+                                    void handleSaveNote(app, noteDraft);
+                                  }
+                                }}
+                                placeholder="Why I like this role or next follow-up"
+                                maxLength={1000}
+                                rows={3}
+                                className="input text-[13px] leading-relaxed"
+                              />
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[13px] text-ink-3 tabular-nums">
+                                  {formatInt(noteDraft.length)} / 1,000
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={savingNoteId === app.id || !isNoteDirty}
+                                  onClick={() => void handleSaveNote(app, noteDraft)}
+                                  className="btn btn-secondary btn-sm min-h-9"
+                                >
+                                  {savingNoteId === app.id ? "Saving..." : "Save note"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Row actions */}
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {app.attempts === 0 ? (
+                            <button
+                              type="button"
+                              disabled={busyActions.has(`craft-${app.id}`)}
+                              onClick={() =>
+                                void runRowAction(
+                                  app.id,
+                                  `craft-${app.id}`,
+                                  "Could not open chapter in Craft.",
+                                  (detail) => onCraftSavedChapter(detail),
+                                )
+                              }
+                              className="btn btn-primary btn-sm min-h-9"
+                            >
+                              <ArrowRight weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                {busyActions.has(`craft-${app.id}`)
+                                  ? "Opening..."
+                                  : "Craft this chapter"}
+                              </span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyActions.has(`pocket-${app.id}`)}
+                                onClick={() =>
+                                  void runRowAction(
+                                    app.id,
+                                    `pocket-${app.id}`,
+                                    "Could not load interview notes.",
+                                    (detail) => setPocketApp(detail),
+                                  )
+                                }
+                                className="btn btn-secondary btn-sm min-h-9"
+                              >
+                                <span>
+                                  {busyActions.has(`pocket-${app.id}`)
+                                    ? "Loading..."
+                                    : "Open interview pocket card"}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyActions.has(`resume-pdf-${app.id}`)}
+                                onClick={() => handleDownloadRunPdf(app, "resume-pdf")}
+                                className="btn btn-secondary btn-sm min-h-9"
+                              >
+                                <DownloadSimple weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Resume PDF</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyActions.has(`cover-pdf-${app.id}`)}
+                                onClick={() => handleDownloadRunPdf(app, "cover-pdf")}
+                                className="btn btn-secondary btn-sm min-h-9"
+                              >
+                                <DownloadSimple weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Cover PDF</span>
+                              </button>
+                            </>
+                          )}
+
+                          {app.status === "archived" ? (
+                            <button
+                              type="button"
+                              disabled={updatingAppId === app.id}
+                              onClick={() =>
+                                void handleStageChange(app, app.attempts > 0 ? "tailored" : "saved")
+                              }
+                              className="btn btn-ghost btn-sm min-h-9"
+                            >
+                              <ArrowCounterClockwise weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Restore</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={updatingAppId === app.id}
+                              onClick={() => void handleStageChange(app, "archived")}
+                              className="btn btn-ghost btn-sm min-h-9"
+                            >
+                              <Archive weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Archive</span>
+                            </button>
+                          )}
+
+                          {isArmedDelete ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingAppId === app.id}
+                                onClick={() => void handleDelete(app)}
+                                aria-label={`Confirm delete ${displayTitle}`}
+                                className="btn btn-danger-primary btn-sm min-h-9"
+                              >
+                                {deletingAppId === app.id ? "Deleting..." : "Delete?"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingAppId === app.id}
+                                onClick={() => setArmedDeleteId(null)}
+                                className="btn btn-ghost btn-sm min-h-9"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setArmedDeleteId(app.id)}
+                              aria-label={`Delete ${displayTitle}`}
+                              className="btn btn-ghost btn-sm min-h-9 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-danger"
+                            >
+                              <Trash weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {rowError && (
+                          <p
+                            role="alert"
+                            className="inline-flex items-start gap-1.5 text-[13px] text-danger leading-snug [overflow-wrap:anywhere]"
+                          >
+                            <WarningCircle weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>{rowError}</span>
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line text-[13px] text-ink-3 tabular-nums">
+                  <span>
+                    Showing {formatInt(appsState.apps.length)} of {formatInt(appsState.totalItems)}
+                  </span>
+                  {appsState.hasMore && (
+                    <button
+                      type="button"
+                      disabled={loadingMore}
+                      onClick={() => void handleLoadMore()}
+                      className="btn btn-secondary btn-sm min-h-9"
+                    >
+                      {loadingMore ? "Loading..." : "Load more"}
+                    </button>
+                  )}
+                </div>
+
+                {loadMoreError && (
+                  <p role="alert" className="text-[13px] text-danger [overflow-wrap:anywhere]">
+                    {loadMoreError}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <InterviewPocketModal app={pocketApp} onClose={() => setPocketApp(null)} />
+      <ToastStack toasts={toasts} onDismiss={dismiss} />
+    </>
   );
 };
 
