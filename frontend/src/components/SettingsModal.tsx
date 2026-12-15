@@ -79,6 +79,7 @@ const SettingsDialog: FC<{
   const firstInputRef = useRef<HTMLInputElement>(null);
   const leavingRef = useRef(false);
   const pointerInteractionRef = useRef(false);
+  const unmountedRef = useRef(false);
   const onCloseRef = useRef(onClose);
 
   const closeTimerRef = useRef<number | null>(null);
@@ -103,7 +104,9 @@ const SettingsDialog: FC<{
   }, []);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
@@ -137,15 +140,19 @@ const SettingsDialog: FC<{
     setTestResult(null);
     try {
       const result = await checkProviderHealthWithSettings(settings);
+      if (unmountedRef.current) return;
       setTestResult(result);
     } finally {
-      setTesting(false);
+      if (!unmountedRef.current) {
+        setTesting(false);
+      }
     }
   };
 
   const handleSave = async (e: ReactFormEvent) => {
     e.preventDefault();
     await saveSettings(settings);
+    if (unmountedRef.current) return;
     setSavedSuccess(true);
     onSettingsSaved?.();
     if (saveTimerRef.current !== null) {
@@ -153,6 +160,7 @@ const SettingsDialog: FC<{
     }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
+      if (unmountedRef.current) return;
       setSavedSuccess(false);
       requestClose();
     }, 800);
@@ -164,6 +172,7 @@ const SettingsDialog: FC<{
       ["saved_resume_text", "pending_optimizer_notes", "onboardedAt"],
     );
     await clearActiveSession();
+    if (unmountedRef.current) return;
     setKeyboardArmed(false);
     setEraseDone(true);
     if (eraseDoneTimerRef.current !== null) {
@@ -171,14 +180,19 @@ const SettingsDialog: FC<{
     }
     eraseDoneTimerRef.current = window.setTimeout(() => {
       eraseDoneTimerRef.current = null;
-      setEraseDone(false);
+      if (!unmountedRef.current) {
+        setEraseDone(false);
+      }
     }, 4000);
   }, []);
 
-  const cancelHold = useCallback(() => {
+  const cancelHold = useCallback((clearPointer = false) => {
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
+    }
+    if (clearPointer) {
+      pointerInteractionRef.current = false;
     }
     setHolding(false);
   }, []);
@@ -187,7 +201,7 @@ const SettingsDialog: FC<{
     if (!(e.button === 0 || e.pointerType !== "mouse")) return;
     pointerInteractionRef.current = true;
     setKeyboardArmed(false);
-    cancelHold();
+    cancelHold(false);
     setHolding(true);
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
@@ -236,6 +250,7 @@ const SettingsDialog: FC<{
     setDeleteAllError(null);
     try {
       const outcome = await deleteAllServerData();
+      if (unmountedRef.current) return;
       if (!outcome.ok) {
         setDeleteAllError(outcome.detail);
         return;
@@ -243,9 +258,13 @@ const SettingsDialog: FC<{
       setDeleteAllDone(true);
       onSettingsSaved?.();
     } catch {
-      setDeleteAllError("Delete failed. Check that the backend is running.");
+      if (!unmountedRef.current) {
+        setDeleteAllError("Delete failed. Check that the backend is running.");
+      }
     } finally {
-      setDeleteAllBusy(false);
+      if (!unmountedRef.current) {
+        setDeleteAllBusy(false);
+      }
     }
   };
 
@@ -407,10 +426,13 @@ const SettingsDialog: FC<{
                   type="button"
                   data-holding={holding ? "true" : undefined}
                   onPointerDown={handleHoldStart}
-                  onPointerUp={cancelHold}
-                  onPointerLeave={cancelHold}
-                  onPointerCancel={cancelHold}
+                  onPointerUp={() => cancelHold(false)}
+                  onPointerLeave={() => cancelHold(true)}
+                  onPointerCancel={() => cancelHold(true)}
                   onKeyDown={handleHoldKeyDown}
+                  onKeyUp={(e) => {
+                    if (e.key === " ") e.preventDefault();
+                  }}
                   onBlur={() => setKeyboardArmed(false)}
                   onClick={handleHoldClick}
                   aria-describedby="forget-local-hint"

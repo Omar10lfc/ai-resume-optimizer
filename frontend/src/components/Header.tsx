@@ -310,6 +310,7 @@ export const Header: FC<HeaderProps> = ({
                       }}
                       type="button"
                       role="menuitemradio"
+                      tabIndex={-1}
                       aria-checked={isChecked}
                       onClick={(e) => {
                         setPref(optionPref);
