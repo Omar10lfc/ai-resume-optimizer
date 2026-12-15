@@ -8,8 +8,12 @@ import {
   Briefcase,
   WarningCircle,
   CheckCircle,
+  CircleNotch,
+  BookmarkSimple,
+  CaretRight,
 } from "@phosphor-icons/react";
 import type { ProviderHealth } from "../api";
+import { formatBytes, formatInt, middleTruncate, plural } from "../lib/format";
 
 /**
  * Inputs panel. Two cards side by side (stacked at panel width): the target
@@ -21,6 +25,12 @@ export interface JobMeta {
   title: string;
   company: string;
 }
+
+const THEME_OPTIONS = [
+  { id: "classic", label: "Classic" },
+  { id: "serif", label: "Serif" },
+  { id: "modern", label: "Modern" },
+] as const;
 
 interface InputSectionProps {
   jobText: string;
@@ -47,6 +57,16 @@ interface InputSectionProps {
   onAnalyze: () => void;
   isProcessing: boolean;
   disabled: boolean;
+  onSaveForLater?: () => void;
+  isSavingBookmark?: boolean;
+  savedChapterTitle?: string | null;
+  onClearSavedChapter?: () => void;
+  userNotes?: string;
+  setUserNotes?: (val: string) => void;
+  resumeTheme?: string;
+  setResumeTheme?: (theme: string) => void;
+  targetPages?: number;
+  setTargetPages?: (pages: number) => void;
 }
 
 /** Mirrors agent/config.py MAX_PDF_BYTES (5 MB) for the client-side gate. */
@@ -73,6 +93,16 @@ export const InputSection: React.FC<InputSectionProps> = ({
   onAnalyze,
   isProcessing,
   disabled,
+  onSaveForLater,
+  isSavingBookmark = false,
+  savedChapterTitle,
+  onClearSavedChapter,
+  userNotes = "",
+  setUserNotes,
+  resumeTheme = "classic",
+  setResumeTheme,
+  targetPages = 0,
+  setTargetPages,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -117,342 +147,542 @@ export const InputSection: React.FC<InputSectionProps> = ({
   const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
   const urlImportBlocked = jobMode === "url" && urlImportEnabled === false;
-  const urlLooksValid = /^https?:\/\//i.test(jobUrl.trim());
+  const urlLooksValid = /^https:\/\//i.test(jobUrl.trim());
+  const trimmedJobLen = jobText.trim().length;
+  const trimmedResumeLen = resumeText.trim().length;
   const isJobReady =
     jobMode === "text"
-      ? jobText.trim().length > 20
+      ? trimmedJobLen > 20
       : urlLooksValid && !urlImportBlocked;
   const isResumeReady =
-    resumeMode === "upload" ? resumeFile !== null : resumeText.trim().length > 50;
+    resumeMode === "upload" ? resumeFile !== null : trimmedResumeLen > 50;
   const canSubmit = isJobReady && isResumeReady && !disabled && !isProcessing;
+  const canSaveForLater =
+    jobMode === "text" &&
+    trimmedJobLen > 20 &&
+    !disabled &&
+    !isProcessing &&
+    !isSavingBookmark;
+
+  const jobNeedLabel =
+    jobMode === "text"
+      ? trimmedJobLen > 0 && trimmedJobLen <= 20
+        ? `Job description (need ${21 - trimmedJobLen} more chars)`
+        : "Job description added"
+      : jobUrl.trim() && !urlLooksValid && !urlImportBlocked
+        ? "Job URL must start with https://"
+        : "Job description added";
+  const resumeNeedLabel =
+    resumeMode === "paste" && trimmedResumeLen > 0 && trimmedResumeLen <= 50
+      ? `Resume (need ${51 - trimmedResumeLen} more chars)`
+      : "Resume added";
 
   const readiness = [
-    { ok: isJobReady, label: "Job description added" },
-    { ok: isResumeReady, label: "Resume added" },
+    { ok: isJobReady, label: jobNeedLabel },
+    { ok: isResumeReady, label: resumeNeedLabel },
   ];
 
+  const showWritingOptions = Boolean(setUserNotes || setResumeTheme || setTargetPages);
+  const notesCharLimit = limits?.notes_chars ?? 4000;
+  const activeThemeLabel =
+    THEME_OPTIONS.find((t) => t.id === resumeTheme)?.label ?? "Classic";
+  const activePagesLabel =
+    targetPages === 0
+      ? "Auto pages"
+      : targetPages === 1
+        ? "1 page"
+        : `${targetPages} pages`;
+
   return (
-    <div className="w-full grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-      {/* 1. Target job card */}
-      <section className="panel p-4 flex flex-col" aria-label="Job description input">
-        {jobMeta && (
-          <div className="mb-3 p-3 rounded-md2 bg-accent-tint border border-accent/25 animate-in">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="flex items-center gap-1.5 text-2xs font-semibold text-accent uppercase tracking-wide">
-                <Briefcase weight="bold" className="w-3.5 h-3.5" />
-                Detected from page
+    <div className="w-full mb-6">
+      {savedChapterTitle && (
+        <div
+          role="status"
+          className="mb-4 px-4 py-2.5 rounded-md2 bg-accent-tint border border-accent/25 flex items-center justify-between gap-3 animate-in"
+        >
+          <span className="text-xs font-medium text-ink min-w-0 truncate">
+            Crafting saved chapter: {savedChapterTitle}
+          </span>
+          <button
+            type="button"
+            onClick={() => onClearSavedChapter?.()}
+            disabled={disabled || isProcessing}
+            aria-label={`Clear saved chapter ${savedChapterTitle}`}
+            className="btn btn-ghost btn-sm min-h-9 shrink-0"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {jobMeta && (
+        <div className="mb-4 px-3.5 py-3 rounded-lg2 bg-accent-tint border border-accent/25 animate-in">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <span className="flex items-center gap-1.5 text-2xs font-semibold text-accent min-w-0">
+              <Briefcase weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {jobMeta.company.trim()
+                  ? `Clipped from ${jobMeta.company.trim()}`
+                  : "Clipped from page"}
               </span>
-              <button
-                type="button"
-                onClick={() => setJobMeta(null)}
-                aria-label="Clear detected job title and company"
-                className="p-0.5 rounded-sm2 text-accent/70 hover:text-accent transition-colors"
-              >
-                <X weight="bold" className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <label className="block">
-                <span className="sr-only">Job title</span>
-                <input
-                  type="text"
-                  value={jobMeta.title}
-                  onChange={(e) => setJobMeta({ ...jobMeta, title: e.target.value })}
-                  placeholder="Job title"
-                  aria-label="Edit detected job title"
-                  className="input input-sm"
-                />
-              </label>
-              <label className="block">
-                <span className="sr-only">Company</span>
-                <input
-                  type="text"
-                  value={jobMeta.company}
-                  onChange={(e) => setJobMeta({ ...jobMeta, company: e.target.value })}
-                  placeholder="Company"
-                  aria-label="Edit detected company"
-                  className="input input-sm"
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        <div className="flex items-start justify-between gap-2 mb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-ink">Target job</h3>
-            <p className="text-2xs text-ink-3 mt-0.5">What you're applying for</p>
-          </div>
-          <div className="flex items-center p-0.5 rounded-md2 bg-inset border border-line" role="group" aria-label="Job input mode">
+            </span>
             <button
               type="button"
-              onClick={() => setJobMode("text")}
-              aria-pressed={jobMode === "text"}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-sm2 text-2xs font-medium transition-all ${
-                jobMode === "text" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
-              }`}
+              onClick={() => setJobMeta(null)}
+              aria-label="Clear detected job title and company"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-accent hover:bg-raised/60 press-scale cursor-pointer shrink-0"
             >
-              <FileText weight="bold" className="w-3 h-3" />
-              <span>Paste text</span>
+              <X weight="bold" className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              onClick={() => setJobMode("url")}
-              aria-pressed={jobMode === "url"}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-sm2 text-2xs font-medium transition-all ${
-                jobMode === "url" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
-              }`}
-            >
-              <LinkIcon weight="bold" className="w-3 h-3" />
-              <span>Job URL</span>
-            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="min-w-0">
+              <label htmlFor="clipped-job-title" className="field-label">
+                Job title
+              </label>
+              <input
+                id="clipped-job-title"
+                type="text"
+                maxLength={200}
+                value={jobMeta.title}
+                onChange={(e) => setJobMeta({ ...jobMeta, title: e.target.value })}
+                placeholder="Job title"
+                className="input input-sm min-w-0"
+              />
+            </div>
+            <div className="min-w-0">
+              <label htmlFor="clipped-job-company" className="field-label">
+                Company
+              </label>
+              <input
+                id="clipped-job-company"
+                type="text"
+                maxLength={200}
+                value={jobMeta.company}
+                onChange={(e) => setJobMeta({ ...jobMeta, company: e.target.value })}
+                placeholder="Company"
+                className="input input-sm min-w-0"
+              />
+            </div>
           </div>
         </div>
+      )}
 
-        {jobMode === "text" ? (
-          <div>
-            <label htmlFor="job-description-textarea" className="field-label">
-              Job responsibilities and qualifications
-            </label>
-            <textarea
-              id="job-description-textarea"
-              rows={9}
-              value={jobText}
-              onChange={(e) => setJobText(e.target.value)}
-              placeholder="Paste the full job posting here (requirements, responsibilities, tech stack)..."
-              disabled={disabled || isProcessing}
-              maxLength={limits?.job_chars ?? 6000}
-              className="input font-mono resize-none"
-              aria-describedby="job-wordcount"
-            />
-            <div className="flex justify-between items-center mt-1.5 text-2xs text-ink-3 font-mono">
-              <span id="job-wordcount">{jobText ? `${wordCount(jobText)} words` : "Empty"}</span>
-              {jobText && (
-                <button
-                  type="button"
-                  onClick={() => setJobText("")}
-                  className="hover:text-ink transition-colors px-1"
-                >
-                  Clear
-                </button>
-              )}
+      <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* 1. Target job card */}
+        <section className="panel p-4 flex flex-col" aria-label="Job description input">
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Target job</h2>
+              <p className="text-2xs text-ink-3 mt-0.5">What you are applying for</p>
             </div>
-            {/* Item 8: show the allowed character count for the job field. */}
-            <p className="text-2xs text-ink-3 mt-1 font-mono" role="status">
-              Job description limit: {(limits?.job_chars ?? 6000).toLocaleString("en-US")} characters
-            </p>
-          </div>
-        ) : (
-          <div className="py-2">
-            <label htmlFor="job-url-input" className="field-label">
-              Public job posting URL
-            </label>
-            <input
-              id="job-url-input"
-              type="url"
-              inputMode="url"
-              value={jobUrl}
-              onChange={(e) => setJobUrl(e.target.value)}
-              placeholder="https://boards.greenhouse.io/company/jobs/12345"
-              disabled={disabled || isProcessing}
-              className="input font-mono"
-            />
-            {urlImportEnabled === false ? (
-              <p
-                role="status"
-                className="flex items-start gap-1.5 mt-2 text-2xs text-warn leading-relaxed"
-              >
-                <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-px" />
-                <span>
-                  URL import is disabled on this server. Paste the job description
-                  instead, or set <span className="font-mono">ALLOWED_JOB_URL_DOMAINS</span>{" "}
-                  on the backend and restart it.
-                </span>
-              </p>
-            ) : urlImportEnabled === true ? (
-              <p className="text-2xs text-ink-3 mt-2 leading-relaxed">
-                HTTPS job URLs only. Allowlisted domains:{" "}
-                <span className="font-mono break-words">
-                  {allowedJobUrlDomains.length > 0
-                    ? allowedJobUrlDomains.join(", ")
-                    : "none"}
-                </span>
-              </p>
-            ) : (
-              <p className="text-2xs text-ink-3 mt-2 leading-relaxed">
-                HTTPS job URLs from the server's allowlist only.
-              </p>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* 2. Resume card */}
-      <section className="panel p-4 flex flex-col" aria-label="Resume input">
-        <div className="flex items-start justify-between gap-2 mb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-ink">Your resume</h3>
-            <p className="text-2xs text-ink-3 mt-0.5">The honest baseline</p>
-          </div>
-          <div className="flex items-center p-0.5 rounded-md2 bg-inset border border-line" role="group" aria-label="Resume input mode">
-            <button
-              type="button"
-              onClick={() => setResumeMode("upload")}
-              aria-pressed={resumeMode === "upload"}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-sm2 text-2xs font-medium transition-all ${
-                resumeMode === "upload" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
-              }`}
+            <div
+              className="flex items-center p-0.5 rounded-md2 bg-inset border border-line shrink-0"
+              role="group"
+              aria-label="Job input mode"
             >
-              <UploadSimple weight="bold" className="w-3 h-3" />
-              <span>Upload</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setResumeMode("paste")}
-              aria-pressed={resumeMode === "paste"}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-sm2 text-2xs font-medium transition-all ${
-                resumeMode === "paste" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
-              }`}
-            >
-              <FileText weight="bold" className="w-3 h-3" />
-              <span>Paste text</span>
-            </button>
-          </div>
-        </div>
-
-        {resumeMode === "upload" ? (
-          <div>
-            <label className="field-label">Resume document — PDF or DOCX, up to {MAX_FILE_MB} MB</label>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-              onChange={handleFileChange}
-              className="sr-only"
-              aria-label="Resume file"
-            />
-            {resumeFile ? (
-              <div className="p-3 rounded-md2 bg-inset border border-accent/30 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-sm2 bg-accent-tint border border-accent/20 flex items-center justify-center text-accent shrink-0">
-                    <FileText weight="bold" className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-ink truncate">{resumeFile.name}</p>
-                    <p className="text-2xs text-ink-3 font-mono mt-0.5">
-                      {(resumeFile.size / 1024).toFixed(0)} KB
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResumeFile(null);
-                    setFileError(null);
-                  }}
-                  aria-label={`Remove file ${resumeFile.name}`}
-                  disabled={disabled || isProcessing}
-                  className="p-1.5 rounded-sm2 text-ink-3 hover:text-danger hover:bg-danger-tint transition-colors disabled:opacity-40"
-                >
-                  <X weight="bold" className="w-4 h-4" />
-                </button>
-              </div>
-            ) : (
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                onDragEnter={handleDrag}
-                onDragLeave={handleDrag}
-                onDragOver={handleDrag}
-                onDrop={handleDrop}
-                disabled={disabled || isProcessing}
-                aria-describedby={fileError ? "resume-file-error" : "resume-upload-hint"}
-                className={`w-full border-2 border-dashed rounded-md2 px-4 py-8 flex flex-col items-center justify-center text-center cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
-                  dragActive
-                    ? "border-accent bg-accent-tint"
-                    : "border-line hover:border-line-strong bg-inset"
+                onClick={() => setJobMode("text")}
+                aria-pressed={jobMode === "text"}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  jobMode === "text" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
                 }`}
               >
-                <div className="w-10 h-10 rounded-md2 bg-raised border border-line flex items-center justify-center text-accent mb-2.5">
-                  <UploadSimple weight="bold" className="w-4.5 h-4.5" />
-                </div>
-                <p className="text-xs font-medium text-ink">Click to browse, or drop the file here</p>
-                <p id="resume-upload-hint" className="text-2xs text-ink-3 mt-1 font-mono">
-                  PDF or DOCX, max {MAX_FILE_MB} MB
-                </p>
+                <FileText weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Paste text</span>
               </button>
-            )}
-            {fileError && (
-              <p id="resume-file-error" role="alert" className="flex items-start gap-1.5 mt-2 text-2xs text-danger leading-relaxed">
-                <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-px" />
-                {fileError}
-              </p>
-            )}
+              <button
+                type="button"
+                onClick={() => setJobMode("url")}
+                aria-pressed={jobMode === "url"}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  jobMode === "url" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
+                }`}
+              >
+                <LinkIcon weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Job URL</span>
+              </button>
+            </div>
           </div>
-        ) : (
-          <div>
-            <label htmlFor="resume-markdown-textarea" className="field-label">
-              Resume content (markdown or plain text)
-            </label>
-            <textarea
-              id="resume-markdown-textarea"
-              rows={9}
-              value={resumeText}
-              onChange={(e) => setResumeText(e.target.value)}
-              placeholder="Paste your resume here (sections, bullets, skills, education)..."
-              disabled={disabled || isProcessing}
-              maxLength={limits?.resume_chars ?? 12000}
-              className="input font-mono resize-none"
-              aria-describedby="resume-wordcount"
-            />
-            <div className="flex justify-between items-center mt-1.5 text-2xs text-ink-3 font-mono">
-              <span id="resume-wordcount">{resumeText ? `${wordCount(resumeText)} words` : "Empty"}</span>
-              {resumeText && (
-                <button
-                  type="button"
-                  onClick={() => setResumeText("")}
-                  className="hover:text-ink transition-colors px-1"
+
+          {jobMode === "text" ? (
+            <div className="flex-1 flex flex-col">
+              <label htmlFor="job-description-textarea" className="field-label">
+                Job responsibilities and qualifications
+              </label>
+              <textarea
+                id="job-description-textarea"
+                rows={9}
+                value={jobText}
+                onChange={(e) => setJobText(e.target.value)}
+                placeholder="Paste the full job posting here (requirements, responsibilities, tech stack)..."
+                disabled={disabled || isProcessing}
+                maxLength={limits?.job_chars ?? 6000}
+                className="input font-sans resize-y min-h-[12.5rem]"
+                aria-describedby="job-wordcount job-limit"
+              />
+              <div className="flex justify-between items-center mt-1.5 text-2xs text-ink-3 font-sans tabular-nums">
+                <span id="job-wordcount">
+                  {trimmedJobLen > 0 ? plural(wordCount(jobText), "word") : "Empty"}
+                </span>
+                {jobText && (
+                  <button
+                    type="button"
+                    onClick={() => setJobText("")}
+                    className="hover:text-ink transition-colors px-2 min-h-7 inline-flex items-center rounded-sm2 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {/* Item 8: show the allowed character count for the job field. */}
+              <p id="job-limit" className="text-2xs text-ink-3 mt-1 font-sans tabular-nums">
+                Job description limit: {formatInt(limits?.job_chars ?? 6000)} characters
+              </p>
+            </div>
+          ) : (
+            <div className="py-2">
+              <label htmlFor="job-url-input" className="field-label">
+                Public job posting URL
+              </label>
+              <input
+                id="job-url-input"
+                type="url"
+                inputMode="url"
+                maxLength={2048}
+                value={jobUrl}
+                onChange={(e) => setJobUrl(e.target.value)}
+                placeholder="https://boards.greenhouse.io/company/jobs/12345"
+                disabled={disabled || isProcessing}
+                className="input font-sans"
+              />
+              {urlImportEnabled === false ? (
+                <p
+                  role="status"
+                  className="flex items-start gap-1.5 mt-2 text-2xs text-warn leading-relaxed"
                 >
-                  Clear
-                </button>
+                  <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-px" aria-hidden="true" />
+                  <span>
+                    URL import is disabled on this server. Paste the job description
+                    instead, or set <code>ALLOWED_JOB_URL_DOMAINS</code>{" "}
+                    on the backend and restart it.
+                  </span>
+                </p>
+              ) : urlImportEnabled === true ? (
+                <p className="text-2xs text-ink-3 mt-2 leading-relaxed">
+                  HTTPS job URLs only. Allowlisted domains:{" "}
+                  <span className="font-sans break-words [overflow-wrap:anywhere]">
+                    {allowedJobUrlDomains.length > 0
+                      ? allowedJobUrlDomains.join(", ")
+                      : "none"}
+                  </span>
+                </p>
+              ) : (
+                <p className="text-2xs text-ink-3 mt-2 leading-relaxed">
+                  HTTPS job URLs from the server's allowlist only.
+                </p>
               )}
             </div>
-            {/* Item 8: show the allowed character count for the resume field. */}
-            <p className="text-2xs text-ink-3 font-mono mt-1" role="status">
-              Resume limit: {(limits?.resume_chars ?? 12000).toLocaleString("en-US")} characters
-            </p>
-          </div>
-        )}
+          )}
+        </section>
 
-        {/* Readiness + action: the checklist doubles as the why-disabled explanation */}
-        <div className="pt-3 mt-auto border-t border-line">
-          <ul className="flex items-center gap-3 mb-3" aria-label="Ready to run">
+        {/* 2. Resume card */}
+        <section className="panel p-4 flex flex-col" aria-label="Resume input">
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Your resume</h2>
+              <p className="text-2xs text-ink-3 mt-0.5">The honest baseline</p>
+            </div>
+            <div
+              className="flex items-center p-0.5 rounded-md2 bg-inset border border-line shrink-0"
+              role="group"
+              aria-label="Resume input mode"
+            >
+              <button
+                type="button"
+                onClick={() => setResumeMode("upload")}
+                aria-pressed={resumeMode === "upload"}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  resumeMode === "upload" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
+                }`}
+              >
+                <UploadSimple weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Upload</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setResumeMode("paste")}
+                aria-pressed={resumeMode === "paste"}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  resumeMode === "paste" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
+                }`}
+              >
+                <FileText weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Paste text</span>
+              </button>
+            </div>
+          </div>
+
+          {resumeMode === "upload" ? (
+            <div>
+              <label htmlFor="resume-file-input" className="field-label">
+                Resume document (PDF or DOCX, up to {MAX_FILE_MB} MB)
+              </label>
+              <input
+                id="resume-file-input"
+                ref={fileInputRef}
+                type="file"
+                tabIndex={-1}
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={handleFileChange}
+                className="sr-only"
+              />
+              {resumeFile ? (
+                <div className="p-3 rounded-md2 bg-inset border border-accent/30 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-sm2 bg-accent-tint border border-accent/20 flex items-center justify-center text-accent shrink-0">
+                      <FileText weight="bold" className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-ink truncate" title={resumeFile.name}>
+                        {middleTruncate(resumeFile.name, 42)}
+                      </p>
+                      <p className="text-2xs text-ink-3 font-sans tabular-nums mt-0.5">
+                        {formatBytes(resumeFile.size)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResumeFile(null);
+                      setFileError(null);
+                    }}
+                    aria-label={`Remove file ${resumeFile.name}`}
+                    disabled={disabled || isProcessing}
+                    className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-ink-3 hover:text-danger hover:bg-danger-tint press-scale cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    <X weight="bold" className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragEnter={handleDrag}
+                  onDragLeave={handleDrag}
+                  onDragOver={handleDrag}
+                  onDrop={handleDrop}
+                  disabled={disabled || isProcessing}
+                  aria-describedby={fileError ? "resume-file-error" : "resume-upload-hint"}
+                  className={`w-full border-2 border-dashed rounded-md2 px-4 py-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                    dragActive
+                      ? "border-accent bg-accent-tint"
+                      : "border-line hover:border-line-strong bg-inset"
+                  }`}
+                >
+                  <div className="w-10 h-10 rounded-md2 bg-raised border border-line flex items-center justify-center text-accent mb-2.5">
+                    <UploadSimple weight="bold" className="w-4.5 h-4.5" aria-hidden="true" />
+                  </div>
+                  <p className="text-xs font-medium text-ink">Click to browse, or drop the file here</p>
+                  <p id="resume-upload-hint" className="text-2xs text-ink-3 mt-1 font-sans tabular-nums">
+                    PDF or DOCX, max {MAX_FILE_MB} MB
+                  </p>
+                </button>
+              )}
+              {fileError && (
+                <p id="resume-file-error" role="alert" className="flex items-start gap-1.5 mt-2 text-2xs text-danger leading-relaxed">
+                  <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-px" aria-hidden="true" />
+                  {fileError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col">
+              <label htmlFor="resume-markdown-textarea" className="field-label">
+                Resume content (markdown or plain text)
+              </label>
+              <textarea
+                id="resume-markdown-textarea"
+                rows={9}
+                value={resumeText}
+                onChange={(e) => setResumeText(e.target.value)}
+                placeholder="Paste your resume here (sections, bullets, skills, education)..."
+                disabled={disabled || isProcessing}
+                maxLength={limits?.resume_chars ?? 12000}
+                className="input font-sans resize-y min-h-[12.5rem]"
+                aria-describedby="resume-wordcount resume-limit"
+              />
+              <div className="flex justify-between items-center mt-1.5 text-2xs text-ink-3 font-sans tabular-nums">
+                <span id="resume-wordcount">
+                  {trimmedResumeLen > 0 ? plural(wordCount(resumeText), "word") : "Empty"}
+                </span>
+                {resumeText && (
+                  <button
+                    type="button"
+                    onClick={() => setResumeText("")}
+                    className="hover:text-ink transition-colors px-2 min-h-7 inline-flex items-center rounded-sm2 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {/* Item 8: show the allowed character count for the resume field. */}
+              <p id="resume-limit" className="text-2xs text-ink-3 font-sans tabular-nums mt-1">
+                Resume limit: {formatInt(limits?.resume_chars ?? 12000)} characters
+              </p>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Action row: readiness checklist, bookmark-first Save for later, and primary Step 1 CTA */}
+      <div className="panel p-4 mt-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Ready to run">
             {readiness.map((r) => (
               <li key={r.label} className="flex items-center gap-1 text-2xs">
                 <CheckCircle
                   weight="bold"
-                  className={`w-3 h-3 ${r.ok ? "text-ok" : "text-ink-3/60"}`}
+                  className={`w-3 h-3 shrink-0 ${r.ok ? "text-ok" : "text-ink-3/60"}`}
                   aria-hidden="true"
                 />
                 <span className={r.ok ? "text-ink-2" : "text-ink-3"}>{r.label}</span>
               </li>
             ))}
           </ul>
-          <button type="button" onClick={onAnalyze} disabled={!canSubmit} className="btn btn-primary w-full">
+          {onSaveForLater && jobMode === "url" && (
+            <p className="text-2xs text-ink-3 leading-relaxed">
+              Paste posting text to save for later.
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onSaveForLater && (
+            <button
+              type="button"
+              onClick={onSaveForLater}
+              disabled={!canSaveForLater}
+              className="btn btn-secondary min-h-9"
+            >
+              <BookmarkSimple weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{isSavingBookmark ? "Saving..." : "Save for later"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onAnalyze}
+            disabled={!canSubmit}
+            className="btn btn-primary min-h-10"
+          >
             {isProcessing ? (
               <>
-                <span className="w-3.5 h-3.5 border-2 border-accent-contrast border-t-transparent rounded-full animate-spin-slow" />
+                <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin-slow shrink-0" aria-hidden="true" />
                 <span>Scanning gaps...</span>
               </>
             ) : (
               <>
-                <MagnifyingGlass weight="bold" className="w-4 h-4" />
-                <span>Step 1 — Analyze skill gaps</span>
+                <MagnifyingGlass weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Analyze &amp; check fit</span>
               </>
             )}
           </button>
         </div>
-      </section>
+      </div>
+
+      {/* Quiet collapsible writing options */}
+      {showWritingOptions && (
+        <details className="panel p-4 mt-4 group">
+          <summary className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+              <CaretRight
+                weight="bold"
+                className="w-3.5 h-3.5 text-ink-3 transition-transform duration-150 ease-out group-open:rotate-90"
+                aria-hidden="true"
+              />
+              <span>Writing options</span>
+            </span>
+            <span className="text-2xs text-ink-3 font-sans tabular-nums">
+              {activeThemeLabel} look · {activePagesLabel} · {formatInt(notesCharLimit)} char limit
+            </span>
+          </summary>
+
+          <div className="mt-4 pt-4 border-t border-line space-y-4">
+            {(setResumeTheme || setTargetPages) && (
+              <div className="flex flex-wrap items-end gap-4">
+                {setResumeTheme && (
+                  <div>
+                    <label htmlFor="resume-theme" className="field-label">
+                      Resume look
+                    </label>
+                    <select
+                      id="resume-theme"
+                      value={resumeTheme}
+                      onChange={(e) => setResumeTheme(e.target.value)}
+                      disabled={disabled || isProcessing}
+                      className="input input-sm !w-auto min-w-[9rem] pr-7"
+                    >
+                      {THEME_OPTIONS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {setTargetPages && (
+                  <div>
+                    <label htmlFor="page-target" className="field-label">
+                      Page limit
+                    </label>
+                    <select
+                      id="page-target"
+                      value={targetPages}
+                      onChange={(e) => setTargetPages(Number(e.target.value))}
+                      disabled={disabled || isProcessing}
+                      className="input input-sm !w-auto min-w-[10.5rem] pr-7"
+                    >
+                      <option value={0}>Auto (match input)</option>
+                      <option value={1}>1 page</option>
+                      <option value={2}>2 pages</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {setUserNotes && (
+              <div>
+                <label htmlFor="optimizer-notes" className="field-label">
+                  Starting notes <span className="font-normal text-ink-3">(optional)</span>
+                </label>
+                <p id="optimizer-notes-help" className="text-2xs text-ink-3 leading-relaxed max-w-[65ch] mb-2">
+                  Projects or experience that prove a missing skill, tools to emphasize, or details to leave out. Saved locally until you erase it in Settings or Reset.
+                </p>
+                <textarea
+                  id="optimizer-notes"
+                  value={userNotes}
+                  onChange={(e) => setUserNotes(e.target.value)}
+                  rows={3}
+                  maxLength={notesCharLimit}
+                  aria-describedby="optimizer-notes-help optimizer-notes-limit"
+                  disabled={disabled || isProcessing}
+                  placeholder={`e.g. "Built an n8n workflow cutting delivery errors 30%" or "Do not feature MCP, no hands-on experience."`}
+                  className="input font-sans resize-y"
+                />
+                <p
+                  id="optimizer-notes-limit"
+                  className="text-2xs text-ink-3 mt-1 font-sans tabular-nums"
+                >
+                  {formatInt(userNotes.length)} / {formatInt(notesCharLimit)} characters
+                </p>
+              </div>
+            )}
+          </div>
+        </details>
+      )}
     </div>
   );
 };

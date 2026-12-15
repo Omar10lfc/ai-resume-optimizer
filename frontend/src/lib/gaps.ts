@@ -70,7 +70,7 @@ export function parseGapSkills(raw: string, serverItems?: ServerGapItem[]): GapI
   if (serverItems && serverItems.length > 0) {
     for (const item of serverItems) {
       const label = cleanGapLabel(item.label);
-      if (!label || label.length < 2 || label.length > 120) continue;
+      if (!label || label.length > 120 || !/[\p{L}\p{N}]/u.test(label)) continue;
       if (/^(?:missing(?:\s+skills?)?|skills?)\s*:?$/i.test(label)) continue;
       const key = normalize(label);
       if (seen.has(key)) continue;
@@ -83,7 +83,7 @@ export function parseGapSkills(raw: string, serverItems?: ServerGapItem[]): GapI
 
   for (const line of (raw || "").split(/\r?\n/)) {
     const label = cleanGapLabel(line);
-    if (!label || label.length < 2 || label.length > 120) continue;
+    if (!label || label.length > 120 || !/[\p{L}\p{N}]/u.test(label)) continue;
     if (/^(?:missing(?:\s+skills?)?|skills?)\s*:?$/i.test(label)) continue;
     const key = normalize(label);
     if (seen.has(key)) continue;
@@ -148,6 +148,123 @@ export interface BuiltReviewPayload {
   isDefault: boolean;
 }
 
+export interface VaultDraft {
+  title: string;
+  story: string;
+  skills: string[];
+}
+
+export interface CreatedVaultDraftRef {
+  id: number;
+  key: string;
+}
+
+export type VaultDraftAction =
+  | { action: "none" }
+  | { action: "reuse"; id: number }
+  | { action: "create"; key: string; draft: VaultDraft };
+
+/** Formats a Proof Vault story title + body into a single concise evidence line. */
+export function formatVaultStoryNote(item: { title: string; story: string }): string {
+  const title = (item.title || "").trim();
+  const story = (item.story || "").trim();
+  if (title && story) return `${title}: ${story}`;
+  return title || story;
+}
+
+/** Computes the combined character length of free notes, chip notes, and Vault stories. */
+export function computeCombinedNotesLength(
+  freeNotes: string,
+  chipNotes: string[],
+  selectedVaultStories: ReadonlyArray<{ title: string; story: string }>,
+): number {
+  const parts: string[] = [];
+  const cleanFree = (freeNotes || "").trim();
+  if (cleanFree) parts.push(cleanFree);
+  for (const note of chipNotes) {
+    const cleanChip = (note || "").trim();
+    if (cleanChip) parts.push(cleanChip);
+  }
+  for (const item of selectedVaultStories) {
+    const formatted = formatVaultStoryNote(item);
+    if (formatted) parts.push(formatted);
+  }
+  return parts.join("\n").length;
+}
+
+function dedupeSkillsList(rawSkills: ReadonlyArray<string>): string[] {
+  const skills: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawSkills) {
+    const clean = (raw || "").trim().slice(0, 120);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    skills.push(clean);
+    if (skills.length >= 20) break;
+  }
+  return skills;
+}
+
+/** Derives a prefilled Vault story draft from noted chips and confirmed experience lines. */
+export function deriveDefaultVaultDraft(
+  chips: ReadonlyArray<{ label: string; note?: string }>,
+  confirmedLines: ReadonlyArray<string>,
+): VaultDraft | null {
+  const notedChips = chips.filter((chip) => Boolean((chip.note || "").trim()));
+  const cleanLines = confirmedLines.map((line) => (line || "").trim()).filter(Boolean);
+  if (notedChips.length === 0 && cleanLines.length === 0) return null;
+
+  const skills = dedupeSkillsList(notedChips.map((chip) => chip.label));
+  const storyParts = [
+    ...notedChips.map((chip) =>
+      formatVaultStoryNote({ title: chip.label, story: chip.note ?? "" }),
+    ),
+    ...cleanLines,
+  ].filter(Boolean);
+  const story = storyParts.join("\n").slice(0, 1500).trim();
+  if (!story) return null;
+
+  let title = "";
+  if (notedChips.length > 0) {
+    title = (notedChips[0].label || "").trim().slice(0, 120);
+  }
+  if (!title && cleanLines.length > 0) {
+    const stripped = cleanLines[0].replace(/^[-*•]+\s*/, "").trim();
+    title = stripped.split(/\s+/).filter(Boolean).slice(0, 6).join(" ").slice(0, 120);
+    if (!title) {
+      title = cleanLines[0].slice(0, 120);
+    }
+  }
+  if (!title) return null;
+
+  return { title, story, skills };
+}
+
+/** Resolves whether a Vault draft should be skipped, reused across retries, or created. */
+export function resolveVaultDraftAction(
+  draft: VaultDraft | null,
+  existing: CreatedVaultDraftRef | null,
+): VaultDraftAction {
+  if (!draft) return { action: "none" };
+  const title = (draft.title || "").trim().slice(0, 120);
+  const story = (draft.story || "").trim().slice(0, 1500);
+  if (!title || !story) return { action: "none" };
+
+  const skills = dedupeSkillsList(draft.skills ?? []);
+  const key = `${title}\u0000${story}`;
+  if (
+    existing &&
+    Number.isSafeInteger(existing.id) &&
+    existing.id >= 1 &&
+    existing.key === key
+  ) {
+    return { action: "reuse", id: existing.id };
+  }
+  return { action: "create", key, draft: { title, story, skills } };
+}
+
 /** Builds structured `ReviewDecisions` plus a human-readable `notes` fallback. */
 export function buildReviewDecisions(
   freeText: string,
@@ -155,6 +272,7 @@ export function buildReviewDecisions(
   removedLabels: string[],
   classifiedLines: ClassifiedNoteLine[],
   truthConfirmations: Record<number, boolean> = {},
+  selectedVaultStories: ReadonlyArray<{ title: string; story: string }> = [],
 ): BuiltReviewPayload {
   const byIdx = new Map<number, ClassifiedNoteLine>(
     classifiedLines.map((line) => [line.index, line]),
@@ -188,9 +306,28 @@ export function buildReviewDecisions(
     }
   });
 
+  const confirmedKeys = new Set(confirmedEvidence.map(normalizeNoteLine));
+  const vaultNotes: string[] = [];
+  const seenVaultKeys = new Set<string>();
+  for (const story of selectedVaultStories) {
+    const formatted = formatVaultStoryNote(story);
+    if (!formatted) continue;
+    const key = normalizeNoteLine(formatted);
+    if (!key || seenVaultKeys.has(key)) continue;
+    seenVaultKeys.add(key);
+    vaultNotes.push(formatted);
+    if (!confirmedKeys.has(key)) {
+      confirmedKeys.add(key);
+      confirmedEvidence.push(formatted);
+    }
+  }
+
   const lines: string[] = [];
   const text = textLines.join("\n").trim();
   if (text) lines.push(text);
+  for (const entry of vaultNotes) {
+    lines.push(`[confirmed] ${entry}`);
+  }
 
   const kept = items.filter((i) => (i.note || "").trim());
   const bare = items.filter((i) => !(i.note || "").trim());
@@ -216,7 +353,8 @@ export function buildReviewDecisions(
       declined_gaps: declinedGaps,
     },
     notes: lines.join("\n"),
-    isDefault: text === "" && items.length === 0 && declinedGaps.length === 0,
+    isDefault:
+      text === "" && items.length === 0 && declinedGaps.length === 0 && vaultNotes.length === 0,
   };
 }
 

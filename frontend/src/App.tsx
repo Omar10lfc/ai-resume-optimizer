@@ -2,14 +2,19 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Header } from "./components/Header";
 import { StepTimeline } from "./components/StepTimeline";
 import { InputSection, type JobMeta } from "./components/InputSection";
-import { HumanReviewModal } from "./components/HumanReviewModal";
+import { HumanReviewModal, type HumanReviewSubmitMeta } from "./components/HumanReviewModal";
 import { ResultsDashboard } from "./components/ResultsDashboard";
 import { ErrorState } from "./components/ErrorState";
 import { Onboarding } from "./components/Onboarding";
 import { ToastStack } from "./components/ToastStack";
 import { useToasts } from "./lib/useToasts";
 import { isOnboarded } from "./lib/onboarding";
-import { parseGapSkills, appendConfirmedGapEvidence } from "./lib/gaps";
+import {
+  parseGapSkills,
+  appendConfirmedGapEvidence,
+  resolveVaultDraftAction,
+  type CreatedVaultDraftRef,
+} from "./lib/gaps";
 import { plural } from "./lib/format";
 import {
   isExtension,
@@ -28,11 +33,15 @@ import {
 } from "./lib/sessionReattach";
 import { Skeleton, ReviewSkeleton, ResultsSkeleton } from "./components/Skeleton";
 import {
+  ApiError,
   runStep1,
   runStep2,
   checkProviderHealth,
   fetchRunStatus,
   fetchJourneyInsights,
+  createApplicationBookmark,
+  createVaultItem,
+  updateVaultItem,
   type ProviderHealth,
 } from "./api";
 import { classifyError, type ErrorInfo } from "./lib/errors";
@@ -55,13 +64,6 @@ const SettingsModal = lazy(() =>
 const PrivacyTermsPage = lazy(() =>
   import("./PrivacyTermsPage").then((m) => ({ default: m.PrivacyTermsPage })),
 );
-
-// Note: mirrors theme options validated by the backend (agent/html_render.py).
-const THEME_OPTIONS = [
-  { id: "classic", label: "Classic" },
-  { id: "serif", label: "Serif" },
-  { id: "modern", label: "Modern" },
-] as const;
 
 const RESUME_SAVE_DEBOUNCE_MS = 500;
 const ACTIVE_JOB_KEY = "cantoActiveJob";
@@ -148,6 +150,10 @@ export function App() {
   const [activeSpace, setActiveSpace] = useState<WorkspaceSpace>("craft");
   const [savedApplicationId, setSavedApplicationId] = useState<number | null>(null);
   const [savedChapterTitle, setSavedChapterTitle] = useState<string | null>(null);
+  const [isSavingBookmark, setIsSavingBookmark] = useState(false);
+  const [createdVaultDraft, setCreatedVaultDraft] = useState<CreatedVaultDraftRef | null>(null);
+  const createdVaultDraftRef = useRef<CreatedVaultDraftRef | null>(null);
+  const pendingStep2MetaRef = useRef<HumanReviewSubmitMeta | null>(null);
   const [vaultDraftSkill, setVaultDraftSkill] = useState<string | null>(null);
   const [journeyRefreshToken, setJourneyRefreshToken] = useState<number>(0);
   const [journeyCount, setJourneyCount] = useState<number | undefined>(undefined);
@@ -594,6 +600,9 @@ export function App() {
     reviewDecisionsRef.current = null;
     step1IntentRef.current = null;
     step2IntentRef.current = null;
+    setCreatedVaultDraft(null);
+    createdVaultDraftRef.current = null;
+    pendingStep2MetaRef.current = null;
     setReviewOpen(false);
     setResult(null);
     setReattachPrompt(null);
@@ -667,8 +676,39 @@ export function App() {
     void writeSessionValue(ACTIVE_JOB_KEY, JSON.stringify(payload));
   };
 
+  const handleSaveForLater = async () => {
+    const trimmedJob = jobText.trim();
+    if (jobMode !== "text" || trimmedJob.length <= 20 || isSavingBookmark) return;
+    userActedRef.current = true;
+    setIsSavingBookmark(true);
+    try {
+      const title = jobMeta?.title?.trim().slice(0, 120);
+      const res = await createApplicationBookmark({
+        ...(title ? { title } : {}),
+        job_text: trimmedJob,
+      });
+      setJourneyRefreshToken((n) => n + 1);
+      push(
+        res.created ? "success" : "info",
+        res.created ? "Saved to your Journey" : "Already saved in your Journey",
+      );
+    } catch (err: unknown) {
+      setErrorInfo(
+        classifyError({
+          code: err instanceof ApiError ? err.code : undefined,
+          message: err instanceof Error ? err.message : "Could not save bookmark.",
+        }),
+      );
+    } finally {
+      setIsSavingBookmark(false);
+    }
+  };
+
   const handleAnalyzeStep1 = (freshIntent = false) => {
     userActedRef.current = true;
+    setCreatedVaultDraft(null);
+    createdVaultDraftRef.current = null;
+    pendingStep2MetaRef.current = null;
     const fingerprint = JSON.stringify([
       jobMode,
       jobMode === "url" ? jobUrl.trim() : jobText.trim(),
@@ -711,7 +751,7 @@ export function App() {
           setReviewOpen(false);
           setStatusMessage("No missing skills found, optimizing directly.");
           push("info", "No missing skills found, tailoring your resume to this job right away.");
-          handleOptimizeStep2();
+          void handleOptimizeStep2();
           return;
         }
         if (gapCount === 0 && scannerOutput) {
@@ -742,31 +782,21 @@ export function App() {
    * zero-gap auto-run fall back to the ref, which always holds the latest
    * typed context.
    */
-  const handleOptimizeStep2 = (
+  const handleOptimizeStep2 = async (
     notesArg?: string,
     decisionsArg?: ReviewDecisions | null,
     freshIntent = false,
+    metaArg?: HumanReviewSubmitMeta,
   ) => {
     userActedRef.current = true;
     if (decisionsArg !== undefined) {
       reviewDecisionsRef.current = decisionsArg;
     }
+    if (metaArg !== undefined) {
+      pendingStep2MetaRef.current = metaArg;
+    }
     const effectiveNotes = notesArg ?? userNotesRef.current;
-    const decisionsJson = reviewDecisionsRef.current
-      ? JSON.stringify(reviewDecisionsRef.current)
-      : "";
-    const fingerprint = JSON.stringify([
-      jobMode,
-      jobMode === "url" ? jobUrl.trim() : jobText.trim(),
-      resumeMode,
-      resumeMode === "upload" ? `${resumeFile?.name ?? ""}:${resumeFile?.size ?? 0}` : resumeText.trim(),
-      effectiveNotes,
-      decisionsJson,
-      session,
-      resumeTheme,
-      targetPages,
-    ]);
-    const idempotencyKey = claimStepIntentKey(step2IntentRef, fingerprint, freshIntent);
+    const effectiveMeta = metaArg ?? pendingStep2MetaRef.current;
 
     if (session) {
       void writeActiveSession(session);
@@ -783,10 +813,70 @@ export function App() {
     setStatusMessage("Resuming pipeline from checkpoint...");
     setLastEventAt(currentEpochMs());
 
+    const vaultIds = [...(effectiveMeta?.vaultItemIds ?? [])];
+    let activeCreatedVaultId: number | null = createdVaultDraftRef.current?.id ?? null;
+
+    const draftDecision = resolveVaultDraftAction(
+      effectiveMeta?.newVaultDraft ?? null,
+      createdVaultDraftRef.current,
+    );
+    if (draftDecision.action === "reuse") {
+      vaultIds.push(draftDecision.id);
+      activeCreatedVaultId = draftDecision.id;
+    } else if (draftDecision.action === "create") {
+      try {
+        const created = await createVaultItem({
+          ...draftDecision.draft,
+          source_app_id: savedApplicationId ?? null,
+        });
+        const nextRef: CreatedVaultDraftRef = {
+          id: created.id,
+          key: draftDecision.key,
+        };
+        createdVaultDraftRef.current = nextRef;
+        setCreatedVaultDraft(nextRef);
+        activeCreatedVaultId = created.id;
+        setJourneyRefreshToken((n) => n + 1);
+        vaultIds.push(created.id);
+      } catch {
+        push(
+          "warn",
+          "Could not save your new story to the Vault; continuing with your crafted application.",
+        );
+      }
+    }
+
+    const uniqueVaultIds = Array.from(
+      new Set(vaultIds.filter((id) => Number.isSafeInteger(id) && id >= 1)),
+    );
+    const decisionsJson = reviewDecisionsRef.current
+      ? JSON.stringify(reviewDecisionsRef.current)
+      : "";
+    const fingerprint = JSON.stringify([
+      jobMode,
+      jobMode === "url" ? jobUrl.trim() : jobText.trim(),
+      resumeMode,
+      resumeMode === "upload" ? `${resumeFile?.name ?? ""}:${resumeFile?.size ?? 0}` : resumeText.trim(),
+      effectiveNotes,
+      decisionsJson,
+      uniqueVaultIds,
+      savedApplicationId,
+      session,
+      resumeTheme,
+      targetPages,
+    ]);
+    const idempotencyKey = claimStepIntentKey(step2IntentRef, fingerprint, freshIntent);
+
     const fd = buildFormData();
     fd.append("notes", effectiveNotes);
     if (decisionsJson) {
       fd.append("review_decisions", decisionsJson);
+    }
+    if (uniqueVaultIds.length > 0) {
+      fd.append("vault_item_ids", JSON.stringify(uniqueVaultIds));
+    }
+    if (savedApplicationId !== null) {
+      fd.append("application_id", String(savedApplicationId));
     }
     // Round 14: the selected resume look (the server validates against the
     // THEMES vocabulary and falls back to the env knob / default).
@@ -810,6 +900,16 @@ export function App() {
         setStatusMessage("Career documents generated successfully.");
         setShowForm(false);
         setJourneyRefreshToken((n) => n + 1);
+        if (
+          activeCreatedVaultId !== null &&
+          typeof res.application_id === "number" &&
+          res.application_id >= 1 &&
+          savedApplicationId === null
+        ) {
+          void updateVaultItem(activeCreatedVaultId, {
+            source_app_id: res.application_id,
+          }).catch(() => {});
+        }
       },
       onError: (err, code) => {
         setFailedNode(lastNodeRef.current ?? "improver");
@@ -827,7 +927,7 @@ export function App() {
   // Retry: rerun whichever step failed using a fresh Idempotency-Key
   const handleRetry = () => {
     if (whichStepFailed === 1) handleAnalyzeStep1(true);
-    else if (whichStepFailed === 2) handleOptimizeStep2(undefined, undefined, true);
+    else if (whichStepFailed === 2) void handleOptimizeStep2(undefined, undefined, true);
   };
 
   const isProcessing = stage === "step1_running" || stage === "step2_running";
@@ -935,9 +1035,11 @@ export function App() {
                           : "Add the job posting to continue your review"}
                       </p>
                       <p className="text-xs text-ink-2 leading-relaxed max-w-[65ch]">
-                        {!hasJobInput
+                        {!hasResumeInput && !hasJobInput
                           ? "Add your resume and job posting below, then continue to review the gaps from your previous scan."
-                          : "Add your resume below, then continue to review the gaps from your previous scan."}
+                          : hasResumeInput && !hasJobInput
+                            ? "Add the job posting below, then continue to review the gaps from your previous scan."
+                            : "Add your resume below, then continue to review the gaps from your previous scan."}
                       </p>
                     </div>
                   </div>
@@ -967,29 +1069,6 @@ export function App() {
                       <X weight="bold" className="w-4 h-4" />
                     </button>
                   </div>
-                </div>
-              )}
-
-              {/* Saved chapter indicator loaded from Journey */}
-              {savedApplicationId !== null && (
-                <div
-                  role="status"
-                  className="mb-5 px-4 py-2.5 rounded-md2 bg-accent-tint border border-accent/25 flex items-center justify-between gap-3 animate-in"
-                >
-                  <span className="text-xs font-medium text-ink min-w-0 truncate">
-                    Chapter loaded: {savedChapterTitle || "Saved role"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSavedApplicationId(null);
-                      setSavedChapterTitle(null);
-                    }}
-                    aria-label={`Clear loaded chapter ${savedChapterTitle || "Saved role"}`}
-                    className="btn btn-ghost btn-sm min-h-9 shrink-0"
-                  >
-                    Clear
-                  </button>
                 </div>
               )}
 
@@ -1041,115 +1120,70 @@ export function App() {
                 </div>
               )}
               {showForm && (
-                <>
-                  <InputSection
-                    jobText={jobText}
-                    setJobText={setJobText}
-                    jobUrl={jobUrl}
-                    setJobUrl={setJobUrl}
-                    jobMode={jobMode}
-                    setJobMode={setJobMode}
-                    jobMeta={jobMeta}
-                    setJobMeta={setJobMeta}
-                    resumeText={resumeText}
-                    setResumeText={setResumeText}
-                    resumeFile={resumeFile}
-                    setResumeFile={setResumeFile}
-                    resumeMode={resumeMode}
-                    setResumeMode={setResumeMode}
-                    urlImportEnabled={urlImport ? urlImport.enabled : null}
-                    allowedJobUrlDomains={urlImport?.allowedDomains ?? []}
-                    limits={providerLimits}
-                    onAnalyze={() => handleAnalyzeStep1(false)}
-                    isProcessing={stage === "step1_running"}
-                    disabled={stage === "step2_running"}
-                  />
-
-                  {/* Optional optimizer context. Feeds Step 2 even when the scan
-                      finds no gaps (straight-through run) and pre-fills the gap
-                      editor when a review checkpoint opens. Survives reloads. */}
-                  <div className="panel p-3.5 mt-3">
-                    <label htmlFor="optimizer-notes" className="text-2xs font-semibold text-ink">
-                      Add context for the optimizer <span className="font-normal text-ink-3">(optional)</span>
-                    </label>
-                    <p className="text-2xs text-ink-3 leading-relaxed mt-1">
-                      Projects or experience that prove a missing skill, tools to emphasize, or things to leave out.
-                      This rides along with every run until you erase it (Settings · Reset).
-                    </p>
-                    <textarea
-                      id="optimizer-notes"
-                      value={userNotes}
-                      onChange={(e) => setUserNotes(e.target.value)}
-                      rows={3}
-                      maxLength={providerLimits?.notes_chars ?? 4000}
-                      aria-describedby="optimizer-notes-limit"
-                      disabled={stage === "step1_running" || stage === "step2_running"}
-                      placeholder={`e.g. "I built an n8n workflow cutting delivery errors 30%, feature it." or "Do NOT feature MCP, I have no hands-on experience."`}
-                      className="input mt-2 w-full"
-                    />
-                    {/* Item 8: show the allowed character count for the notes field. */}
-                    <p id="optimizer-notes-limit" className="text-2xs text-ink-3 mt-1 font-sans tabular-nums">
-                      Context limit: {(providerLimits?.notes_chars ?? 4000).toLocaleString("en-US")} characters
-                    </p>
-                    {/* Round 14: the resume look - a pure CSS-variable set over
-                        fonts/colors/decoration (never sizes, so the measured
-                        1-page density ladder holds for every theme). Applies to
-                        the HTML-rendered PDF; the LaTeX fallback prints the
-                        classic look. Shown in the results Print preview tab. */}
-                    <div className="flex flex-wrap items-center gap-3 mt-2.5">
-                      <div className="flex items-center gap-2">
-                        <label htmlFor="resume-theme" className="text-2xs font-semibold text-ink shrink-0">
-                          Resume look
-                        </label>
-                        <select
-                          id="resume-theme"
-                          value={resumeTheme}
-                          onChange={(e) => setResumeTheme(e.target.value)}
-                          disabled={stage === "step1_running" || stage === "step2_running"}
-                          className="input !w-auto text-2xs py-1 pr-6"
-                        >
-                          {THEME_OPTIONS.map((t) => (
-                            <option key={t.id} value={t.id}>{t.label}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <label htmlFor="page-target" className="text-2xs font-semibold text-ink shrink-0">
-                          Page limit
-                        </label>
-                        <select
-                          id="page-target"
-                          value={targetPages}
-                          onChange={(e) => setTargetPages(Number(e.target.value))}
-                          disabled={stage === "step1_running" || stage === "step2_running"}
-                          className="input !w-auto text-2xs py-1 pr-6"
-                        >
-                          <option value={0}>Auto (match input)</option>
-                          <option value={1}>1 page</option>
-                          <option value={2}>2 pages</option>
-                        </select>
-                      </div>
-                      <span className="text-2xs text-ink-3 truncate">
-                        Applied to the PDF render
-                      </span>
-                    </div>
-                  </div>
-                </>
+                <InputSection
+                  jobText={jobText}
+                  setJobText={setJobText}
+                  jobUrl={jobUrl}
+                  setJobUrl={setJobUrl}
+                  jobMode={jobMode}
+                  setJobMode={setJobMode}
+                  jobMeta={jobMeta}
+                  setJobMeta={setJobMeta}
+                  resumeText={resumeText}
+                  setResumeText={setResumeText}
+                  resumeFile={resumeFile}
+                  setResumeFile={setResumeFile}
+                  resumeMode={resumeMode}
+                  setResumeMode={setResumeMode}
+                  urlImportEnabled={urlImport ? urlImport.enabled : null}
+                  allowedJobUrlDomains={urlImport?.allowedDomains ?? []}
+                  limits={providerLimits}
+                  onAnalyze={() => handleAnalyzeStep1(false)}
+                  onSaveForLater={() => void handleSaveForLater()}
+                  isSavingBookmark={isSavingBookmark}
+                  savedChapterTitle={
+                    savedApplicationId !== null ? savedChapterTitle || "Saved role" : null
+                  }
+                  onClearSavedChapter={() => {
+                    setSavedApplicationId(null);
+                    setSavedChapterTitle(null);
+                  }}
+                  userNotes={userNotes}
+                  setUserNotes={setUserNotes}
+                  resumeTheme={resumeTheme}
+                  setResumeTheme={setResumeTheme}
+                  targetPages={targetPages}
+                  setTargetPages={setTargetPages}
+                  isProcessing={stage === "step1_running"}
+                  disabled={stage === "step2_running"}
+                />
               )}
 
               {/* 5. Human-in-the-loop review checkpoint (skipped when the scan
                    found no gaps: data.session flows straight to Step 2) */}
               {reviewOpen && (stage === "step1_review" || stage === "step2_running") && (
-                <HumanReviewModal
-                  missingSkills={missingSkills}
-                  userNotes={userNotes}
-                  setUserNotes={setUserNotes}
-                  gapTriage={gapTriage}
-                  gapItems={gapItems}
-                  maxNotesChars={providerLimits?.notes_chars ?? 4000}
-                  onSubmit={(notes, decisions) => handleOptimizeStep2(notes, decisions)}
-                  isProcessing={stage === "step2_running"}
-                />
+                <>
+                  {createdVaultDraft !== null && (
+                    <p
+                      role="status"
+                      className="mb-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md2 bg-ok-tint border border-ok/25 text-2xs font-medium text-ok"
+                    >
+                      Saved story in Vault
+                    </p>
+                  )}
+                  <HumanReviewModal
+                    missingSkills={missingSkills}
+                    userNotes={userNotes}
+                    setUserNotes={setUserNotes}
+                    gapTriage={gapTriage}
+                    gapItems={gapItems}
+                    maxNotesChars={providerLimits?.notes_chars ?? 4000}
+                    onSubmit={(notes, decisions, meta) =>
+                      void handleOptimizeStep2(notes, decisions, false, meta)
+                    }
+                    isProcessing={stage === "step2_running"}
+                  />
+                </>
               )}
 
               {/* 6. Results (with skeleton while step 2 streams) */}
@@ -1172,7 +1206,7 @@ export function App() {
                         trimmed,
                       );
                       setUserNotes(notes);
-                      handleOptimizeStep2(notes, decisions);
+                      void handleOptimizeStep2(notes, decisions);
                     }}
                   />
                 </div>
