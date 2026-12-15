@@ -11,7 +11,15 @@ import { useToasts } from "./lib/useToasts";
 import { isOnboarded } from "./lib/onboarding";
 import { parseGapSkills, appendConfirmedGapEvidence } from "./lib/gaps";
 import { plural } from "./lib/format";
-import { isExtension, readWebValue, removeStorageValues, writeStorageValue } from "./lib/storage";
+import {
+  isExtension,
+  readSessionValue,
+  readWebValue,
+  removeSessionValue,
+  removeStorageValues,
+  writeSessionValue,
+  writeStorageValue,
+} from "./lib/storage";
 import {
   clearActiveSession,
   readActiveSession,
@@ -56,12 +64,49 @@ const THEME_OPTIONS = [
 ] as const;
 
 const RESUME_SAVE_DEBOUNCE_MS = 500;
+const ACTIVE_JOB_KEY = "cantoActiveJob";
 
 const SPACE_LABELS: Record<WorkspaceSpace, string> = {
   craft: "Craft",
   journey: "Journey",
   vault: "Vault",
 };
+
+interface PersistedActiveJob {
+  jobMode: "text" | "url";
+  jobText: string;
+  jobUrl: string;
+  jobMeta: JobMeta | null;
+}
+
+function hasValidJobContext(
+  job: Pick<PersistedActiveJob, "jobMode" | "jobText" | "jobUrl">,
+): boolean {
+  return (job.jobMode === "url" ? job.jobUrl : job.jobText).trim().length > 0;
+}
+
+function parsePersistedActiveJob(raw: string): PersistedActiveJob | null {
+  if (!raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const jobMode: "text" | "url" = obj.jobMode === "url" ? "url" : "text";
+    const jobText = typeof obj.jobText === "string" ? obj.jobText : "";
+    const jobUrl = typeof obj.jobUrl === "string" ? obj.jobUrl : "";
+    let jobMeta: JobMeta | null = null;
+    if (obj.jobMeta && typeof obj.jobMeta === "object" && !Array.isArray(obj.jobMeta)) {
+      const meta = obj.jobMeta as Record<string, unknown>;
+      jobMeta = {
+        title: typeof meta.title === "string" ? meta.title : "",
+        company: typeof meta.company === "string" ? meta.company : "",
+      };
+    }
+    return { jobMode, jobText, jobUrl, jobMeta };
+  } catch {
+    return null;
+  }
+}
 
 function currentEpochMs(): number {
   return Date.now();
@@ -176,6 +221,13 @@ export function App() {
   // Latest resume input (text/mode/file) for storage callbacks, which run
   // after the mount effect ([]) and would otherwise see stale state closures.
   const latestResumeRef = useRef({ text: "", mode: "upload" as "upload" | "paste", file: null as File | null });
+  const latestJobRef = useRef<PersistedActiveJob>({
+    jobMode: "text",
+    jobText: "",
+    jobUrl: "",
+    jobMeta: null,
+  });
+  const userActedRef = useRef(false);
 
   // Becomes true once a meaningful resume text has been persisted, so actively
   // clearing the resume later purges the stale saved copy (without racing the
@@ -220,6 +272,10 @@ export function App() {
   useEffect(() => {
     latestResumeRef.current = { text: resumeText, mode: resumeMode, file: resumeFile };
   }, [resumeText, resumeMode, resumeFile]);
+
+  useEffect(() => {
+    latestJobRef.current = { jobMode, jobText, jobUrl, jobMeta };
+  }, [jobMode, jobText, jobUrl, jobMeta]);
 
   const refreshHealth = useCallback(() => {
     checkProviderHealth().then((res) => {
@@ -267,9 +323,17 @@ export function App() {
       job?: { title: string; company: string; description: string };
     }) => {
       if (msg.type === "JOB_DETECTED" && msg.job) {
-        setJobText(msg.job.description || "");
+        const nextJobText = msg.job.description || "";
+        const nextJobMeta = { title: msg.job.title || "", company: msg.job.company || "" };
+        latestJobRef.current = {
+          jobMode: "text",
+          jobText: nextJobText,
+          jobUrl: latestJobRef.current.jobUrl,
+          jobMeta: nextJobMeta,
+        };
+        setJobText(nextJobText);
         setJobMode("text");
-        setJobMeta({ title: msg.job.title || "", company: msg.job.company || "" });
+        setJobMeta(nextJobMeta);
       }
     };
 
@@ -318,12 +382,20 @@ export function App() {
             company?: unknown;
             description?: unknown;
           };
-          setJobText(typeof scraped.description === "string" ? scraped.description : "");
-          setJobMode("text");
-          setJobMeta({
+          const nextJobText = typeof scraped.description === "string" ? scraped.description : "";
+          const nextJobMeta = {
             title: typeof scraped.title === "string" ? scraped.title : "",
             company: typeof scraped.company === "string" ? scraped.company : "",
-          });
+          };
+          latestJobRef.current = {
+            jobMode: "text",
+            jobText: nextJobText,
+            jobUrl: latestJobRef.current.jobUrl,
+            jobMeta: nextJobMeta,
+          };
+          setJobText(nextJobText);
+          setJobMode("text");
+          setJobMeta(nextJobMeta);
           chrome.storage.local.remove(["pendingScrapedJob"]);
         }
         if (!data.onboardedAt) {
@@ -339,9 +411,9 @@ export function App() {
         }
       }
 
-      if (cancelled) return;
+      if (cancelled || userActedRef.current) return;
       const activeSession = await readActiveSession();
-      if (cancelled || !activeSession) return;
+      if (cancelled || userActedRef.current || !activeSession) return;
 
       let snapshot;
       try {
@@ -349,15 +421,33 @@ export function App() {
       } catch {
         if (!cancelled) {
           void clearActiveSession();
+          void removeSessionValue(ACTIVE_JOB_KEY);
         }
         return;
       }
-      if (cancelled) return;
+      if (cancelled || userActedRef.current) return;
 
       const action = resolveReattachAction(snapshot, {
         hasPastedResume: restoredHasPasted,
         resumeMode: restoredMode,
       });
+
+      let hasJobContext = hasValidJobContext(latestJobRef.current);
+      if (action.kind === "restore_review" || action.kind === "prompt_reattach_file") {
+        const savedJob = parsePersistedActiveJob(await readSessionValue(ACTIVE_JOB_KEY));
+        if (cancelled || userActedRef.current) return;
+        const currentJob = latestJobRef.current;
+        const currentIsBlank = !currentJob.jobText.trim() && !currentJob.jobUrl.trim();
+        if (savedJob && currentIsBlank) {
+          latestJobRef.current = savedJob;
+          setJobMode(savedJob.jobMode);
+          setJobText(savedJob.jobText);
+          setJobUrl(savedJob.jobUrl);
+          setJobMeta(savedJob.jobMeta);
+          hasJobContext = hasValidJobContext(savedJob);
+        }
+      }
+
       switch (action.kind) {
         case "restore_result":
           setSession(action.result.session || snapshot.session);
@@ -376,10 +466,18 @@ export function App() {
           setStage("idle");
           setActiveSpace("craft");
           void clearActiveSession();
+          void removeSessionValue(ACTIVE_JOB_KEY);
           break;
         case "restore_review":
           setSession(snapshot.session);
           setMissingSkills(action.missingSkills);
+          if (!hasJobContext) {
+            setShowForm(true);
+            setStage("idle");
+            setActiveSpace("craft");
+            setReattachPrompt({ missingSkills: action.missingSkills });
+            break;
+          }
           setGapItems([]);
           setGapTriage([]);
           setReviewOpen(true);
@@ -399,6 +497,7 @@ export function App() {
         case "ignore":
           if (snapshot.status === "superseded") {
             void clearActiveSession();
+            void removeSessionValue(ACTIVE_JOB_KEY);
           }
           break;
       }
@@ -500,9 +599,16 @@ export function App() {
     setReattachPrompt(null);
     setShowForm(true);
     void clearActiveSession();
+    void removeSessionValue(ACTIVE_JOB_KEY);
+  };
+
+  const handleSelectSpace = (space: WorkspaceSpace) => {
+    userActedRef.current = true;
+    setActiveSpace(space);
   };
 
   const handleReset = () => {
+    userActedRef.current = true;
     clearRunState();
     setUserNotes("");
     setSavedApplicationId(null);
@@ -510,6 +616,7 @@ export function App() {
   };
 
   const handleCraftSavedChapter = (app: ApplicationDetail) => {
+    userActedRef.current = true;
     clearRunState();
     setJobText(app.job_text);
     setJobMode("text");
@@ -521,6 +628,7 @@ export function App() {
   };
 
   const handleAddProofForSkill = (skill: string) => {
+    userActedRef.current = true;
     setVaultDraftSkill(skill);
     setActiveSpace("vault");
   };
@@ -554,7 +662,13 @@ export function App() {
     return fd;
   };
 
+  const persistActiveJob = () => {
+    const payload: PersistedActiveJob = { jobMode, jobText, jobUrl, jobMeta };
+    void writeSessionValue(ACTIVE_JOB_KEY, JSON.stringify(payload));
+  };
+
   const handleAnalyzeStep1 = (freshIntent = false) => {
+    userActedRef.current = true;
     const fingerprint = JSON.stringify([
       jobMode,
       jobMode === "url" ? jobUrl.trim() : jobText.trim(),
@@ -564,6 +678,7 @@ export function App() {
     ]);
     const idempotencyKey = claimStepIntentKey(step1IntentRef, fingerprint, freshIntent);
 
+    persistActiveJob();
     setErrorInfo(null);
     setWarningMessage(null);
     setReattachPrompt(null);
@@ -582,6 +697,7 @@ export function App() {
         step1IntentRef.current = null;
         setSession(data.session);
         void writeActiveSession(data.session);
+        persistActiveJob();
         setMissingSkills(data.missing_skills);
         setGapTriage(data.gap_triage ?? []);
         setGapItems(data.gap_items ?? []);
@@ -631,6 +747,7 @@ export function App() {
     decisionsArg?: ReviewDecisions | null,
     freshIntent = false,
   ) => {
+    userActedRef.current = true;
     if (decisionsArg !== undefined) {
       reviewDecisionsRef.current = decisionsArg;
     }
@@ -654,6 +771,7 @@ export function App() {
     if (session) {
       void writeActiveSession(session);
     }
+    persistActiveJob();
 
     setErrorInfo(null);
     setWarningMessage(null);
@@ -713,13 +831,15 @@ export function App() {
   };
 
   const isProcessing = stage === "step1_running" || stage === "step2_running";
+  const hasResumeInput = resumeFile !== null || resumeText.trim().length > 0;
+  const hasJobInput = (jobMode === "url" ? jobUrl : jobText).trim().length > 0;
 
   return (
     <div className="min-h-[100dvh] bg-canvas text-ink flex flex-col font-sans selection:bg-accent-tint">
       {/* 1. Header */}
       <Header
         activeSpace={activeSpace}
-        onSelectSpace={setActiveSpace}
+        onSelectSpace={handleSelectSpace}
         onReset={activeSpace === "craft" ? handleReset : undefined}
         onOpenSettings={() => setIsSettingsOpen(true)}
         isProcessing={isProcessing}
@@ -775,7 +895,7 @@ export function App() {
               {errorInfo && (
                 <ErrorState
                   error={errorInfo}
-                  onRetry={handleRetry}
+                  onRetry={whichStepFailed !== null ? handleRetry : undefined}
                   onStartOver={handleReset}
                   onOpenSettings={() => setIsSettingsOpen(true)}
                   onDismiss={() => setErrorInfo(null)}
@@ -810,17 +930,21 @@ export function App() {
                     <FileText weight="bold" className="w-4 h-4 text-info shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-ink">
-                        Re-attach your resume file to continue your review
+                        {!hasResumeInput
+                          ? "Re-attach your resume file to continue your review"
+                          : "Add the job posting to continue your review"}
                       </p>
                       <p className="text-xs text-ink-2 leading-relaxed max-w-[65ch]">
-                        Add your resume below, then continue to review the gaps from your previous scan.
+                        {!hasJobInput
+                          ? "Add your resume and job posting below, then continue to review the gaps from your previous scan."
+                          : "Add your resume below, then continue to review the gaps from your previous scan."}
                       </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                     <button
                       type="button"
-                      disabled={resumeFile === null && resumeText.trim().length === 0}
+                      disabled={!hasResumeInput || !hasJobInput}
                       onClick={() => {
                         setMissingSkills(reattachPrompt.missingSkills);
                         setGapItems([]);
@@ -861,6 +985,7 @@ export function App() {
                       setSavedApplicationId(null);
                       setSavedChapterTitle(null);
                     }}
+                    aria-label={`Clear loaded chapter ${savedChapterTitle || "Saved role"}`}
                     className="btn btn-ghost btn-sm min-h-9 shrink-0"
                   >
                     Clear
