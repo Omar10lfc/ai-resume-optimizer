@@ -15,17 +15,17 @@ const components = {
     <h2 className="text-sm font-semibold text-ink mt-5 mb-2 pb-1 border-b border-line" {...props} />
   ),
   h3: (props: React.ComponentProps<"h3">) => (
-    <h3 className="text-xs font-semibold uppercase tracking-wide text-accent mt-4 mb-2" {...props} />
+    <h3 className="text-xs font-semibold text-accent mt-4 mb-2" {...props} />
   ),
   p: (props: React.ComponentProps<"p">) => (
-    <p className="text-xs text-ink-2 leading-relaxed my-2" {...props} />
+    <p className="text-xs text-ink-2 leading-relaxed my-2 [overflow-wrap:anywhere]" {...props} />
   ),
   strong: (props: React.ComponentProps<"strong">) => (
     <strong className="font-semibold text-ink" {...props} />
   ),
   blockquote: (props: React.ComponentProps<"blockquote">) => (
     <blockquote
-      className="border-l-2 border-accent bg-raised/60 pl-3 py-2 my-2 rounded-r-md2 text-2xs text-ink-2 italic"
+      className="border-l-2 border-accent bg-raised/60 pl-3 py-2 my-2 rounded-r-md2 text-2xs text-ink-2 italic [overflow-wrap:anywhere]"
       {...props}
     />
   ),
@@ -36,10 +36,10 @@ const components = {
     <ol className="list-decimal pl-5 my-2 space-y-1.5 text-xs text-ink-2" {...props} />
   ),
   li: (props: React.ComponentProps<"li">) => (
-    <li className="text-xs text-ink-2 leading-relaxed" {...props} />
+    <li className="text-xs text-ink-2 leading-relaxed [overflow-wrap:anywhere]" {...props} />
   ),
   code: (props: React.ComponentProps<"code">) => (
-    <code className="font-mono text-2xs px-1.5 py-0.5 rounded-sm2 bg-raised text-accent border border-line" {...props} />
+    <code className="font-mono text-2xs px-1.5 py-0.5 rounded-sm2 bg-raised text-accent border border-line [overflow-wrap:anywhere]" {...props} />
   ),
   table: (props: React.ComponentProps<"table">) => (
     <div className="overflow-x-auto my-3">
@@ -50,10 +50,10 @@ const components = {
     <th className="text-left font-semibold text-ink border-b border-line-strong px-2 py-1.5" {...props} />
   ),
   td: (props: React.ComponentProps<"td">) => (
-    <td className="text-ink-2 border-b border-line px-2 py-1.5" {...props} />
+    <td className="text-ink-2 border-b border-line px-2 py-1.5 [overflow-wrap:anywhere]" {...props} />
   ),
   a: (props: React.ComponentProps<"a">) => (
-    <a className="text-accent underline underline-offset-2 hover:text-accent-strong" target="_blank" rel="noreferrer" {...props} />
+    <a className="text-accent underline underline-offset-2 hover:text-accent-strong [overflow-wrap:anywhere]" target="_blank" rel="noreferrer" {...props} />
   ),
 };
 

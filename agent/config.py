@@ -114,6 +114,8 @@ OUTPUT_ROOT = (Path(_OUTPUT_ROOT_RAW) if _OUTPUT_ROOT_RAW
                else Path(__file__).resolve().parents[1] / "data" / "artifacts")
 OUTPUT_UPLOAD_DIR = OUTPUT_ROOT / "uploads"
 OUTPUT_RETENTION_HOURS = 24
+# Idempotency keys outlive the 24h artifact/run sweep and realistic retry chains.
+IDEMPOTENCY_RETENTION_HOURS = float(os.environ.get("IDEMPOTENCY_RETENTION_HOURS", 168))
 # Durable session checkpoints (the Dossier study's crash-resilient job store,
 # consumed by graphs._create_checkpointer's SqliteSaver hook): DEFAULTS ON
 # under the gitignored data/ dir, so a server restart no longer loses step

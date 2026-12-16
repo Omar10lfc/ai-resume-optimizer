@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { ArrowDown, ArrowsLeftRight } from "@phosphor-icons/react";
+import { formatInt } from "../lib/format";
 
 /**
  * Before/after view for the rewritten resume (paste mode only: upload mode
@@ -135,14 +136,14 @@ function computeDiff(original: string, optimized: string): DiffRow[] {
 const RemovedRow: React.FC<{ text: string }> = ({ text }) => (
   <div className="flex items-start gap-2 px-3 py-1.5 bg-danger-tint rounded-sm2">
     <ArrowDown weight="bold" className="w-3.5 h-3.5 mt-0.5 text-danger shrink-0 rotate-180" />
-    <span className="text-xs text-ink-2 leading-relaxed line-through decoration-danger/50">{text}</span>
+    <span className="flex-1 min-w-0 text-xs text-ink-2 leading-relaxed line-through decoration-danger/50 [overflow-wrap:anywhere]">{text}</span>
   </div>
 );
 
 const AddedRow: React.FC<{ text: string }> = ({ text }) => (
   <div className="flex items-start gap-2 px-3 py-1.5 bg-ok-tint rounded-sm2">
     <ArrowDown weight="bold" className="w-3.5 h-3.5 mt-0.5 text-ok shrink-0" />
-    <span className="text-xs text-ink leading-relaxed">{text}</span>
+    <span className="flex-1 min-w-0 text-xs text-ink leading-relaxed [overflow-wrap:anywhere]">{text}</span>
   </div>
 );
 
@@ -157,8 +158,8 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
 
   return (
     <div>
-      <p className="text-2xs text-ink-3 mb-3 font-mono">
-        {stats.changed} rewritten · {stats.added} added · {stats.removed} removed
+      <p className="text-2xs text-ink-3 mb-3 font-mono tabular-nums">
+        {formatInt(stats.changed)} rewritten · {formatInt(stats.added)} added · {formatInt(stats.removed)} removed
       </p>
       <div className="space-y-1.5">
         {rows.map((row, idx) => {
@@ -167,11 +168,11 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
               <div key={idx} className="rounded-md2 border border-line overflow-hidden">
                 <div className="flex items-start gap-2 px-3 py-1.5 bg-danger-tint">
                   <span className="w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="text-xs text-ink-2 leading-relaxed line-through decoration-danger/40">{row.before}</span>
+                  <span className="flex-1 min-w-0 text-xs text-ink-2 leading-relaxed line-through decoration-danger/40 [overflow-wrap:anywhere]">{row.before}</span>
                 </div>
                 <div className="flex items-start gap-2 px-3 py-1.5 bg-ok-tint border-t border-line/60">
                   <ArrowsLeftRight weight="bold" className="w-3.5 h-3.5 mt-0.5 text-ok shrink-0" />
-                  <span className="text-xs text-ink leading-relaxed">{row.after}</span>
+                  <span className="flex-1 min-w-0 text-xs text-ink leading-relaxed [overflow-wrap:anywhere]">{row.after}</span>
                 </div>
               </div>
             );
@@ -180,7 +181,7 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
           if (row.type === "added") return <AddedRow key={idx} text={row.text} />;
           return (
             <div key={idx} className="px-3 py-1">
-              <span className="text-xs text-ink-3 leading-relaxed">{row.text}</span>
+              <span className="text-xs text-ink-3 leading-relaxed [overflow-wrap:anywhere]">{row.text}</span>
             </div>
           );
         })}

@@ -59,6 +59,8 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
   failedNode,
 }) => {
   const [now, setNow] = useState(() => Date.now());
+  const [idleExpanded, setIdleExpanded] = useState(false);
+  const [doneExpanded, setDoneExpanded] = useState(false);
   const runStartRef = useRef<number | null>(null);
   const [runStart, setRunStart] = useState<number | null>(null);
   const [lastDuration, setLastDuration] = useState<number | null>(null);
@@ -106,6 +108,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
 
   type NodeState = "completed" | "running" | "pending" | "failed";
   const getNodeState = (nodeId: string): NodeState => {
+    if (failedNode === nodeId) return "failed";
     if (stage === "idle") return "pending";
     if (stage === "step2_done") return "completed";
 
@@ -159,6 +162,42 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
     }
   };
 
+  if ((stage === "idle" && !failedNode && !idleExpanded) || (stage === "step2_done" && !failedNode && !doneExpanded)) {
+    const isDone = stage === "step2_done";
+    return (
+      <div className="panel px-4 py-2.5 mb-5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+          <h2 className="text-xs font-semibold text-ink shrink-0">Agent pipeline</h2>
+          {isDone ? (
+            <>
+              <span className="inline-flex items-center gap-1 text-2xs font-medium text-ok shrink-0">
+                <CheckCircle weight="fill" className="w-3.5 h-3.5" aria-hidden="true" />
+                All 10 stages completed
+              </span>
+              {lastDuration !== null && (
+                <span className="text-2xs font-mono text-ink-3 tabular-nums">
+                  in {formatClock(lastDuration)}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-2xs text-ink-3">
+              10 stages (Step 1 scan → your review → Step 2 rewrite &amp; export)
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => (isDone ? setDoneExpanded(true) : setIdleExpanded(true))}
+          aria-expanded={false}
+          className="btn btn-ghost btn-sm shrink-0"
+        >
+          Show stages
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="panel p-4 mb-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 mb-3.5 border-b border-line">
@@ -168,12 +207,24 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
             {stage === "step2_done"
               ? "All nodes finished"
               : stage === "idle"
-              ? "Runs after you start Step 1"
+              ? failedNode
+                ? "Last run stopped on the highlighted stage"
+                : "Runs after you start Step 1"
               : "Streaming updates as each node starts"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {((stage === "idle" || stage === "step2_done") && !failedNode) && (
+            <button
+              type="button"
+              onClick={() => (stage === "step2_done" ? setDoneExpanded(false) : setIdleExpanded(false))}
+              aria-expanded={true}
+              className="btn btn-ghost btn-sm shrink-0"
+            >
+              Hide stages
+            </button>
+          )}
           {elapsed !== null && (
             <span className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-mono text-ink-2 tabular-nums">
               <Clock weight="bold" className="w-3 h-3 text-ink-3" />
@@ -189,10 +240,10 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
           {statusMessage && (stage === "step1_running" || stage === "step2_running") && (
             <span
               aria-live="polite"
-              className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-mono text-accent max-w-full"
+              title={statusMessage}
+              className="flex items-start gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-mono text-accent max-w-full [overflow-wrap:anywhere]"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0" aria-hidden="true" />
-              <span className="truncate">{statusMessage}</span>
+              <span className="leading-snug">{statusMessage}</span>
             </span>
           )}
           {stale && (
@@ -200,7 +251,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
               role="status"
               className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-warn-tint border border-warn/30 text-2xs text-warn"
             >
-              <CircleNotch weight="bold" className="w-3 h-3" />
+              <CircleNotch weight="bold" className="w-3 h-3 shrink-0" />
               No updates for a while — long documents can take up to ~10 min total
             </span>
           )}
@@ -215,7 +266,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
             <div
               key={node.id}
               aria-current={isRunningNow ? "step" : undefined}
-              className={`p-2.5 rounded-md2 border transition-colors flex flex-col gap-1 ${
+              className={`p-2.5 rounded-md2 border transition-colors flex flex-col gap-1 min-w-0 ${
                 isRunningNow
                   ? "bg-accent-tint border-accent/40"
                   : state === "failed"
@@ -230,6 +281,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
                 {nodeIcon(state, "w-3.5 h-3.5 shrink-0")}
               </div>
               <span
+                title={node.label}
                 className={`text-2xs font-medium truncate ${
                   isRunningNow ? "text-accent font-semibold" : state === "failed" ? "text-danger font-medium" : state === "completed" ? "text-ink" : "text-ink-3"
                 }`}
