@@ -20,7 +20,7 @@ chrome.runtime.onInstalled.addListener(() => {
     }
   });
 
-  console.log("[Background] Job Application Optimizer extension installed.");
+  console.log("[Background] Canto extension installed.");
 });
 
 // Fallback: if setPanelBehavior failed to stick (or a future Chrome change),
@@ -39,25 +39,36 @@ chrome.action?.onClicked?.addListener((tab) => {
 // Relay messages between content script and side panel
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "JOB_EXTRACTED" && message.job) {
+    // Open side panel immediately on the incoming message turn so Chrome
+    // preserves the user-gesture context from the page button click.
+    let opened = false;
+    const openPromise =
+      sender.tab?.id && chrome.sidePanel?.open
+        ? chrome.sidePanel
+            .open({ tabId: sender.tab.id })
+            .then(() => {
+              opened = true;
+            })
+            .catch((err) => {
+              console.warn("[Background] Could not open side panel programmatically:", err);
+            })
+        : Promise.resolve();
+
     // 1. Cache the most recently scraped job
     chrome.storage.local.set({ pendingScrapedJob: message.job }, () => {
-      // 2. Open side panel if tab ID is available
-      if (sender.tab?.id && chrome.sidePanel && chrome.sidePanel.open) {
-        chrome.sidePanel
-          .open({ tabId: sender.tab.id })
-          .catch((err) => console.warn("[Background] Could not open side panel programmatically:", err));
-      }
-
-      // 3. Notify any already-open side panel
+      // 2. Notify any already-open side panel
       chrome.runtime.sendMessage({
         type: "JOB_DETECTED",
         job: message.job,
       }).catch(() => {
         // Ignored if side panel is not yet open
       });
+
+      void openPromise.then(() => {
+        sendResponse({ ok: true, opened });
+      });
     });
 
-    sendResponse({ ok: true });
     return true;
   }
 });

@@ -10,7 +10,7 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const outDir = path.resolve(rootDir, 'extension', 'dist');
 
-console.log('🚀 Building Job Application Optimizer Chrome Extension...');
+console.log('Building Canto Chrome Extension...');
 
 // 1. Clean output directory
 if (existsSync(outDir)) {
@@ -107,5 +107,5 @@ if (existsSync(assetsSrc)) {
   cpSync(assetsSrc, path.join(extensionRoot, 'assets'), { recursive: true });
 }
 
-console.log('✅ Chrome Extension build finished! Output ready at: extension/ and extension/dist/');
+console.log('Canto Chrome Extension build finished! Output ready at: extension/ and extension/dist/');
 

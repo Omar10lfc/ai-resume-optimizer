@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+from agent.prose_guard import scan_prohibited_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -41,3 +43,98 @@ def test_store_assets_present():
     store = ROOT / "extension" / "store"
     for name in ("listing.md", "privacy_policy.md", "promo-tile.png"):
         assert (store / name).is_file(), name
+
+
+def test_privacy_policy_matches_manifest_permissions():
+    manifest_path = ROOT / "extension" / "manifest.json"
+    manifest_raw = manifest_path.read_text(encoding="utf-8")
+    manifest = json.loads(manifest_raw)
+    listing = (ROOT / "extension" / "store" / "listing.md").read_text(
+        encoding="utf-8"
+    )
+    privacy = (ROOT / "extension" / "store" / "privacy_policy.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert manifest["name"] == "Canto"
+    assert manifest["action"]["default_title"] == "Open Canto"
+    desc = manifest["description"].strip()
+    assert 0 < len(desc) <= 132
+    assert set(manifest.get("permissions", [])) == {"sidePanel", "storage"}
+
+    icon_paths = [
+        *manifest.get("icons", {}).values(),
+        *manifest.get("action", {}).get("default_icon", {}).values(),
+    ]
+    assert icon_paths, "expected manifest icon declarations"
+    for rel_path in icon_paths:
+        assert (ROOT / "extension" / rel_path).is_file(), rel_path
+
+    for stale_perm in ("activeTab", "scripting"):
+        assert stale_perm not in privacy, stale_perm
+        assert stale_perm not in listing, stale_perm
+
+    for expected_perm in (
+        "sidePanel",
+        "storage",
+        "content_scripts",
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*/*",
+        "http://*/*",
+    ):
+        assert expected_perm in listing, expected_perm
+        assert expected_perm in privacy, expected_perm
+
+    assert "cantoActiveJob" in privacy
+    assert "cantoActiveSession" in privacy
+
+    assert "Canto" in listing
+    assert "Canto" in privacy
+    for old_brand in ("Job Application Optimizer", "Optimize Resume"):
+        assert old_brand not in manifest_raw, old_brand
+        assert old_brand not in listing, old_brand
+        assert old_brand not in privacy, old_brand
+
+    assert scan_prohibited_terms(manifest["description"]) == []
+    assert scan_prohibited_terms(listing) == []
+    assert scan_prohibited_terms(privacy) == []
+
+
+def test_extension_sources_and_docs_rebranded():
+    content_ts = (ROOT / "extension" / "src" / "content.ts").read_text(
+        encoding="utf-8"
+    )
+    for expected in (
+        "Craft in Canto",
+        "#1B6B50",
+        "#14533E",
+        "#E5A952",
+        "Hide Canto button",
+        "@media (hover: hover) and (pointer: fine)",
+        "position: relative",
+        "scale(0.97)",
+        "Opening Canto...",
+        "Captured. Open Canto side panel",
+    ):
+        assert expected in content_ts, expected
+    for forbidden in ("Optimize Resume", "#0e7490", "\u2014", " \u2013 "):
+        assert forbidden not in content_ts, forbidden
+
+    background_ts = (ROOT / "extension" / "src" / "background.ts").read_text(
+        encoding="utf-8"
+    )
+    assert "[Background] Canto extension installed." in background_ts
+    assert "Job Application Optimizer" not in background_ts
+
+    readme = (ROOT / "extension" / "README.md").read_text(encoding="utf-8")
+    assert "Canto" in readme
+    for forbidden in ("activeTab", "scripting", "Optimize Resume", "\u2014", " \u2013 "):
+        assert forbidden not in readme, forbidden
+    assert scan_prohibited_terms(readme) == []
+
+    build_script = (ROOT / "frontend" / "build_extension.mjs").read_text(
+        encoding="utf-8"
+    )
+    assert "Canto" in build_script
+    assert "Job Application Optimizer" not in build_script

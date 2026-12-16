@@ -1,31 +1,43 @@
-# Privacy Policy — Job Application Optimizer (Chrome Extension)
+# Privacy Policy: Canto (Chrome Extension)
 
-Last updated: 19 November 2026
+Last updated: 16 December 2026
 
 ## What the extension stores locally
-Using `chrome.storage.local` in your browser profile:
+Using `chrome.storage.local` (and `chrome.storage.session` for active run recovery) in your browser profile, Canto stores:
 
-- **Your resume text** (saved draft) and any notes you add for the optimizer.
-- **The last captured job posting** from a job board (title, company, description, URL).
-- **Connection settings**: backend URL, optional basic-auth username/password, optional Groq API key (BYOK), and UI theme/onboarding flags.
+- `savedResumeText`: your saved resume text draft.
+- `pendingUserNotes`: notes you enter for the current run.
+- `pendingScrapedJob`: the most recently captured job posting (title, company, location when available, description, and URL).
+- `uiTheme` and `resumeTheme`: your light or dark appearance preference and resume layout theme.
+- `onboardedAt`: a flag showing whether you completed or skipped initial onboarding.
+- Active run session ID (`cantoActiveSession` in `chrome.storage.session`): used to reconnect to an in-progress or completed run during the current browser session.
+- Active run job context (`cantoActiveJob` in `chrome.storage.session`): stores the active run's job mode, text or URL, and title/company for reload recovery, and clears when you reset the workspace, load a saved chapter into Craft, a stored run fails, is missing, or is superseded, or you close the browser.
+- Connection settings: `backendUrl`, optional basic-auth username and password (`appAuthUser`, `appAuthPass`), and optional Groq API key (`customGroqKey`).
 
-Nothing is stored on our servers by the extension itself. Use **Settings → Forget my data** in the side panel to erase the saved resume, captured posting and onboarding state. Connection settings are deliberately kept — they are not personal data and are needed to reconnect; clear them manually in Settings if you want them gone.
+Nothing is stored on developer-operated servers by the extension itself. Application history and Proof Vault items live on the backend server you configure.
+
+## Deletion and user controls
+- **Settings -> "Forget local data"** (hold for 1.5s or press Enter twice): clears `savedResumeText`, `pendingUserNotes`, `pendingScrapedJob`, `onboardedAt`, and `cantoActiveSession`. (`cantoActiveJob` is not cleared by this button; it clears when you reset the workspace, load a saved chapter into Craft, a stored run fails, is missing, or is superseded, or when you close the browser.) Connection settings (`backendUrl`, basic-auth credentials, and Groq API key) stay intact so you can reconnect; clear those fields manually in Settings if you want them gone.
+- **Settings -> "Delete all server data"** (type `DELETE ALL` to confirm): removes saved application chapters, runs, checkpoints, artifacts, and Proof Vault stories stored on your configured backend server.
 
 ## What is transmitted, and to whom
-- Resume text, the job posting and your notes are sent **only to the backend URL you configure in Settings** (default `http://localhost:8000`) when you start an optimization.
-- Your optional Groq key and basic-auth credentials are sent in request headers to that same backend only.
-- The backend calls the configured LLM provider (Groq by default) to generate the tailored resume and cover letter. Provider-side retention follows that provider's own terms.
+- Resume text, job postings, notes, and any Proof Vault stories you choose to include are sent **only to the backend URL you configure in Settings** (default `http://localhost:8000`) when you run a job check or craft an application.
+- Your optional Groq API key (`X-Groq-Api-Key`) and basic-auth credentials are sent in request headers to that same configured backend only.
+- The backend sends resume and job text (including contact details such as names, emails, and phone numbers unredacted) to the configured model provider (Groq by default) to generate tailored resumes, cover letters, and interview prep. Provider-side retention follows that provider's own terms.
 - **No analytics, advertising, telemetry, or third-party trackers** are included. We do not sell or share your data.
 
 ## Permissions
-- `sidePanel` — the optimizer UI.
-- `activeTab`, `scripting` — the floating "Optimize Resume" button on the job page you are viewing.
-- `storage` — the local persistence listed above.
-- `http://localhost/*`, `http://127.0.0.1/*` — the default local backend, any port.
-- Optional `https://*/*` and `http://*/*` — access to a cloud backend is requested at runtime when you save its URL. The extension installs **without** blanket host access.
+- `sidePanel`: renders the Canto side panel beside the job posting.
+- `storage`: stores your local workspace draft, preferences, captured posting, active session ID, and connection settings in your browser.
+- `content_scripts` (static host matches on LinkedIn, Indeed, Greenhouse, Lever, Workday, and Ashby): displays the dismissible "Craft in Canto" button and reads the visible job posting only when you click it.
+- `http://localhost/*` and `http://127.0.0.1/*`: lets the extension reach your default local backend on any port without a permission prompt.
+- Optional `https://*/*` and `http://*/*`: requested at runtime only when you save a non-local cloud backend URL in Settings. The extension installs without blanket host access.
 
 ## Job board scraping
-The content script reads the visible job description from the page you are on when you click the button. It does not scrape in the background, does not collect browsing history, and does not transmit the page content anywhere except your configured backend.
+The content script checks whether a supported posting is open so it can offer the "Craft in Canto" button, and extracts the visible job title, company, location (when present), description, and URL only when you click the button or trigger capture from the side panel. It does not scrape in the background, collect browsing history, or transmit page content anywhere except your configured backend.
+
+## Changes to this policy
+If Canto changes what it stores, transmits, or requests in permissions, we will update this policy in the repository and update the "Last updated" date above before publishing a new version.
 
 ## Contact
-For questions about this extension, use the project's repository issue tracker.
+For privacy questions or help deleting data, open an issue in the project's repository issue tracker.

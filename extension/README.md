@@ -1,20 +1,20 @@
-# Browser Extension (Chrome, Manifest V3)
+# Canto Browser Extension (Chrome, Manifest V3)
 
-Wraps the existing Vite + React frontend as the extension's **side panel**, adds a
+Wraps the Vite + React frontend as the Canto **side panel**, paired with a
 background service worker and a content-script scraper that captures job
-descriptions from job boards (LinkedIn, Greenhouse, Lever, Indeed, Workday, Ashby
-+ a generic fallback) with one click.
+descriptions from job boards (LinkedIn, Greenhouse, Lever, Indeed, Workday, Ashby,
+plus a generic fallback) in one click.
 
 ```
 extension/
-├── manifest.json          # MV3 spec (sidePanel, storage, activeTab, scripting)
+├── manifest.json          # MV3 spec (sidePanel, storage, least-privilege host permissions)
 ├── src/
 │   ├── background.ts      # Service worker: side panel lifecycle + message relay
-│   ├── content.ts         # Floating "Optimize Resume" button + page messaging
+│   ├── content.ts         # Floating "Craft in Canto" button + page messaging
 │   └── sites.ts           # Per-site CSS selector registry + generic fallback
 ├── index.html / sidepanel.html / background.js / content.js / assets/
 │                          # Build artifacts mirrored from extension/dist (gitignored)
-├── icons/                 # Toolbar + store icons
+├── icons/                 # Toolbar + store icons (Icon 1C Sprout Ribbon)
 └── store/                 # Chrome Web Store assets, listing, privacy policy, smoke checklist
 ```
 
@@ -26,12 +26,12 @@ npm run build:extension      # builds UI + worker + content script, mirrors to e
 npm run typecheck:extension  # type-only check of extension/src (Vite transpiles without checking)
 ```
 
-1. `chrome://extensions` → enable Developer mode
-2. **Load unpacked** → select `extension/` (or `extension/dist/`)
-3. Open any job posting and click the floating **"✦ Optimize Resume"** button,
-   or just click the toolbar icon to open the side panel.
+1. Open `chrome://extensions` and enable Developer mode.
+2. Click **Load unpacked** and select `extension/` (or `extension/dist/`).
+3. Open any job posting and click the floating **"Craft in Canto"** button,
+   or click the Canto toolbar icon to open the side panel.
 
-## Backend connection (Settings ⚙ in the panel header)
+## Backend connection (Settings in the panel header)
 
 - **Backend URL** defaults to `http://localhost:8000`; point it at a cloud
   deployment for hosted use. Server-side CORS accepts extension origins via
@@ -67,27 +67,28 @@ npm run test:extension   # Node fixture tests for sites.ts (no external deps)
 The Node test runner loads `extension/src/sites.ts` with type stripping and a
 small selector-keyed DOM stub: per-board URL matching, selector priority,
 field extraction, upsell-footer stripping, and the generic fallback.
-`tests/test_extension_readiness.py` guards the manifest permission shape.
+`tests/test_extension_readiness.py` guards the manifest permission shape and
+store documentation parity.
 
 `extension/store/` contains the Chrome Web Store submission assets:
 `listing.md` (copy + permission justifications), `privacy_policy.md`,
-`promo-tile.png` (440×280) and two 1280×800 screenshots. The screenshots were
+`promo-tile.png` (440 x 280) and two 1280 x 800 screenshots. The screenshots were
 captured from the built UI with demo data (no real PII). `LINKEDIN_SMOKE.md` is
-the manual checklist for a logged-in Chrome pass — a live LinkedIn fetch cannot
+the manual checklist for a logged-in Chrome pass; a live LinkedIn fetch cannot
 be automated from a headless environment (LinkedIn returns 429 to anonymous
 requests).
 
 ## Verification checklist
 
 - Toolbar click opens the side panel; the floating button opens it and pre-fills
-  the job description (badge: *Imported Job Posting*).
-- Resume text is persisted (`chrome.storage.local` → `savedResumeText`) and
-  restored on next session; cleared text is purged.
+  the job description (badge: *Clipped from <Company>*).
+- Resume text is persisted (`chrome.storage.local` -> `savedResumeText`) and
+  restored on next session; cleared text is purged (or use **Settings -> "Forget local data"**).
 - Step 1 / Step 2 stream over SSE from a live backend; PDF/DOCX artifacts
   resolve against the configured backend URL.
-- Both scroll/button flows degrade to a red banner when the backend is offline
-  (Test Connection in Settings).
+- Both flows show an error banner when the backend is offline
+  (`"Test connection"` in Settings).
 
-> Note: `manifest.json` requires Chrome ≥ 114 (Side Panel API). Re-run
-> `npm run build:extension` after editing `frontend/src/**` — the panel app is
+> Note: `manifest.json` requires Chrome >= 114 (Side Panel API). Re-run
+> `npm run build:extension` after editing `frontend/src/**`; the panel app is
 > built from the frontend sources.

@@ -1,43 +1,47 @@
-# Chrome Web Store listing — Job Application Optimizer
+# Chrome Web Store listing: Canto
 
 ## Store name
-Job Application Optimizer - AI Resume Agent
+Canto
 
-## Short description (≤132 characters)
-Tailor your resume to any job posting, check ATS fit, and export a one-page PDF and cover letter — from a Chrome side panel.
+## Short description (<= 132 characters)
+Craft tailored resumes, cover letters, and interview prep in your own words right beside job postings.
 
 ## Category
 Productivity
 
+## Single purpose statement (for CWS dashboard)
+Captures job postings into a side panel so you can tailor resumes, cover letters, and interview prep from your own experience.
+
 ## Full description
-Optimize your resume for the job you actually want, without leaving the job board.
+Tailor your resume, cover letter, and interview prep to the role in front of you without leaving the job board.
 
-Job Application Optimizer is a Chrome side panel that reads the posting on the page and helps you tailor an existing resume to it. It does not invent experience: missing skills are surfaced as honest gaps, and unevidenced metrics are declined.
+Canto is a Chrome side panel that reads the job posting on your screen and helps you shape an honest application from your real work. Missing skills appear as clear gaps to review, and ungrounded metrics are never added.
 
-What it does
-- One-click capture of job descriptions from LinkedIn, Greenhouse, Lever, Indeed, Workday and Ashby (plus a generic fallback for other boards).
-- Deterministic ATS keyword and requirement matching, with a weighted score and an honest keyword-gap breakdown.
-- AI-assisted resume and cover-letter rewrites grounded in your original resume and any notes you add.
-- One-page PDF + DOCX resume, cover-letter PDF, and LaTeX source you can keep editing.
-- Before/after diff, bullet-impact and provenance views, application history, and artifact re-download.
+What you can do
+- Capture job postings in one click from LinkedIn, Greenhouse, Lever, Indeed, Workday, and Ashby, or paste a link or description from any other site.
+- Check requirement fit before writing: see what the role asks for, review gaps honestly, and confirm real experience or add context notes.
+- Craft your application: export a tailored one-page PDF, DOCX, and editable LaTeX resume, generate a short cover letter, and inspect the authorship provenance view to see what changed and why.
+- Track your Journey: save application chapters across stages, spot recurring field gaps across roles, re-download past PDFs, and open an interview pocket card with tailored talking points and STAR stories.
+- Reuse your Vault: save Proof Vault stories once and pull matching examples into future applications.
 
-Privacy by design
-- Resume text, the captured posting and your settings are stored locally in your browser (chrome.storage.local).
-- Data is sent only to the backend URL you configure — localhost by default, or a cloud server you choose. No analytics, no ads, no data sale.
-- Use Settings → "Forget my data" to erase the saved resume, captured posting and onboarding state.
-- Host access for a cloud backend is opt-in: Chrome asks for it when you save the URL. The extension has no blanket https access.
+Privacy and control
+- Your saved resume draft, notes, captured posting, and settings stay stored locally in your browser.
+- Data is sent only to the backend URL you configure (localhost by default, or a hosted server you choose). There are no ads, no analytics, and no data sale.
+- Hold Settings -> "Forget local data" to clear your saved resume, notes, captured posting, active session, and onboarding flag while keeping connection settings.
+- Use Settings -> "Delete all server data" (confirm with DELETE ALL) to remove saved chapters, runs, checkpoints, artifacts, and Proof Vault stories from your backend.
+- Cloud host access is opt-in: Chrome asks for permission only when you save a remote server URL. The extension installs without blanket web access.
 
 Before installing
-You need a running backend (see the project README) or a hosted deployment, and a Groq API key. You can use your own key (BYOK); it is stored locally and sent only to your backend.
+You need a running Canto backend (local or hosted) and a Groq API key. You can enter your own key (BYOK) in Settings; it stays in browser storage and is sent only to your configured backend.
 
 ## Assets
-- `promo-tile.png` — 440 × 280 store tile.
-- `screenshot-1.png` — the optimizer input view, shared web/extension React UI with demo data (1280 × 800).
-- `screenshot-2.png` — the connection settings modal from the same build (1280 × 800).
+- `promo-tile.png` (440 x 280): Canto store tile.
+- `screenshot-1.png` (1280 x 800): Canto Craft workspace view with demo data.
+- `screenshot-2.png` (1280 x 800): Canto settings dialog showing backend connection and data controls.
 
 ## Permission justification (for the store review form)
-- `sidePanel`: renders the optimizer UI beside the job posting.
-- `activeTab`, `scripting`: inject the floating "Optimize Resume" button on the job page you are viewing.
-- `storage`: persists your resume draft, settings and captured posting locally.
-- `http://localhost/*`, `http://127.0.0.1/*`: the default local backend (any port).
-- Optional `https://*/*`, `http://*/*`: only requested when you configure a cloud backend, so the installed extension has no broad host access by default.
+- `sidePanel`: renders the Canto workspace beside the job posting.
+- `content_scripts` (static host matches on the 6 supported job boards): adds the dismissible "Craft in Canto" trigger and reads the job posting only when you click it.
+- `storage`: persists your resume draft, notes, preferences, settings, and captured posting locally.
+- `http://localhost/*`, `http://127.0.0.1/*`: reaches the default local backend on any port.
+- Optional `https://*/*`, `http://*/*`: requested only when you configure a cloud backend, so the installed extension has no broad host access by default.

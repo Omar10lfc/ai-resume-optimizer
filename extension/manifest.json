@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Job Application Optimizer - AI Resume Agent",
+  "name": "Canto",
   "version": "2.0.0",
-  "description": "Tailor your resume, pass ATS gates, and generate cover letters directly on job boards.",
+  "description": "Craft tailored resumes, cover letters, and interview prep in your own words right beside job postings.",
   "minimum_chrome_version": "114",
   "icons": {
     "16": "icons/icon16.png",
@@ -10,7 +10,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open Resume Optimizer",
+    "default_title": "Open Canto",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -42,9 +42,7 @@
   ],
   "permissions": [
     "sidePanel",
-    "activeTab",
-    "storage",
-    "scripting"
+    "storage"
   ],
   "host_permissions": [
     "http://localhost/*",
