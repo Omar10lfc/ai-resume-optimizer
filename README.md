@@ -218,24 +218,6 @@ Where the app stores things (all under `data/`, which is gitignored):
 
 ---
 
-## ☁️ Deploy to Hugging Face Spaces
-
-> These steps deploy the **legacy Gradio `app.py`** (the Space currently serves it). The FastAPI + frontend path targets a single-container deploy (uvicorn serving the built frontend) — tracked in the roadmap.
-
-1. Create a new **Gradio** Space on [huggingface.co/new-space](https://huggingface.co/new-space)
-2. Push your code to the Space repository
-3. Add your API keys as **Secrets** (Settings → Repository Secrets):
-   - `GROQ_API_KEY`
-   - `LANGCHAIN_TRACING_V2` = `true`
-   - `LANGCHAIN_ENDPOINT` = `https://api.smith.langchain.com`
-   - `LANGCHAIN_API_KEY`
-   - `LANGCHAIN_PROJECT` = `resume-optimizer`
-4. The Space will auto-build and deploy
-
-> **Note:** You do NOT need a Hugging Face token for this — Secrets work like environment variables inside the Space.
-
----
-
 ## LangSmith Tracing
 
 When enabled, every pipeline run is traced with full visibility into:
