@@ -118,7 +118,7 @@ def analyze(runs: list[dict], project_name: str | None = None) -> str:
         f"**Project:** {label}"
         f"  \n**Span:** {_fmt_ts(runs[0].get('start_time')) if runs else '-'}"
         f" -> {_fmt_ts(max(runs, key=lambda r: r.get('start_time') or '').get('start_time')) if runs else '-'}"
-        f"  \n**Wall-clock covered:** {span.total_seconds() / 3600:.1f} h" if span else "",
+        + (f"  \n**Wall-clock covered:** {span.total_seconds() / 3600:.1f} h" if span else ""),
         "",
         f"**Total runs:** {len(runs)} ({len(llm_runs)} LLM, {len(error_runs)} errored)"
         f"  \n**Traces:** {len(traces)}"

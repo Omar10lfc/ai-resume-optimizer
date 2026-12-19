@@ -461,7 +461,7 @@ def _full_rewrite(state: AgentState, *, node_label: str, version_key: str,
                 if (
                     getattr(retry_answer, "sections", None)
                     and retry_assembled.strip()
-                    and retry_assembled.strip() != base_content.strip()
+                    and " ".join(retry_assembled.split()) != " ".join(base_content.split())
                     and len(retry_warnings) <= len(assembly_warnings)
                     and len(retry_hits) < len(first_hits)
                 ):

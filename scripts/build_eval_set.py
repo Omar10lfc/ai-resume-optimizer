@@ -46,8 +46,7 @@ def main() -> None:
     load_dotenv(ROOT / ".env")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--project",
-                        default=os.environ.get("LANGCHAIN_PROJECT",
-                                               "resume-optimizer"))
+                        default=os.environ.get("LANGCHAIN_PROJECT") or "resume-optimizer")
     parser.add_argument("--limit", type=int, default=50,
                         help="max root runs to fetch (newest first)")
     parser.add_argument("--window-days", type=int, default=400,

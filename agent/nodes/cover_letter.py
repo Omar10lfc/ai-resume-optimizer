@@ -1,4 +1,6 @@
 """NODE 5: Cover Letter - generates tailored cover letter."""
+from collections.abc import Sequence
+
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from ..llm_gateway import default_gateway
 from ..ats import _job_brief
@@ -27,15 +29,17 @@ def _repair_cover_paragraphs(
     cleaned_letter: str,
     denied: set[str],
     evidence: str,
-) -> str:
+    exempt_texts: Sequence[str] = (),
+) -> tuple[str, list[str]]:
     """Smooths body paragraphs shrunk or left single-sentence by sentence removal,
     ensuring repaired prose never reintroduces denied tools or whole-letter echoes."""
     orig_paras = [p.strip() for p in (original_letter or "").split("\n\n") if p.strip()]
     clean_paras = [p.strip() for p in (cleaned_letter or "").split("\n\n") if p.strip()]
     if not clean_paras:
-        return cleaned_letter
+        return cleaned_letter, []
     denied_str = ", ".join(sorted(denied)[:30]) if denied else "(none)"
     repaired_out: list[str] = []
+    repair_dash_hits: list[str] = []
     for idx, para in enumerate(clean_paras):
         low = para.lower()
         # Leave greeting and sign-off untouched
@@ -75,7 +79,8 @@ def _repair_cover_paragraphs(
                     ],
                     label="cover-letter-repair",
                 )
-                cand = _tame_unicode_bullets(_strip_code_fences(ans.text)).strip()
+                raw_cand = _strip_code_fences(ans.text).strip()
+                cand = _tame_unicode_bullets(raw_cand).strip()
                 cand_low = cand.lower()
                 if (
                     cand
@@ -86,12 +91,50 @@ def _repair_cover_paragraphs(
                     cand_clean, cand_rem = remove_sentences_naming_tools(
                         cand, denied, stage="cover letter repair")
                     if cand_clean.strip() and not cand_rem and not find_unevidenced_metric_claims(cand_clean, evidence):
+                        for hit in scan_prohibited_terms(raw_cand, exempt_texts=exempt_texts):
+                            if hit in (EM_DASH_LABEL, SPACED_EN_DASH_LABEL) and hit not in repair_dash_hits:
+                                repair_dash_hits.append(hit)
                         repaired_out.append(cand_clean.strip())
                         continue
             except Exception:
                 pass
         repaired_out.append(para)
-    return "\n\n".join(repaired_out)
+    return "\n\n".join(repaired_out), repair_dash_hits
+
+
+def _raw_dash_hits_from_untouched(
+    raw_unnormalized: str,
+    raw_letter: str,
+    final_letter: str,
+    exempt_texts: Sequence[str],
+) -> list[str]:
+    """Scan only untouched paragraphs' raw text for em/spaced en dashes."""
+    raw_paras = [p.strip() for p in raw_unnormalized.split("\n\n") if p.strip()]
+    tamed_paras = [p.strip() for p in raw_letter.split("\n\n") if p.strip()]
+    final_paras = [p.strip() for p in final_letter.split("\n\n") if p.strip()]
+    if len(raw_paras) != len(tamed_paras):
+        return []
+    pairs = list(zip(tamed_paras, raw_paras))
+    if len(final_paras) == len(pairs):
+        untouched_raw = [
+            raw_p for final_p, (tamed_p, raw_p) in zip(final_paras, pairs)
+            if final_p == tamed_p
+        ]
+    else:
+        cursor = 0
+        untouched_raw = []
+        for final_p in final_paras:
+            for idx in range(cursor, len(pairs)):
+                if final_p == pairs[idx][0]:
+                    untouched_raw.append(pairs[idx][1])
+                    cursor = idx + 1
+                    break
+    hits: list[str] = []
+    for raw_p in untouched_raw:
+        for hit in scan_prohibited_terms(raw_p, exempt_texts=exempt_texts):
+            if hit in (EM_DASH_LABEL, SPACED_EN_DASH_LABEL) and hit not in hits:
+                hits.append(hit)
+    return hits
 
 
 def _build_cover_letter_prompt(state: AgentState, denied_block: str = "") -> str:
@@ -226,7 +269,15 @@ def cover_letter_node(state: AgentState):
         prevention_failures.append({"stage": "cover_letter", "terms": removed_tools})
         _safe_print(f"   [Integrity] prompt_prevention_failure (cover_letter): "
                     f"removed {len(removals)} sentence(s)")
-        letter = _repair_cover_paragraphs(raw_letter, letter, denied, evidence)
+        letter, repair_dash_hits = _repair_cover_paragraphs(
+            raw_letter, letter, denied, evidence, exempt_texts=exempt_texts)
+        dash_hits = _raw_dash_hits_from_untouched(
+            raw_unnormalized, raw_letter, letter, exempt_texts)
+        for hit in repair_dash_hits:
+            if hit not in dash_hits:
+                dash_hits.append(hit)
+    else:
+        dash_hits = [h for h in raw_hits if h in (EM_DASH_LABEL, SPACED_EN_DASH_LABEL)]
     letter_metrics = find_unevidenced_metric_claims(letter, evidence)
     if letter_metrics:
         _safe_print(f"   [Integrity] Unevidenced metric claims in cover "
@@ -242,8 +293,8 @@ def cover_letter_node(state: AgentState):
     if prevention_failures:
         out["prompt_prevention_failures"] = prevention_failures
     remaining = scan_prohibited_terms(letter, exempt_texts=post_exempt_texts)
-    for hit in raw_hits:
-        if hit in (EM_DASH_LABEL, SPACED_EN_DASH_LABEL) and hit not in remaining:
+    for hit in dash_hits:
+        if hit not in remaining:
             remaining.append(hit)
     if remaining:
         out["prose_guard_hits"] = [{"stage": "cover_letter", "terms": remaining}]

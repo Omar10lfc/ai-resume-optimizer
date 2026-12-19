@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Literal, Protocol, TypeVar
 
 from agent import config as agent_config
-from agent.db_utils import ensure_db_migrations
+from agent.db_utils import checkpoint_wal, ensure_db_migrations
 
 _T = TypeVar("_T")
 
@@ -360,14 +360,6 @@ def _gap_matches_proof(
     )
 
 
-def _checkpoint_wal(conn: sqlite3.Connection) -> None:
-    """Flush WAL frames cleanly before closing instead of unlinking live sidecars."""
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except sqlite3.OperationalError:
-        pass
-
-
 def _default_begin_write(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
 
@@ -678,7 +670,7 @@ class WorkspaceStore:
                     tuple(sessions),
                 )
                 n = cur.rowcount
-            _checkpoint_wal(conn)
+            checkpoint_wal(conn)
         finally:
             conn.close()
         return n
@@ -690,7 +682,7 @@ class WorkspaceStore:
                 cur = conn.execute("DELETE FROM runs")
                 conn.execute("DELETE FROM idempotency_keys")
                 n = cur.rowcount
-            _checkpoint_wal(conn)
+            checkpoint_wal(conn)
         finally:
             conn.close()
         return n
@@ -1169,7 +1161,7 @@ class WorkspaceStore:
                 with conn:
                     cur = conn.execute("DELETE FROM applications")
                 n = cur.rowcount
-                _checkpoint_wal(conn)
+                checkpoint_wal(conn)
             finally:
                 conn.close()
             return n
@@ -1483,7 +1475,7 @@ class WorkspaceStore:
                     )
                 deleted = bool(cur.rowcount and cur.rowcount > 0)
                 if deleted:
-                    _checkpoint_wal(conn)
+                    checkpoint_wal(conn)
             finally:
                 conn.close()
             return deleted
@@ -1501,7 +1493,7 @@ class WorkspaceStore:
                 with conn:
                     cur = conn.execute("DELETE FROM proof_items")
                 n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
-                _checkpoint_wal(conn)
+                checkpoint_wal(conn)
             finally:
                 conn.close()
             return int(n)
@@ -1608,7 +1600,7 @@ class WorkspaceStore:
                 artifact_paths = _parse_artifact_paths(row["artifact_paths"])
                 with conn:
                     conn.execute("DELETE FROM applications WHERE id = ?", (app_id,))
-                _checkpoint_wal(conn)
+                checkpoint_wal(conn)
             finally:
                 conn.close()
             self.delete_run_sessions(sessions)

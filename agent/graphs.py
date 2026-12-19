@@ -1,5 +1,4 @@
 """LangGraph construction: should_continue routing, shared graph wiring, and compiled graphs."""
-import sqlite3
 
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
@@ -18,7 +17,7 @@ from .nodes import (
     pdf_exporter_node,
 )
 from .ats_assessment import evaluate_polish_gate as _evaluate_polish_gate
-from .db_utils import ensure_db_migrations
+from .db_utils import checkpoint_wal, ensure_db_migrations
 from .helpers import _safe_print
 
 
@@ -119,13 +118,6 @@ agent_app = interactive_workflow.compile(
 )
 
 
-def _checkpoint_wal(conn) -> None:
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except sqlite3.OperationalError:
-        pass
-
-
 def delete_checkpoint_threads(sessions: list[str]) -> int:
     """Deletes the durable checkpoint/writes rows for the given sessions
     (thread_ids) - Item 7 complete delete. No-op when the checkpointer is
@@ -155,7 +147,7 @@ def delete_checkpoint_threads(sessions: list[str]) -> int:
                 tuple(sessions))
             n += cur.rowcount
     if conn is not None:
-        _checkpoint_wal(conn)
+        checkpoint_wal(conn)
     return n
 
 
@@ -168,5 +160,5 @@ def delete_all_checkpoint_threads() -> int:
     with conn:
         n = conn.execute("DELETE FROM checkpoints").rowcount
         n += conn.execute("DELETE FROM writes").rowcount
-    _checkpoint_wal(conn)
+    checkpoint_wal(conn)
     return n

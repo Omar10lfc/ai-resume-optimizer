@@ -7,6 +7,14 @@ import time
 from pathlib import Path
 
 
+def checkpoint_wal(conn: sqlite3.Connection) -> None:
+    """Flush WAL frames cleanly before closing instead of unlinking live sidecars."""
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.OperationalError:
+        pass
+
+
 def remove_wal_residue(db_path) -> list[Path]:
     """Best-effort removal of -wal/-shm files of a closed SQLite store.
 

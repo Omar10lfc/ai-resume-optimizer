@@ -161,7 +161,7 @@ def test_anti_slop_rules_present_in_cover_letter_and_interview_prep_prompts():
             return AIMessage(content="I built the Python ingestion pipeline and cut runtime by 40%. We deployed it across three services.")
 
     with use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=CapturingFastLLM()))):
-        repaired = _repair_cover_paragraphs(
+        repaired, repair_dash_hits = _repair_cover_paragraphs(
             original_letter="Dear Hiring Manager,\n\nI used n8n and built the Python pipeline cutting runtime by 40% across services.\n\nSincerely,\nJane",
             cleaned_letter="Dear Hiring Manager,\n\nBuilt the Python pipeline.\n\nSincerely,\nJane",
             denied={"n8n"},
@@ -173,6 +173,7 @@ def test_anti_slop_rules_present_in_cover_letter_and_interview_prep_prompts():
     assert "buzzword" in rp_low
     assert "em-dash" in rp_low
     assert "40%" in repaired
+    assert repair_dash_hits == []
 
     ip_prompt = _build_interview_prep_prompt(state)
     ip_low = ip_prompt.lower()

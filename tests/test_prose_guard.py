@@ -162,7 +162,7 @@ def test_improver_and_cover_letter_retry_once_and_keep_better_result():
                                 id="Experience",
                                 body=(
                                     "**Software Engineer** | Acme Corp | 2022-2025\n"
-                                    "- Built FastAPI services cutting p95 latency by 25%."
+                                    "- Shipped FastAPI services cutting p95 latency by 25%."
                                 ),
                             )
                         ]
@@ -186,7 +186,7 @@ def test_improver_and_cover_letter_retry_once_and_keep_better_result():
     assert improver_labels == ["improver", "improver-prose-retry"]
     assert "spearheaded" in improver_prompts[1].lower()
     assert "leveraged" in improver_prompts[1].lower()
-    assert "Built FastAPI services" in imp_out["optimized_resume"]
+    assert "Shipped FastAPI services" in imp_out["optimized_resume"]
     assert "spearheaded" not in imp_out["optimized_resume"].lower()
     assert "leveraged" not in imp_out["optimized_resume"].lower()
     assert not imp_out.get("prose_guard_hits")
@@ -551,3 +551,84 @@ def test_improver_rejects_empty_verbatim_or_warning_heavy_retry_and_exempts_tame
         gw_out = improver_node(_improver_state(resume_text=unicode_source))
     assert labels == ["improver"]
     assert not gw_out.get("prose_guard_hits")
+
+
+def test_improver_rejects_by_section_verbatim_retry_ignoring_whitespace():
+    out, _, labels = _run_improver_script([
+        ImproverOutput(sections=[ImproverSection(
+            id="Experience",
+            body=(
+                "**Software Engineer** | Acme Corp | 2022-2025\n"
+                "- Spearheaded FastAPI services cutting p95 latency by 25%."
+            ),
+        )]),
+        ImproverOutput(sections=[
+            ImproverSection(
+                id="Professional Summary",
+                body="Backend engineer building Python services and data pipelines.",
+            ),
+            ImproverSection(
+                id="Experience",
+                body=(
+                    "**Software Engineer** | Acme Corp | 2022-2025\n"
+                    "- Built FastAPI services cutting p95 latency by 25%."
+                ),
+            ),
+        ]),
+    ])
+    assert labels == ["improver", "improver-prose-retry"]
+    assert "Spearheaded FastAPI services" in out["optimized_resume"]
+    assert out["prose_guard_hits"] == [{"stage": "improver", "terms": ["spearheaded"]}]
+
+
+def test_cover_letter_tracks_dashes_across_tool_removal_and_repair():
+    k8s_job = BASE_JOB + "Experience with Kubernetes required.\n"
+
+    # (a) Em dash exclusively inside a removed unevidenced-tool sentence is not reported.
+    removed_responses = [
+        (
+            "Dear Hiring Manager,\n\n"
+            "I built FastAPI services at Acme Corp cutting p95 latency by 25%.\n\n"
+            "I also deployed Kubernetes\u2014scaling clusters daily.\n\n"
+            "Sincerely,\nAlex"
+        ),
+    ]
+    idx_a = {"n": 0}
+
+    class RemovedDashFast:
+        def invoke(self, messages):
+            item = removed_responses[min(idx_a["n"], len(removed_responses) - 1)]
+            idx_a["n"] += 1
+            return AIMessage(content=item)
+
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=RemovedDashFast()))):
+        out_a = cover_letter_node(_cover_state(job_text=k8s_job))
+    assert out_a["cover_letter_unevidenced_tools"] == ["Kubernetes"]
+    assert not out_a.get("prose_guard_hits")
+
+    # (b) Em dash introduced by _repair_cover_paragraphs is reported.
+    repair_calls: list[str] = []
+
+    class RepairDashFast:
+        def invoke(self, messages):
+            repair_calls.append(str(messages[-1].content))
+            if len(repair_calls) == 1:
+                return AIMessage(
+                    content=(
+                        "Dear Hiring Manager,\n\n"
+                        "I deployed Kubernetes clusters in production every day. I built FastAPI services.\n\n"
+                        "Sincerely,\nAlex"
+                    )
+                )
+            return AIMessage(
+                content=(
+                    "I built FastAPI services at Acme Corp\u2014cutting p95 latency by 25% "
+                    "for production teams."
+                )
+            )
+
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(fast=RepairDashFast()))):
+        out_b = cover_letter_node(_cover_state(job_text=k8s_job))
+    assert len(repair_calls) == 2
+    assert out_b["cover_letter_unevidenced_tools"] == ["Kubernetes"]
+    assert out_b["prose_guard_hits"] == [{"stage": "cover_letter", "terms": [EM_DASH_LABEL]}]

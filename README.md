@@ -17,7 +17,7 @@ A LangGraph-based resume, cover letter, and interview prep workspace with a Reac
 | **Hardened ATS Matching** | Synonym-aware, stem-based, weighted keyword matching with tier scoring (tools 3×, concepts 2×, general 1×) |
 | **Semantic Verification** | Fast LLM pass reclassifies "missing" keywords that are expressed under different wording (e.g. JD says "ETL orchestration", resume says "built Airflow pipelines") |
 | **Hallucination Guard** | Post-processing filter that strips fabricated sections (affiliations, certifications) not in the original resume |
-| **Tailored Cover Letter** | Hook-driven professional prose (250-400 words) connecting the job's top requirement to real resume achievements with metrics — cliché openers ("I am writing to apply") and passive closings are banned; tables/bullets forbidden |
+| **Tailored Cover Letter** | Hook-driven professional prose (180-300 words) connecting the job's top requirement to real resume achievements with metrics — cliché openers ("I am writing to apply") and passive closings are banned; tables/bullets forbidden |
 | **Interview Prep** | 7 targeted interview questions based on your real resume gaps and the role, plus a STAR story bank built from your strongest bullets, a tailored "Tell me about yourself" pitch, and questions to ask the interviewer |
 | **PDF Export** | Generates a tailored Cover Letter (PDF) and exports the resume as **PDF + DOCX (.tex source)** via a bundled LaTeX template — with automatic HTML→PDF fallback |
 | **Browser Extension (MV3)** | Chrome **Side Panel** AI assistant on job boards — one-click JD capture from LinkedIn/Greenhouse/Lever/Indeed/Workday/Ashby (+ generic fallback), persistent resume profile, configurable backend, **BYO Groq key** (`X-Groq-Api-Key` honored per request) — see [extension/README.md](extension/README.md) |
@@ -307,7 +307,7 @@ In a test run, the agent handled a "Junior" resume applying for a Data Scientist
 │   ├── ats.py                #   Full ATS engine (keyword extraction, stemming, tiers, scoring, _job_brief)
 │   ├── url_fetch.py          #   URL validation, SSRF protection, document loading (PDF & DOCX)
 │   ├── latex_render.py       #   Markdown → LaTeX template → PDF (pdflatex) / DOCX (pandoc)
-│   ├── graphs.py             #   should_continue routing, full_app & agent_app graph definitions
+│   ├── graphs.py             #   should_continue routing and agent_app graph definition
 │   ├── templates/            #   Bundled LaTeX resume template
 │   │   └── resume_template.tex # Jake Gutierrez single-page template
 │   └── nodes/                #   Graph node implementations
@@ -1303,7 +1303,7 @@ For self-hosted Docker or single-container deployments, the pipeline includes th
 
 ### 2. Continuous Background Disk Cleaner (`start_background_cleanup`)
 * **Why it's needed:** Over long uptimes, per-request output directories (`data/artifacts/<uuid>`) and uploads accumulate PDFs, `.tex` source files, and temporary artifacts. Startup-only cleanups do not bound disk growth on continuously running processes.
-* **Impact:** A background daemon thread runs every 6 hours (configurable via `CLEANUP_INTERVAL_SECONDS`) to purge request directories older than the retention window (`OUTPUT_RETENTION_HOURS = 24`) without blocking request handlers or needing external cron jobs.
+* **Impact:** A background daemon thread runs every 6 hours (configurable via `CLEANUP_INTERVAL_SECONDS`) to purge request directories older than the retention window (`OUTPUT_RETENTION_HOURS = 24`) and run `_sweep_orphaned_uploads` for expired upload files without blocking request handlers or needing external cron jobs.
 
 ### 3. Durable Checkpoint Persistence (`_create_checkpointer`)
 * **Why it's needed:** The human-in-the-loop breakpoint parks between Step 1 (scan) and Step 2 (resume). In-memory checkpoints lose parked step state across server restarts.
@@ -1319,7 +1319,7 @@ For self-hosted Docker or single-container deployments, the pipeline includes th
 ### Next Steps (Roadmap)
 
 1. **Interactive Resume Diff & Comparison View** *(SHIPPED in `DiffView.tsx`)*: Side-by-side viewer in the web UI highlighting added technical skills and rewritten bullets alongside before/after ATS score comparison.
-2. **Advanced ATS Diagnostics & Google XYZ Bullet Impact Scorer**: Categorized hard vs. soft skill breakdown and Google XYZ formula audit (`Accomplished [X] as measured by [Y] by doing [Z]`) with active verb recommendations.
+2. **Advanced ATS Diagnostics & Google XYZ Bullet Impact Scorer** *(Google XYZ Bullet Impact Scorer SHIPPED in `agent/bullet_impact.py`)*: Categorized hard vs. soft skill breakdown and Google XYZ formula audit (`Accomplished [X] as measured by [Y] by doing [Z]`) with active verb recommendations.
 3. **Multi-Provider LLM & Local Model Support** *(SHIPPED via `LLM_BASE_URL` and `LLM_PROVIDER`)*: `LLM_PROVIDER=groq | openai | anthropic | openai-compatible` dispatches through `init_chat_model` with per-provider tier defaults, key-field and timeout wiring, health checks, and retryables. The 3-tier fallback ladder stays within one vendor; `LLM_BASE_URL` with `openai-compatible` supports local Ollama or LM Studio servers without an API key.
 4. **Multi-language support**: Per-language stopwords and stemmers (Snowball covers ~15 languages) plus a prompt language parameter.
 

@@ -694,3 +694,16 @@ def test_vault_rejects_source_app_id_above_sqlite_int64(isolated_env):
     )
     assert r_patch.status_code == 422
     assert r_patch.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_path_ids_reject_above_sqlite_int64(isolated_env):
+    client = isolated_env["client"]
+    overflow_id = 1 << 63
+
+    r_get_app = client.get(f"/api/v1/applications/{overflow_id}")
+    assert r_get_app.status_code == 422
+    assert r_get_app.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    r_del_vault = client.delete(f"/api/v1/vault/{overflow_id}")
+    assert r_del_vault.status_code == 422
+    assert r_del_vault.json()["error"]["code"] == "VALIDATION_ERROR"

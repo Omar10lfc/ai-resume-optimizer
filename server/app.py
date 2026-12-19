@@ -999,7 +999,7 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/api/v1/applications/{app_id}", response_model=ApplicationDetailResponse)
-    def get_application(app_id: int = FastAPIPath(..., ge=1)) -> dict:
+    def get_application(app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT)) -> dict:
         """One application: public evidence texts plus every recorded run
         (newest first, result payloads parsed) - omits internal hashes."""
         row = default_workspace_store().get_application(app_id)
@@ -1012,7 +1012,7 @@ def create_app() -> FastAPI:
     @app.patch("/api/v1/applications/{app_id}", response_model=ApplicationSummaryResponse)
     def update_application(
         payload: UpdateApplicationRequest,
-        app_id: int = FastAPIPath(..., ge=1),
+        app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
     ) -> dict:
         """Update an application's stage and/or personal note."""
         store = default_workspace_store()
@@ -1027,7 +1027,7 @@ def create_app() -> FastAPI:
         return row
 
     @app.delete("/api/v1/applications/{app_id}", response_model=DeleteApplicationResponse)
-    def delete_application(app_id: int = FastAPIPath(..., ge=1)) -> dict:
+    def delete_application(app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT)) -> dict:
         store = default_workspace_store()
         _require_profile_enabled(store)
         if not store.delete_application(app_id):
@@ -1082,7 +1082,7 @@ def create_app() -> FastAPI:
     @app.patch("/api/v1/vault/{item_id}", response_model=ProofItemResponse)
     def update_vault_item(
         payload: ProofItemUpdateRequest,
-        item_id: int = FastAPIPath(..., ge=1),
+        item_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
     ) -> dict:
         """Partially update an existing Proof Vault story."""
         store = default_workspace_store()
@@ -1106,7 +1106,7 @@ def create_app() -> FastAPI:
         return row
 
     @app.delete("/api/v1/vault/{item_id}", response_model=DeleteProofItemResponse)
-    def delete_vault_item(item_id: int = FastAPIPath(..., ge=1)) -> dict:
+    def delete_vault_item(item_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT)) -> dict:
         """Delete one Proof Vault story."""
         store = default_workspace_store()
         _require_profile_enabled(store)
@@ -1138,8 +1138,8 @@ def create_app() -> FastAPI:
     @app.get("/api/v1/applications/{app_id}/runs/{run_id}/artifacts/{kind}")
     def regenerate_run_artifact(
         kind: str,
-        app_id: int = FastAPIPath(..., ge=1),
-        run_id: int = FastAPIPath(..., ge=1),
+        app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+        run_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
     ) -> FileResponse:
         export_key = _REGENERATE_KINDS.get(kind)
         if export_key is None:

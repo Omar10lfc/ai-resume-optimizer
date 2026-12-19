@@ -37,7 +37,6 @@ sys.path.insert(0, str(ROOT))
 from agent.tracing import _redact_pii  # noqa: E402
 
 OUT_DIR = ROOT / "langsmith_export"
-PROJECT_NAME_DEFAULT = os.environ.get("LANGCHAIN_PROJECT", "resume-optimizer")
 
 # Uppercase SmithDB v2 field names. Progressive fallback lists in case a field
 # is not supported by the deployed backend version.
