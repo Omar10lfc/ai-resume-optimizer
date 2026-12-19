@@ -545,3 +545,280 @@ def test_journey_insights_aggregates_non_archived_including_rejected(tmp_path):
     assert by_skill["terraform"]["covered_in_vault"] is False
     assert "rust" not in by_skill
     assert "graphql" not in by_skill
+
+
+def test_delete_run_sessions_purges_matching_idempotency_keys_and_guards_bad_json(tmp_path):
+    store = _make_store(tmp_path)
+    store.start_run("sess-del", "done")
+    store.start_run("sess-keep", "done")
+    claim_del = store.claim_idempotency_key("k-del", "step2", "h1")
+    assert claim_del.status == "acquired"
+    store.complete_idempotency_key("k-del", {"session": "sess-del", "optimized_resume": "PRIVATE"})
+    claim_keep = store.claim_idempotency_key("k-keep", "step2", "h2")
+    assert claim_keep.status == "acquired"
+    store.complete_idempotency_key("k-keep", {"session": "sess-keep", "optimized_resume": "KEEP"})
+
+    # Malformed response_json must never crash deletion.
+    conn = store.connect_runs()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO idempotency_keys(key, endpoint, request_hash, state, response_json, error_message, created_at, updated_at, expires_at)"
+                " VALUES ('k-bad', 'step2', 'h3', 'succeeded', 'not-json', '', 0, 0, ?)",
+                (time.time() + 3600,),
+            )
+    finally:
+        conn.close()
+
+    assert store.delete_run_sessions(["sess-del"]) == 1
+
+    conn = store.connect_runs()
+    try:
+        keys = {r[0] for r in conn.execute("SELECT key FROM idempotency_keys")}
+    finally:
+        conn.close()
+    assert keys == {"k-keep", "k-bad"}
+    assert not Path(str(tmp_path / "runs.sqlite3") + "-wal").exists()
+    assert not Path(str(tmp_path / "runs.sqlite3") + "-shm").exists()
+
+
+def test_delete_artifact_dirs_rejects_traversal_empty_and_trailing_artifacts(tmp_path):
+    store = _make_store(tmp_path)
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    sentinel = root / "runs.sqlite3"
+    sentinel.write_text("keep", encoding="utf-8")
+    valid_dir = root / "sess-valid"
+    valid_dir.mkdir()
+    (valid_dir / "resume.pdf").write_bytes(b"pdf")
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+
+    removed = store._delete_artifact_dirs(
+        ["", ".", "..", "nested/bad"],
+        [
+            {"url": "/api/v1/artifacts"},
+            {"url": "/api/v1/artifacts//resume-pdf"},
+            {"url": "/api/v1/artifacts/./resume-pdf"},
+            {"url": "/api/v1/artifacts/../outside/resume-pdf"},
+            {"url": "/api/v1/artifacts/sess-valid/resume-pdf"},
+        ],
+    )
+    assert removed == 1
+    assert sentinel.exists()
+    assert outside_dir.exists()
+    assert not valid_dir.exists()
+
+
+def test_delete_artifact_dirs_protects_output_upload_dir(tmp_path, monkeypatch):
+    import agent.config as cfg
+
+    store = _make_store(tmp_path)
+    root = tmp_path / "artifacts"
+    uploads = root / "uploads"
+    uploads.mkdir(parents=True)
+    uploaded = uploads / "foo.pdf"
+    uploaded.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(cfg, "OUTPUT_UPLOAD_DIR", uploads)
+
+    removed = store._delete_artifact_dirs(
+        [],
+        [{"url": "/api/v1/artifacts/uploads/foo.pdf"}],
+    )
+    assert removed == 0
+    assert uploads.is_dir()
+    assert uploaded.exists()
+
+
+def test_mark_idempotency_unknown_does_not_overwrite_terminal_states(tmp_path):
+    store = _make_store(tmp_path)
+    assert store.claim_idempotency_key("k-succ", "step1", "h1").status == "acquired"
+    store.complete_idempotency_key("k-succ", {"session": "s-succ"})
+    store.mark_idempotency_unknown("k-succ", "late disconnect")
+
+    assert store.claim_idempotency_key("k-fail", "step1", "h2").status == "acquired"
+    store.fail_idempotency_key("k-fail", "pipeline boom")
+    store.mark_idempotency_unknown("k-fail", "late disconnect")
+
+    assert store.claim_idempotency_key("k-prog", "step1", "h3").status == "acquired"
+    store.mark_idempotency_unknown("k-prog", "dropped")
+
+    conn = store.connect_runs()
+    try:
+        rows = {
+            r["key"]: (r["state"], r["response_json"], r["error_message"])
+            for r in conn.execute(
+                "SELECT key, state, response_json, error_message FROM idempotency_keys"
+            )
+        }
+    finally:
+        conn.close()
+
+    assert rows["k-succ"][0] == "succeeded"
+    assert json.loads(rows["k-succ"][1]) == {"session": "s-succ"}
+    assert rows["k-succ"][2] == ""
+    assert rows["k-fail"] == ("failed", None, "pipeline boom")
+    assert rows["k-prog"] == ("unknown", None, "dropped")
+
+
+def test_skills_skip_none_and_non_strings_and_stub_merge_repoints_proof_items(tmp_path):
+    from server.workspace_store import _normalize_skills, _parse_skills_json
+
+    assert _normalize_skills(["Python", None, 123, "  ", "python", "SQL"]) == ["Python", "SQL"]  # type: ignore[list-item]
+    assert _parse_skills_json(json.dumps(["Python", None, 42, "", {"a": 1}, "SQL"])) == ["Python", "SQL"]
+
+    store = _make_store(tmp_path)
+    survivor, _ = store.record_application_attempt(
+        "Role X\nPython", "Resume X", "sess-x1", {"score": 77}
+    )
+    stub, _ = store.save_application_bookmark("Role X\nPython (saved)", note="Saved note")
+    proof = store.create_proof_item(
+        "Linked story", "Built APIs.", ["Python"], source_app_id=stub["id"]
+    )
+    assert proof["source_app_id"] == stub["id"]
+
+    merged_id, _ = store.record_application_attempt(
+        "Role X\nPython", "Resume X", "sess-x2", {"score": 85}, application_id=stub["id"]
+    )
+    assert merged_id == survivor
+    reloaded = store.get_proof_items_by_ids([proof["id"]])[0]
+    assert reloaded["source_app_id"] == survivor
+
+    with pytest.raises(LookupError):
+        store.create_proof_item("Bad FK", "Story", [], source_app_id=999999)
+    with pytest.raises(LookupError):
+        store.update_proof_item(proof["id"], source_app_id=999999)
+
+
+def test_journey_insights_malformed_json_and_vault_match_parity(tmp_path):
+    store = _make_store(tmp_path)
+    app_bad, _ = store.record_application_attempt(
+        "Malformed Role", "Resume Bad", "sess-bad", {"score": 50}
+    )
+    conn = store.connect_profile()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE runs SET result_json = 'not-valid-json' WHERE application_id = ?",
+                (app_bad,),
+            )
+    finally:
+        conn.close()
+
+    # Cross-item bleed check: item 1 ends with 'google', item 2 starts with 'cloud'.
+    # Reverse-skill parity check: item 3 has skill 'Docker', gap is 'docker containers'.
+    store.record_application_attempt(
+        "Cloud Role",
+        "Resume Cloud",
+        "sess-cloud",
+        {
+            "score": 70,
+            "requirement_matches": [
+                {"status": "gap", "requirement": "Cloud", "missing": ["google cloud", "docker containers"]}
+            ],
+        },
+    )
+    store.create_proof_item("Item One", "Worked at Google", [])
+    store.create_proof_item("Item Two", "Cloud migration project", [])
+    store.create_proof_item("Container Work", "Shipped services.", ["Docker"])
+
+    insights = store.get_journey_insights()
+    by_skill = {g["skill"]: g for g in insights["field_gaps"]}
+    assert by_skill["google cloud"]["covered_in_vault"] is False
+    assert by_skill["docker containers"]["covered_in_vault"] is True
+
+
+def test_cleanup_protects_uploads_and_background_worker_sweeps_orphans(tmp_path, monkeypatch):
+    import agent.config as cfg
+
+    root = tmp_path / "artifacts"
+    uploads = root / "uploads"
+    stale_req = root / "old-session"
+    uploads.mkdir(parents=True)
+    stale_req.mkdir(parents=True)
+    orphan = uploads / "resume_upload_stale.pdf"
+    orphan.write_bytes(b"pdf")
+    old_mtime = time.time() - 48 * 3600
+    import os
+    os.utime(uploads, (old_mtime, old_mtime))
+    os.utime(stale_req, (old_mtime, old_mtime))
+    os.utime(orphan, (old_mtime, old_mtime))
+
+    monkeypatch.setattr(cfg, "OUTPUT_ROOT", root)
+    monkeypatch.setattr(cfg, "OUTPUT_UPLOAD_DIR", uploads)
+
+    assert cfg._cleanup_stale_request_dirs(max_age_hours=24) == 1
+    assert uploads.is_dir()
+    assert not stale_req.exists()
+
+    # Run exactly one iteration of the background cleanup worker loop.
+    class StopLoop(BaseException):
+        pass
+
+    calls = {"n": 0}
+    def fake_sleep(_):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise StopLoop()
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    monkeypatch.setattr(cfg, "_cleanup_stale_request_dirs", lambda max_age_hours=24: 0)
+    captured_target = {}
+
+    class FakeThread:
+        def __init__(self, *, target, name, daemon):
+            captured_target["fn"] = target
+        def start(self):
+            pass
+
+    import threading
+    monkeypatch.setattr(threading, "Thread", FakeThread)
+    cfg.start_background_cleanup(interval_seconds=1, max_age_hours=24)
+    with pytest.raises(StopLoop):
+        captured_target["fn"]()
+    assert not orphan.exists()
+
+
+def test_graph_checkpoint_delete_checkpoints_wal_without_unlinking(tmp_path, monkeypatch):
+    import agent.db_utils as db_utils
+    import agent.graphs as graphs
+
+    unlinked = []
+    monkeypatch.setattr(db_utils, "remove_wal_residue", lambda p: unlinked.append(p))
+
+    db_path = tmp_path / "cp.sqlite3"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("CREATE TABLE checkpoints (thread_id TEXT)")
+    conn.execute("CREATE TABLE writes (thread_id TEXT)")
+    conn.execute("INSERT INTO checkpoints VALUES ('s1'), ('s2')")
+    conn.execute("INSERT INTO writes VALUES ('s1'), ('s2')")
+    conn.commit()
+
+    executed = []
+    class ProxyConn:
+        def __enter__(self):
+            conn.__enter__()
+            return self
+        def __exit__(self, *args):
+            return conn.__exit__(*args)
+        def execute(self, sql, params=()):
+            executed.append(sql)
+            return conn.execute(sql, params)
+
+    class FakeCP:
+        def __init__(self):
+            self.conn = ProxyConn()
+
+    class FakeApp:
+        checkpointer = FakeCP()
+
+    monkeypatch.setattr(graphs, "agent_app", FakeApp())
+    try:
+        graphs.delete_checkpoint_threads(["s1"])
+        graphs.delete_all_checkpoint_threads()
+    finally:
+        conn.close()
+
+    assert unlinked == []
+    assert executed.count("PRAGMA wal_checkpoint(TRUNCATE)") == 2

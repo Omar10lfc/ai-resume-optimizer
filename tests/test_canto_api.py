@@ -504,3 +504,193 @@ def test_delete_all_data_includes_proof_items_and_app_title_is_canto(isolated_en
 
         authed = client.request(method, path, auth=("alice", "secret"), **kwargs)
         assert authed.status_code != 401
+
+
+def test_delete_application_returns_409_when_profile_disabled(isolated_env, tmp_path):
+    client = isolated_env["client"]
+    disabled = _make_store(tmp_path / "disabled_del", profile_enabled=False)
+    with use_workspace_store(disabled):
+        resp = client.delete("/api/v1/applications/1")
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "CONFLICT"
+
+
+def test_review_classify_rejects_non_ascii_digit_override_key(isolated_env):
+    client = isolated_env["client"]
+    resp = client.post(
+        "/api/v1/review/classify",
+        json={"free_text": "Built APIs", "chip_labels": [], "overrides": {"\u00b2": "experience"}},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_cors_default_extension_origin_regex_rejects_digits(isolated_env):
+    client = isolated_env["client"]
+    bad = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "chrome-extension://01234567890123456789012345678901",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert bad.headers.get("access-control-allow-origin") is None
+
+    good_origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+    good = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": good_origin,
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert good.headers.get("access-control-allow-origin") == good_origin
+
+
+def test_pre_stream_setup_failure_and_unstarted_disconnect_release_idempotency_and_uploads(
+    isolated_env, monkeypatch
+):
+    import asyncio
+    import io
+
+    client = isolated_env["client"]
+    store = isolated_env["store"]
+    uploads = isolated_env["tmp_path"] / "uploads"
+
+    # 1) Setup error inside runners.stream_step1 after acquiring idempotency key fails key & cleans upload.
+    def boom_step1(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server_app.runners, "stream_step1", boom_step1)
+    with pytest.raises(RuntimeError, match="boom"):
+        client.post(
+            "/api/v1/step1",
+            headers={"Idempotency-Key": "setup-fail-1"},
+            data={"job_description": JD},
+            files={"resume_file": ("resume.pdf", io.BytesIO(b"%PDF-1.4\nabc"), "application/pdf")},
+        )
+    assert (not uploads.exists()) or list(uploads.iterdir()) == []
+    claim = store.claim_idempotency_key("setup-fail-1", "step1", "mismatch")
+    assert claim.status == "payload_mismatch"
+    conn = store.connect_runs()
+    try:
+        state = conn.execute(
+            "SELECT state FROM idempotency_keys WHERE key = 'setup-fail-1'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert state == "failed"
+
+    # 2) Unstarted stream disconnect: StreamingResponse.background still cleans temp upload & marks key unknown.
+    monkeypatch.setattr(server_app.runners, "stream_step1", lambda *a, **kw: iter([{"type": "done", "session": "s1"}]))
+    monkeypatch.setattr(server_app.runners, "stream_step2", lambda *a, **kw: iter([{"type": "result", "session": "s2"}]))
+    uploads.mkdir(parents=True, exist_ok=True)
+    tmp_file = uploads / "resume_upload_unstarted.pdf"
+    tmp_file.write_bytes(b"%PDF-1.4\nxyz")
+
+    from starlette.requests import Request as StarletteRequest
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/step1",
+        "headers": [(b"idempotency-key", b"unstarted-1")],
+    }
+    req = StarletteRequest(scope)
+    step1_route = next(r.endpoint for r in isolated_env["app"].routes if getattr(r, "path", "") == "/api/v1/step1")
+    monkeypatch.setattr(server_app, "_validate_step_common", lambda jd, rt, rf: (jd, str(tmp_file)))
+    resp = step1_route(req, job_description=JD, resume_text="", resume_file=None, session="")
+    assert resp.background is not None
+    asyncio.run(resp.background())
+    assert not tmp_file.exists()
+    conn = store.connect_runs()
+    try:
+        state_unstarted = conn.execute(
+            "SELECT state FROM idempotency_keys WHERE key = 'unstarted-1'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert state_unstarted == "unknown"
+
+
+def test_finalize_unstarted_stream_after_complete_preserves_succeeded(isolated_env, monkeypatch):
+    import asyncio
+    import json
+
+    from starlette.requests import Request as StarletteRequest
+
+    store = isolated_env["store"]
+    monkeypatch.setattr(
+        server_app.runners,
+        "stream_step1",
+        lambda *a, **kw: iter([{"type": "done", "session": "s-race"}]),
+    )
+    monkeypatch.setattr(server_app, "_validate_step_common", lambda jd, rt, rf: (jd, None))
+
+    req = StarletteRequest(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/step1",
+            "headers": [(b"idempotency-key", b"race-1")],
+        }
+    )
+    step1_route = next(
+        r.endpoint
+        for r in isolated_env["app"].routes
+        if getattr(r, "path", "") == "/api/v1/step1"
+    )
+    resp = step1_route(req, job_description=JD, resume_text="Resume", resume_file=None, session="")
+    assert resp.background is not None
+
+    async def _run() -> None:
+        # Advance through the terminal event so complete_idempotency_key has run
+        # while the generator is still paused before its finally block.
+        chunk = await resp.body_iterator.__anext__()
+        assert "s-race" in (chunk.decode() if isinstance(chunk, bytes) else chunk)
+        await resp.background()
+        await resp.body_iterator.aclose()
+
+    asyncio.run(_run())
+
+    conn = store.connect_runs()
+    try:
+        row = conn.execute(
+            "SELECT state, response_json FROM idempotency_keys WHERE key = 'race-1'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row[0] == "succeeded"
+    assert json.loads(row[1]) == {"type": "done", "session": "s-race"}
+
+
+def test_vault_rejects_source_app_id_above_sqlite_int64(isolated_env):
+    client = isolated_env["client"]
+    overflow_id = 1 << 63
+
+    r_create = client.post(
+        "/api/v1/vault",
+        json={
+            "title": "Overflow test",
+            "story": "Story text",
+            "skills": ["Python"],
+            "source_app_id": overflow_id,
+        },
+    )
+    assert r_create.status_code == 422
+    assert r_create.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    created = client.post(
+        "/api/v1/vault",
+        json={"title": "Valid item", "story": "Story text", "skills": ["Python"]},
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+
+    r_patch = client.patch(
+        f"/api/v1/vault/{item_id}",
+        json={"source_app_id": overflow_id},
+    )
+    assert r_patch.status_code == 422
+    assert r_patch.json()["error"]["code"] == "VALIDATION_ERROR"

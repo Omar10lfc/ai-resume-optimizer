@@ -425,3 +425,129 @@ def test_second_failure_keeps_better_output_and_records_prose_guard_hits_without
     )
     projected = project_result_fields(merged)
     assert projected["prose_guard_hits"] == accumulated
+
+
+def test_cover_letter_scans_raw_dashes_before_taming_and_preserves_surviving_hits():
+    # 1) Em dash triggers retry; clean retry wins with no hits.
+    cov_em, cov_em_prompts, cov_em_labels = _run_cover_script([
+        "Dear Hiring Manager,\n\nI built FastAPI services\u2014cutting latency by 25%.\n\nSincerely,\nAlex",
+        "Dear Hiring Manager,\n\nI built FastAPI services and cut latency by 25%.\n\nSincerely,\nAlex",
+    ])
+    assert cov_em_labels == ["cover-letter", "cover-letter-prose-retry"]
+    assert EM_DASH_LABEL in cov_em_prompts[1]
+    assert not cov_em.get("prose_guard_hits")
+
+    # 2) Spaced en dash triggers retry; un-cleared raw dash survives in telemetry after taming.
+    cov_en, cov_en_prompts, cov_en_labels = _run_cover_script([
+        "Dear Hiring Manager,\n\nI built FastAPI services \u2013 cutting latency by 25%.\n\nSincerely,\nAlex",
+        "Dear Hiring Manager,\n\nI shipped FastAPI services \u2013 cutting latency by 25%.\n\nSincerely,\nAlex",
+    ])
+    assert cov_en_labels == ["cover-letter", "cover-letter-prose-retry"]
+    assert SPACED_EN_DASH_LABEL in cov_en_prompts[1]
+    assert cov_en["prose_guard_hits"] == [{"stage": "cover_letter", "terms": [SPACED_EN_DASH_LABEL]}]
+
+    # 3) Untouched Unicode source line with em dash does not false-flag post-taming.
+    unicode_resume = BASE_RESUME + "- Maintained robust billing\u2014ops jobs.\n"
+    unicode_line = "- Maintained robust billing\u2014ops jobs."
+    class StaticFast:
+        def invoke(self, messages):
+            return AIMessage(content=f"Dear Hiring Manager,\n\n{unicode_line}\n\nSincerely,\nAlex")
+    labels: list[str] = []
+    gw = LLMGateway(adapter=FakeProviderAdapter(fast=StaticFast()))
+    orig = gw.invoke_text
+    gw.invoke_text = lambda *a, **kw: (labels.append(kw.get("label", "")), orig(*a, **kw))[1]  # type: ignore[method-assign]
+    with use_gateway(gw):
+        out = cover_letter_node(_cover_state(resume_text=unicode_resume))
+    assert labels == ["cover-letter"]
+    assert not out.get("prose_guard_hits")
+
+
+def test_improver_rejects_empty_verbatim_or_warning_heavy_retry_and_exempts_tamed_unicode():
+    # 1) Empty sections retry falls back to verbatim source (0 hits) -> must be rejected.
+    imp_empty, _, imp_empty_labels = _run_improver_script([
+        ImproverOutput(sections=[ImproverSection(
+            id="Experience",
+            body="**Software Engineer** | Acme Corp | 2022-2025\n- Spearheaded FastAPI services cutting p95 latency by 25%.",
+        )]),
+        ImproverOutput(sections=[]),
+    ])
+    assert imp_empty_labels == ["improver", "improver-prose-retry"]
+    assert "Spearheaded FastAPI services" in imp_empty["optimized_resume"]
+    assert imp_empty["prose_guard_hits"] == [{"stage": "improver", "terms": ["spearheaded"]}]
+
+    # 2) Whole-document retry returning base_content verbatim (0 hits via exempt_texts) -> must be rejected.
+    whole_doc_source = (
+        "Alex Candidate\n"
+        "Backend engineer. Maintained robust FastAPI services cutting p95 latency by 25%."
+    )
+    whole_calls = {"n": 0}
+    whole_labels: list[str] = []
+
+    class WholeDocCreative:
+        def with_structured_output(self, schema):
+            class Structured:
+                def invoke(self, messages):
+                    whole_calls["n"] += 1
+                    if whole_calls["n"] == 1:
+                        return ImproverOutput(sections=[ImproverSection(
+                            id="Resume",
+                            body=(
+                                "Alex Candidate\n"
+                                "Backend engineer. Leveraged FastAPI services cutting p95 latency by 25%."
+                            ),
+                        )])
+                    return ImproverOutput(sections=[ImproverSection(
+                        id="Resume",
+                        body=whole_doc_source,
+                    )])
+            return Structured()
+
+    gw_whole = LLMGateway(adapter=FakeProviderAdapter(creative=WholeDocCreative()))
+    orig_whole = gw_whole.invoke_structured
+    gw_whole.invoke_structured = lambda *a, **kw: (whole_labels.append(kw.get("label", "")), orig_whole(*a, **kw))[1]  # type: ignore[method-assign]
+    with use_gateway(gw_whole):
+        imp_verb = improver_node(_improver_state(resume_text=whole_doc_source))
+    assert whole_labels == ["improver", "improver-prose-retry"]
+    assert "Leveraged FastAPI services" in imp_verb["optimized_resume"]
+    assert imp_verb["prose_guard_hits"] == [{"stage": "improver", "terms": ["leveraged"]}]
+
+    # 3) Retry introducing extra assembly warnings (unknown unit id) -> must be rejected.
+    imp_warn, _, imp_warn_labels = _run_improver_script([
+        ImproverOutput(sections=[ImproverSection(
+            id="Experience",
+            body="**Software Engineer** | Acme Corp | 2022-2025\n- Dynamic FastAPI services cutting p95 latency by 25%.",
+        )]),
+        ImproverOutput(sections=[
+            ImproverSection(
+                id="Experience",
+                body="**Software Engineer** | Acme Corp | 2022-2025\n- Shipped FastAPI services cutting p95 latency by 25%.",
+            ),
+            ImproverSection(id="FabricatedSection", body="- Extra text"),
+        ]),
+    ])
+    assert imp_warn_labels == ["improver", "improver-prose-retry"]
+    assert "Dynamic FastAPI services" in imp_warn["optimized_resume"]
+    assert imp_warn["prose_guard_hits"] == [{"stage": "improver", "terms": ["dynamic"]}]
+
+    # 4) Untouched Unicode source line containing a banned word does not false-flag post-_postprocess_draft.
+    unicode_source = BASE_RESUME + "- Maintained robust billing\u2014ops jobs.\n"
+    gw_out = None
+    labels: list[str] = []
+
+    class UnicodeCreative:
+        def with_structured_output(self, schema):
+            class Structured:
+                def invoke(self, messages):
+                    return ImproverOutput(sections=[ImproverSection(
+                        id="Professional Summary",
+                        body="Backend engineer building reliable Python services.",
+                    )])
+            return Structured()
+
+    gw = LLMGateway(adapter=FakeProviderAdapter(creative=UnicodeCreative()))
+    orig = gw.invoke_structured
+    gw.invoke_structured = lambda *a, **kw: (labels.append(kw.get("label", "")), orig(*a, **kw))[1]  # type: ignore[method-assign]
+    with use_gateway(gw):
+        gw_out = improver_node(_improver_state(resume_text=unicode_source))
+    assert labels == ["improver"]
+    assert not gw_out.get("prose_guard_hits")

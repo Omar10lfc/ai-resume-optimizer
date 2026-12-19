@@ -118,7 +118,7 @@ class ClassifyNotesRequest(BaseModel):
         cls, overrides: dict[str, Literal["experience", "gap"]]
     ) -> dict[str, Literal["experience", "gap"]]:
         for key in overrides:
-            if not key.isdigit():
+            if not (key.isascii() and key.isdigit()):
                 raise ValueError(
                     f"Invalid override index {key!r}: must be a non-negative integer."
                 )
@@ -320,13 +320,16 @@ def _validate_skills_list(skills: list[str]) -> list[str]:
     return skills
 
 
+_MAX_SQLITE_INT = (1 << 63) - 1
+
+
 class ProofItemCreateRequest(BaseModel):
     """Create a reusable Proof Vault story."""
 
     title: str
     story: str
     skills: list[str] = Field(default_factory=list, max_length=20)
-    source_app_id: int | None = Field(default=None, ge=1)
+    source_app_id: int | None = Field(default=None, ge=1, le=_MAX_SQLITE_INT)
 
     @field_validator("title")
     @classmethod
@@ -350,7 +353,7 @@ class ProofItemUpdateRequest(BaseModel):
     title: str | None = None
     story: str | None = None
     skills: list[str] | None = Field(default=None, max_length=20)
-    source_app_id: int | None = Field(default=None, ge=1)
+    source_app_id: int | None = Field(default=None, ge=1, le=_MAX_SQLITE_INT)
 
     @field_validator("title")
     @classmethod

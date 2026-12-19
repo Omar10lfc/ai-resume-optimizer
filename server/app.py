@@ -43,6 +43,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND,
                               HTTP_409_CONFLICT,
@@ -323,6 +324,7 @@ def _wrapped_pipeline(
     *,
     idempotency_key: str | None = None,
     terminal_event: str | None = None,
+    stream_state: dict[str, Any] | None = None,
 ):
     """Queues one pipeline run, updates optional idempotency record, and cleans temp uploads.
 
@@ -382,6 +384,9 @@ def _wrapped_pipeline(
         finally:
             _RUN_LOCK.release()
     finally:
+        if stream_state is not None:
+            with stream_state["lock"]:
+                stream_state["cleaned"] = True
         if idempotency_key and store is not None and not terminal_recorded:
             store.mark_idempotency_unknown(
                 idempotency_key,
@@ -391,6 +396,42 @@ def _wrapped_pipeline(
             with _QUEUE_LOCK:
                 _QUEUE_LEN = max(0, _QUEUE_LEN - 1)
         _cleanup_paths(temp_paths)
+
+
+def _pipeline_streaming_response(
+    gen,
+    temp_paths: list[str],
+    *,
+    idempotency_key: str | None,
+    terminal_event: str,
+) -> StreamingResponse:
+    stream_lock = threading.Lock()
+    stream_state: dict[str, Any] = {"cleaned": False, "lock": stream_lock}
+
+    def _finalize_unstarted_stream() -> None:
+        with stream_lock:
+            if stream_state["cleaned"]:
+                return
+            stream_state["cleaned"] = True
+        if idempotency_key:
+            default_workspace_store().mark_idempotency_unknown(
+                idempotency_key,
+                "Request stream disconnected before completion.",
+            )
+        _cleanup_paths(temp_paths)
+
+    return StreamingResponse(
+        _wrapped_pipeline(
+            gen,
+            temp_paths,
+            idempotency_key=idempotency_key,
+            terminal_event=terminal_event,
+            stream_state=stream_state,
+        ),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+        background=BackgroundTask(_finalize_unstarted_stream),
+    )
 
 
 _SSE_HEADERS = {
@@ -546,16 +587,6 @@ def _require_profile_enabled(store) -> None:
         )
 
 
-def _require_application_exists(store, app_id: int) -> None:
-    """Ensure referenced ``source_app_id`` exists before writing to SQLite."""
-    if store.get_application(app_id) is None:
-        raise APIHTTPException(
-            HTTP_404_NOT_FOUND,
-            "Unknown application.",
-            code="UNKNOWN_APPLICATION",
-        )
-
-
 # ---------------------------------------------------------------------------
 # App factory / lifespan (ports app.py's __main__ startup block)
 # ---------------------------------------------------------------------------
@@ -619,7 +650,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
         allow_origin_regex=os.environ.get(
-            "EXTENSION_ORIGINS", r"^chrome-extension://[a-p0-9]{32}$"),
+            "EXTENSION_ORIGINS", r"^chrome-extension://[a-p]{32}$"),
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["Idempotency-Replayed", "Retry-After"],
@@ -690,6 +721,7 @@ def create_app() -> FastAPI:
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
+        idem_claimed = False
         try:
             session = _safeguard_session(session)
             if idem_key:
@@ -707,17 +739,20 @@ def create_app() -> FastAPI:
                 )
                 if replay is not None:
                     return replay
+                idem_claimed = True
+            gen = runners.stream_step1(job_description,
+                                       runners.resolve_resume_source(resume_path, resume_text),
+                                       session, groq_api_key=_client_groq_key(request))
         except BaseException:
+            if idem_claimed and idem_key:
+                default_workspace_store().fail_idempotency_key(
+                    idem_key, "Request setup failed."
+                )
             _cleanup_paths(temp)
             raise
-        gen = runners.stream_step1(job_description,
-                                   runners.resolve_resume_source(resume_path, resume_text),
-                                   session, groq_api_key=_client_groq_key(request))
-        return StreamingResponse(
-            _wrapped_pipeline(
-                gen, temp, idempotency_key=idem_key, terminal_event="done"
-            ),
-            media_type="text/event-stream", headers=_SSE_HEADERS)
+        return _pipeline_streaming_response(
+            gen, temp, idempotency_key=idem_key, terminal_event="done"
+        )
 
     @app.post("/api/v1/review/classify", response_model=ClassifyNotesResponse)
     def classify_review(payload: ClassifyNotesRequest) -> dict:
@@ -773,6 +808,7 @@ def create_app() -> FastAPI:
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
+        idem_claimed = False
         try:
             # Item 8: HTTP-edge cap on the step-2 notes text.
             if len(notes or "") > agent_config.MAX_NOTES_CHARS:
@@ -834,33 +870,36 @@ def create_app() -> FastAPI:
                 )
                 if replay is not None:
                     return replay
+                idem_claimed = True
+            step2_params = inspect.signature(runners.stream_step2).parameters
+            accepts_varkw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in step2_params.values()
+            )
+            stream_kwargs = {}
+            if "target_pages" in step2_params or accepts_varkw:
+                stream_kwargs["target_pages"] = target_pages
+            if "review_decisions" in step2_params or accepts_varkw:
+                stream_kwargs["review_decisions"] = parsed_decisions
+            if "vault_item_ids" in step2_params or accepts_varkw:
+                stream_kwargs["vault_item_ids"] = parsed_vault_ids
+            if "application_id" in step2_params or accepts_varkw:
+                stream_kwargs["application_id"] = application_id
+            gen = runners.stream_step2(job_description,
+                                       runners.resolve_resume_source(resume_path, resume_text),
+                                       notes, session, groq_api_key=_client_groq_key(request),
+                                       include_original=effective_include_diff == "original",
+                                       resume_theme=resume_theme,
+                                       **stream_kwargs)
         except BaseException:
+            if idem_claimed and idem_key:
+                default_workspace_store().fail_idempotency_key(
+                    idem_key, "Request setup failed."
+                )
             _cleanup_paths(temp)
             raise
-        step2_params = inspect.signature(runners.stream_step2).parameters
-        accepts_varkw = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in step2_params.values()
+        return _pipeline_streaming_response(
+            gen, temp, idempotency_key=idem_key, terminal_event="result"
         )
-        stream_kwargs = {}
-        if "target_pages" in step2_params or accepts_varkw:
-            stream_kwargs["target_pages"] = target_pages
-        if "review_decisions" in step2_params or accepts_varkw:
-            stream_kwargs["review_decisions"] = parsed_decisions
-        if "vault_item_ids" in step2_params or accepts_varkw:
-            stream_kwargs["vault_item_ids"] = parsed_vault_ids
-        if "application_id" in step2_params or accepts_varkw:
-            stream_kwargs["application_id"] = application_id
-        gen = runners.stream_step2(job_description,
-                                   runners.resolve_resume_source(resume_path, resume_text),
-                                   notes, session, groq_api_key=_client_groq_key(request),
-                                   include_original=effective_include_diff == "original",
-                                   resume_theme=resume_theme,
-                                   **stream_kwargs)
-        return StreamingResponse(
-            _wrapped_pipeline(
-                gen, temp, idempotency_key=idem_key, terminal_event="result"
-            ),
-            media_type="text/event-stream", headers=_SSE_HEADERS)
 
     @app.get("/api/v1/artifacts/{session}/{kind}")
     def get_artifact(session: str, kind: str, file: str = Query(...)) -> FileResponse:
@@ -989,7 +1028,9 @@ def create_app() -> FastAPI:
 
     @app.delete("/api/v1/applications/{app_id}", response_model=DeleteApplicationResponse)
     def delete_application(app_id: int = FastAPIPath(..., ge=1)) -> dict:
-        if not default_workspace_store().delete_application(app_id):
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if not store.delete_application(app_id):
             raise APIHTTPException(
                 HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
             )
@@ -1017,14 +1058,17 @@ def create_app() -> FastAPI:
         """Create a Proof Vault story, deduping exact stripped ``(title, story)`` pairs."""
         store = default_workspace_store()
         _require_profile_enabled(store)
-        if payload.source_app_id is not None:
-            _require_application_exists(store, payload.source_app_id)
-        return store.create_proof_item(
-            payload.title,
-            payload.story,
-            payload.skills,
-            source_app_id=payload.source_app_id,
-        )
+        try:
+            return store.create_proof_item(
+                payload.title,
+                payload.story,
+                payload.skills,
+                source_app_id=payload.source_app_id,
+            )
+        except LookupError:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            ) from None
 
     @app.post("/api/v1/vault/match", response_model=VaultMatchResponse)
     def match_vault_items(payload: VaultMatchRequest) -> dict:
@@ -1043,15 +1087,18 @@ def create_app() -> FastAPI:
         """Partially update an existing Proof Vault story."""
         store = default_workspace_store()
         _require_profile_enabled(store)
-        if payload.source_app_id is not None:
-            _require_application_exists(store, payload.source_app_id)
-        row = store.update_proof_item(
-            item_id,
-            title=payload.title,
-            story=payload.story,
-            skills=payload.skills,
-            source_app_id=payload.source_app_id,
-        )
+        try:
+            row = store.update_proof_item(
+                item_id,
+                title=payload.title,
+                story=payload.story,
+                skills=payload.skills,
+                source_app_id=payload.source_app_id,
+            )
+        except LookupError:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            ) from None
         if row is None:
             raise APIHTTPException(
                 HTTP_404_NOT_FOUND, "Unknown proof item.", code="UNKNOWN_PROOF_ITEM"

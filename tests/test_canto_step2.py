@@ -585,3 +585,43 @@ def test_extract_results_projects_bullet_talking_points_and_prose_guard_hits():
     )
     assert no_section["bullet_talking_points"] == []
     assert no_section["prose_guard_hits"] == []
+
+
+def test_step2_reports_surviving_cover_letter_em_dash_and_delete_erases_idempotency_pii(
+    isolated_env,
+):
+    client = isolated_env["client"]
+    store = isolated_env["store"]
+    adapter = isolated_env["adapter"]
+
+    with adapter.override(
+        fast=_FastLLM(
+            cover_letter_text=(
+                "Dear Hiring Team,\n"
+                "I built FastAPI services\u2014cutting latency across PostgreSQL pipelines.\n"
+                "Best, Alex"
+            )
+        )
+    ):
+        resp = client.post(
+            "/api/v1/step2",
+            headers={"Idempotency-Key": "step2-pii-key"},
+            data={"job_description": JD, "resume_text": RESUME_TEXT},
+        )
+    assert resp.status_code == 200
+    result = _extract_sse_result(resp.text)
+    assert result["prose_guard_hits"] == [
+        {"stage": "cover_letter", "terms": ["em dash"]}
+    ]
+
+    app_id = result["application_id"]
+    assert app_id is not None
+    assert client.delete(f"/api/v1/applications/{app_id}").status_code == 200
+    conn = store.connect_runs()
+    try:
+        row = conn.execute(
+            "SELECT key FROM idempotency_keys WHERE key = 'step2-pii-key'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is None

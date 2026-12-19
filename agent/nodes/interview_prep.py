@@ -15,10 +15,10 @@ _TALKING_POINTS_HEADING_RE = re.compile(
     r"^\s*#{2,3}\s+Bullet Talking Points\b.*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_NEXT_SECTION_RE = re.compile(r"^\s*##\s+", re.MULTILINE)
-_COLON_INSIDE_BOLD_RE = re.compile(r"^\s*[-*]\s+\*\*(.+?):\*\*\s+(.+)$")
+_NEXT_SECTION_RE = re.compile(r"^\s*#{1,3}\s+", re.MULTILINE)
+_COLON_INSIDE_BOLD_RE = re.compile(r"^\s*[-*]\s+\*\*((?:(?!\*\*).)+?):\*\*\s*(.+)$")
 _OUTSIDE_DELIM_RE = re.compile(
-    r"^\s*[-*]\s+\*\*(.+?)\*\*\s*(?::|\u2014|\u2013|-)\s*(.+)$"
+    r"^\s*[-*]\s+\*\*((?:(?!\*\*).)+?)\*\*\s*(?::|\u2014|\u2013|--?)\s*(.+)$"
 )
 _MAX_TALKING_POINTS = 10
 

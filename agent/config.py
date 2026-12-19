@@ -195,11 +195,14 @@ def _cleanup_stale_request_dirs(max_age_hours: int = OUTPUT_RETENTION_HOURS) -> 
     """Deletes per-request output directories older than the retention window."""
     import time
     cutoff = time.time() - max_age_hours * 3600
+    upload_dir = OUTPUT_UPLOAD_DIR.resolve()
     removed = 0
     try:
         for entry in OUTPUT_ROOT.iterdir():
             try:
-                if entry.is_dir() and entry.stat().st_mtime < cutoff:
+                if (entry.is_dir()
+                        and entry.resolve() != upload_dir
+                        and entry.stat().st_mtime < cutoff):
                     shutil.rmtree(entry, ignore_errors=True)
                     removed += 1
             except OSError:
@@ -235,7 +238,7 @@ def _sweep_orphaned_uploads(max_age_hours: int = OUTPUT_RETENTION_HOURS) -> int:
 def init_output_dirs():
     """Initialize output directories and clean up stale request dirs.
 
-    Call once at application startup (app.py main block or graphs.py CLI).
+    Call once at application startup (server/app.py lifespan or agent/graphs.py CLI).
     """
     OUTPUT_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     OUTPUT_UPLOAD_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -265,6 +268,9 @@ def start_background_cleanup(
                 removed = _cleanup_stale_request_dirs(max_age_hours=max_age_hours)
                 if removed > 0:
                     log.info(f"[Cleanup] Removed {removed} stale request directory/ies.")
+                removed_uploads = _sweep_orphaned_uploads(max_age_hours=max_age_hours)
+                if removed_uploads > 0:
+                    log.info(f"[Cleanup] Removed {removed_uploads} orphaned upload file(s).")
             except Exception as e:
                 log.warning(f"[Cleanup] Background cleanup failed: {e}")
 

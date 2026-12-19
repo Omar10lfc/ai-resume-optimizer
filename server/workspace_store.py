@@ -11,10 +11,12 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator, Literal, Protocol
+from typing import Callable, Iterator, Literal, Protocol, TypeVar
 
 from agent import config as agent_config
-from agent.db_utils import ensure_db_migrations, remove_wal_residue
+from agent.db_utils import ensure_db_migrations
+
+_T = TypeVar("_T")
 
 
 _MAX_SQLITE_INT = (1 << 63) - 1
@@ -207,11 +209,13 @@ def _fetch_application_summary(
 
 
 def _normalize_skills(skills: list[str] | tuple[str, ...] | None) -> list[str]:
-    """Trim, drop blanks, case-insensitively deduplicate, and cap at 20 skills."""
+    """Trim, drop blanks/non-strings, case-insensitively deduplicate, and cap at 20."""
     seen: set[str] = set()
     cleaned: list[str] = []
     for raw in skills or ():
-        item = str(raw).strip()
+        if not isinstance(raw, str):
+            continue
+        item = raw.strip()
         if not item:
             continue
         key = item.lower()
@@ -232,7 +236,7 @@ def _parse_skills_json(raw) -> list[str]:
         return []
     if not isinstance(rows, list):
         return []
-    return [str(item).strip() for item in rows if str(item).strip()]
+    return [item.strip() for item in rows if isinstance(item, str) and item.strip()]
 
 
 def _proof_row_to_dict(row: sqlite3.Row) -> dict:
@@ -318,6 +322,50 @@ def _parse_artifact_paths(raw) -> list[dict]:
     except (TypeError, ValueError):
         return []
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _decode_json(raw: object) -> object:
+    if not raw or not isinstance(raw, (str, bytes, bytearray)):
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _attach_decoded_result(row: sqlite3.Row | dict) -> dict:
+    data = dict(row)
+    data["result"] = _decode_json(data.pop("result_json", None))
+    return data
+
+
+def _proof_matcher_tuples(items: list[dict]) -> list[tuple[str, list[str]]]:
+    return [
+        (
+            f"{item['title']} {item['story']} {' '.join(item['skills'])}".lower(),
+            [s.lower() for s in item["skills"] if s.strip()],
+        )
+        for item in items
+    ]
+
+
+def _gap_matches_proof(
+    label_lower: str,
+    blob_lower: str,
+    skills_lower: list[str],
+    keyword_fn: Callable[[str, str], tuple[bool, object]],
+) -> bool:
+    return keyword_fn(label_lower, blob_lower)[0] or any(
+        keyword_fn(sk, label_lower)[0] for sk in skills_lower
+    )
+
+
+def _checkpoint_wal(conn: sqlite3.Connection) -> None:
+    """Flush WAL frames cleanly before closing instead of unlinking live sidecars."""
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.OperationalError:
+        pass
 
 
 def _default_begin_write(conn: sqlite3.Connection) -> None:
@@ -446,59 +494,51 @@ class WorkspaceStore:
         finally:
             conn.close()
 
+    def _runs_write_tx(
+        self,
+        fn: Callable[[sqlite3.Connection], _T],
+        *,
+        label: str,
+        fatal: bool = False,
+    ) -> _T | None:
+        """Run ``fn(conn)`` inside one ``BEGIN IMMEDIATE`` transaction with lock retries."""
+        for attempt in range(6):
+            try:
+                conn = self.connect_runs()
+                try:
+                    conn.isolation_level = None
+                    self._begin_write(conn)
+                    try:
+                        value = fn(conn)
+                        conn.commit()
+                        return value
+                    except BaseException:
+                        conn.rollback()
+                        raise
+                finally:
+                    conn.close()
+            except sqlite3.OperationalError as exc:
+                if "database is locked" not in str(exc).lower():
+                    if fatal:
+                        raise
+                    print(f"{label} failed (non-fatal): {exc}")
+                    return None
+                if attempt == 5:
+                    if fatal:
+                        raise
+                    print(f"{label} still locked after retries (non-fatal).")
+                    return None
+                time.sleep(min(0.05 * (2 ** attempt), 0.5))
+            except Exception as exc:
+                if fatal:
+                    raise
+                print(f"{label} failed (non-fatal): {exc}")
+                return None
+        return None
+
     # ------------------------------------------------------------------
     # Runs ledger (transient per-session run status & recovery snapshot)
     # ------------------------------------------------------------------
-
-    def _write_run_once(
-        self,
-        session: str,
-        status: str,
-        *,
-        step: str | None,
-        error: str | None,
-        missing_skills: str | None,
-        result: dict | None,
-    ) -> None:
-        conn = self.connect_runs()
-        try:
-            conn.isolation_level = None
-            self._begin_write(conn)
-            try:
-                existing = conn.execute(
-                    "SELECT missing_skills, result_json FROM runs WHERE session = ?",
-                    (session,),
-                ).fetchone()
-                ms = (
-                    missing_skills
-                    if missing_skills is not None
-                    else (existing["missing_skills"] if existing else "")
-                )
-                rj = (
-                    json.dumps(result, ensure_ascii=False)
-                    if result is not None
-                    else (existing["result_json"] if existing else None)
-                )
-                now = time.time()
-                conn.execute(
-                    """INSERT INTO runs(session, status, step, error,
-                                        missing_skills, result_json,
-                                        created_at, updated_at)
-                       VALUES(?,?,?,?,?,?,?,?)
-                       ON CONFLICT(session) DO UPDATE SET
-                           status=excluded.status, step=excluded.step,
-                           error=excluded.error,
-                           missing_skills=excluded.missing_skills,
-                           result_json=excluded.result_json,
-                           updated_at=excluded.updated_at""",
-                    (session, status, step or "", error or "", ms, rj, now, now),
-                )
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-        finally:
-            conn.close()
 
     def write_run(
         self,
@@ -511,26 +551,37 @@ class WorkspaceStore:
         result: dict | None = None,
     ) -> None:
         """Upsert one run row safely with bounded lock-retry; non-fatal."""
-        for attempt in range(6):
-            try:
-                self._write_run_once(
-                    session,
-                    status,
-                    step=step,
-                    error=error,
-                    missing_skills=missing_skills,
-                    result=result,
-                )
-                return
-            except sqlite3.OperationalError as exc:
-                if "database is locked" not in str(exc).lower():
-                    print(f"[Runs] ledger write failed (non-fatal): {exc}")
-                    return
-                time.sleep(min(0.05 * (2 ** attempt), 0.5))
-            except Exception as exc:
-                print(f"[Runs] ledger write failed (non-fatal): {exc}")
-                return
-        print("[Runs] ledger write still locked after retries (non-fatal).")
+        def _op(conn: sqlite3.Connection) -> None:
+            existing = conn.execute(
+                "SELECT missing_skills, result_json FROM runs WHERE session = ?",
+                (session,),
+            ).fetchone()
+            ms = (
+                missing_skills
+                if missing_skills is not None
+                else (existing["missing_skills"] if existing else "")
+            )
+            rj = (
+                json.dumps(result, ensure_ascii=False)
+                if result is not None
+                else (existing["result_json"] if existing else None)
+            )
+            now = time.time()
+            conn.execute(
+                """INSERT INTO runs(session, status, step, error,
+                                    missing_skills, result_json,
+                                    created_at, updated_at)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(session) DO UPDATE SET
+                       status=excluded.status, step=excluded.step,
+                       error=excluded.error,
+                       missing_skills=excluded.missing_skills,
+                       result_json=excluded.result_json,
+                       updated_at=excluded.updated_at""",
+                (session, status, step or "", error or "", ms, rj, now, now),
+            )
+
+        self._runs_write_tx(_op, label="[Runs] ledger write")
 
     def start_run(self, session: str, step: str) -> None:
         """Open a run row and purge expired run/idempotency rows."""
@@ -579,14 +630,7 @@ class WorkspaceStore:
             return None
         if row is None:
             return None
-        data = dict(row)
-        try:
-            data["result"] = (
-                json.loads(data.pop("result_json")) if data.get("result_json") else None
-            )
-        except (TypeError, ValueError):
-            data["result"] = None
-        return data
+        return _attach_decoded_result(row)
 
     def recover_interrupted_runs(self) -> int:
         """Mark leftover ``running`` rows failed and in-flight idempotency keys unknown."""
@@ -618,17 +662,25 @@ class WorkspaceStore:
         sessions = [s for s in sessions if s]
         if not sessions:
             return 0
+        ph = ",".join("?" * len(sessions))
         conn = self.connect_runs()
         try:
             with conn:
                 cur = conn.execute(
-                    f"DELETE FROM runs WHERE session IN ({','.join('?' * len(sessions))})",
+                    f"DELETE FROM runs WHERE session IN ({ph})",
+                    tuple(sessions),
+                )
+                conn.execute(
+                    "DELETE FROM idempotency_keys"
+                    " WHERE CASE WHEN json_valid(response_json)"
+                    " THEN json_extract(response_json, '$.session') END"
+                    f" IN ({ph})",
                     tuple(sessions),
                 )
                 n = cur.rowcount
+            _checkpoint_wal(conn)
         finally:
             conn.close()
-        remove_wal_residue(self._runs_db_path())
         return n
 
     def delete_all_runs(self) -> int:
@@ -638,9 +690,9 @@ class WorkspaceStore:
                 cur = conn.execute("DELETE FROM runs")
                 conn.execute("DELETE FROM idempotency_keys")
                 n = cur.rowcount
+            _checkpoint_wal(conn)
         finally:
             conn.close()
-        remove_wal_residue(self._runs_db_path())
         return n
 
     # ------------------------------------------------------------------
@@ -652,78 +704,6 @@ class WorkspaceStore:
             return float(ttl_hours)
         return float(getattr(agent_config, "IDEMPOTENCY_RETENTION_HOURS", 168.0))
 
-    def _claim_idempotency_once(
-        self,
-        key: str,
-        endpoint: str,
-        request_hash: str,
-        ttl_hours: float,
-    ) -> IdempotencyClaim:
-        now = time.time()
-        expires_at = now + ttl_hours * 3600.0
-        conn = self.connect_runs()
-        try:
-            conn.isolation_level = None
-            self._begin_write(conn)
-            try:
-                conn.execute(
-                    "DELETE FROM idempotency_keys WHERE key = ? AND expires_at <= ?",
-                    (key, now),
-                )
-                try:
-                    conn.execute(
-                        """INSERT INTO idempotency_keys(
-                               key, endpoint, request_hash, state,
-                               response_json, error_message, created_at,
-                               updated_at, expires_at)
-                           VALUES(?,?,?,'in_progress',NULL,'',?,?,?)""",
-                        (key, endpoint, request_hash, now, now, expires_at),
-                    )
-                    conn.commit()
-                    return IdempotencyClaim(status="acquired")
-                except sqlite3.IntegrityError:
-                    row = conn.execute(
-                        "SELECT endpoint, request_hash, state, response_json,"
-                        " error_message FROM idempotency_keys WHERE key = ?",
-                        (key,),
-                    ).fetchone()
-                    conn.commit()
-                    if row is None:
-                        raise
-                    if row["endpoint"] != endpoint or row["request_hash"] != request_hash:
-                        return IdempotencyClaim(status="payload_mismatch")
-                    state = row["state"]
-                    if state == "in_progress":
-                        return IdempotencyClaim(status="in_progress")
-                    if state == "succeeded":
-                        parsed = None
-                        if row["response_json"]:
-                            try:
-                                parsed = json.loads(row["response_json"])
-                            except (TypeError, ValueError):
-                                parsed = None
-                        if parsed is None:
-                            return IdempotencyClaim(
-                                status="unknown",
-                                error_message="Stored idempotent response could not be decoded.",
-                            )
-                        return IdempotencyClaim(status="succeeded", response=parsed)
-                    if state == "failed":
-                        return IdempotencyClaim(
-                            status="failed",
-                            error_message=row["error_message"] or "Previous request failed.",
-                        )
-                    return IdempotencyClaim(
-                        status="unknown",
-                        error_message=row["error_message"]
-                        or "Previous request outcome is unknown.",
-                    )
-            except BaseException:
-                conn.rollback()
-                raise
-        finally:
-            conn.close()
-
     def claim_idempotency_key(
         self,
         key: str,
@@ -734,14 +714,59 @@ class WorkspaceStore:
     ) -> IdempotencyClaim:
         """Atomically claim ``key`` or inspect existing state inside one write transaction."""
         ttl = self._idempotency_ttl_hours(ttl_hours)
-        for attempt in range(6):
+
+        def _op(conn: sqlite3.Connection) -> IdempotencyClaim:
+            now = time.time()
+            expires_at = now + ttl * 3600.0
+            conn.execute(
+                "DELETE FROM idempotency_keys WHERE key = ? AND expires_at <= ?",
+                (key, now),
+            )
             try:
-                return self._claim_idempotency_once(key, endpoint, request_hash, ttl)
-            except sqlite3.OperationalError as exc:
-                if "database is locked" not in str(exc).lower():
+                conn.execute(
+                    """INSERT INTO idempotency_keys(
+                           key, endpoint, request_hash, state,
+                           response_json, error_message, created_at,
+                           updated_at, expires_at)
+                       VALUES(?,?,?,'in_progress',NULL,'',?,?,?)""",
+                    (key, endpoint, request_hash, now, now, expires_at),
+                )
+                return IdempotencyClaim(status="acquired")
+            except sqlite3.IntegrityError:
+                row = conn.execute(
+                    "SELECT endpoint, request_hash, state, response_json,"
+                    " error_message FROM idempotency_keys WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                if row is None:
                     raise
-                time.sleep(min(0.05 * (2 ** attempt), 0.5))
-        return self._claim_idempotency_once(key, endpoint, request_hash, ttl)
+                if row["endpoint"] != endpoint or row["request_hash"] != request_hash:
+                    return IdempotencyClaim(status="payload_mismatch")
+                state = row["state"]
+                if state == "in_progress":
+                    return IdempotencyClaim(status="in_progress")
+                if state == "succeeded":
+                    parsed = _decode_json(row["response_json"])
+                    if not isinstance(parsed, dict):
+                        return IdempotencyClaim(
+                            status="unknown",
+                            error_message="Stored idempotent response could not be decoded.",
+                        )
+                    return IdempotencyClaim(status="succeeded", response=parsed)
+                if state == "failed":
+                    return IdempotencyClaim(
+                        status="failed",
+                        error_message=row["error_message"] or "Previous request failed.",
+                    )
+                return IdempotencyClaim(
+                    status="unknown",
+                    error_message=row["error_message"]
+                    or "Previous request outcome is unknown.",
+                )
+
+        claim = self._runs_write_tx(_op, label="[Idempotency] claim", fatal=True)
+        assert claim is not None
+        return claim
 
     def _update_idempotency_state(
         self,
@@ -752,35 +777,22 @@ class WorkspaceStore:
         error_message: str = "",
     ) -> None:
         rj = json.dumps(response, ensure_ascii=False) if response is not None else None
-        for attempt in range(6):
-            try:
-                conn = self.connect_runs()
-                try:
-                    conn.isolation_level = None
-                    self._begin_write(conn)
-                    try:
-                        conn.execute(
-                            "UPDATE idempotency_keys"
-                            " SET state = ?, response_json = COALESCE(?, response_json),"
-                            " error_message = ?, updated_at = ?"
-                            " WHERE key = ?",
-                            (state, rj, error_message, time.time(), key),
-                        )
-                        conn.commit()
-                    except BaseException:
-                        conn.rollback()
-                        raise
-                finally:
-                    conn.close()
-                return
-            except sqlite3.OperationalError as exc:
-                if "database is locked" not in str(exc).lower():
-                    print(f"[Idempotency] state update failed (non-fatal): {exc}")
-                    return
-                time.sleep(min(0.05 * (2 ** attempt), 0.5))
-            except Exception as exc:
-                print(f"[Idempotency] state update failed (non-fatal): {exc}")
-                return
+
+        def _op(conn: sqlite3.Connection) -> None:
+            where = (
+                "WHERE key = ? AND state = 'in_progress'"
+                if state == "unknown"
+                else "WHERE key = ?"
+            )
+            conn.execute(
+                "UPDATE idempotency_keys"
+                " SET state = ?, response_json = COALESCE(?, response_json),"
+                " error_message = ?, updated_at = ?"
+                f" {where}",
+                (state, rj, error_message, time.time(), key),
+            )
+
+        self._runs_write_tx(_op, label="[Idempotency] state update")
 
     def complete_idempotency_key(self, key: str, response: dict) -> None:
         self._update_idempotency_state(key, "succeeded", response=response)
@@ -980,48 +992,29 @@ class WorkspaceStore:
                     ).fetchone()
                     if collision is not None:
                         app_id = int(collision["id"])
-                        conn.execute(
-                            "UPDATE applications SET"
-                            " note = COALESCE(NULLIF(note, ''), ?),"
-                            " status = CASE WHEN status = 'saved' THEN 'tailored' ELSE status END,"
-                            " updated_at = ?,"
-                            " cover_letter_text = COALESCE(NULLIF(?, ''), cover_letter_text),"
-                            " artifact_paths = COALESCE(NULLIF(?, ''), artifact_paths)"
-                            " WHERE id = ?",
-                            (
-                                target["note"] or "",
-                                now,
-                                cover_letter_text,
-                                artifact_paths,
-                                app_id,
-                            ),
-                        )
-                        if target["resume_hash"] == "":
-                            conn.execute(
-                                "DELETE FROM applications WHERE id = ?",
-                                (target["id"],),
-                            )
+                        extra_set = "note = COALESCE(NULLIF(note, ''), ?),"
+                        extra_params: tuple = (target["note"] or "",)
                     else:
                         app_id = int(target["id"])
+                        extra_set = "jd_hash = ?, resume_hash = ?, job_text = ?, resume_text = ?,"
+                        extra_params = (jd_hash, resume_hash, job_text, resume_text)
+                    conn.execute(
+                        f"UPDATE applications SET {extra_set}"
+                        " status = CASE WHEN status = 'saved' THEN 'tailored' ELSE status END,"
+                        " updated_at = ?,"
+                        " cover_letter_text = COALESCE(NULLIF(?, ''), cover_letter_text),"
+                        " artifact_paths = ?"
+                        " WHERE id = ?",
+                        (*extra_params, now, cover_letter_text, artifact_paths, app_id),
+                    )
+                    if collision is not None and target["resume_hash"] == "":
                         conn.execute(
-                            "UPDATE applications SET"
-                            " jd_hash = ?, resume_hash = ?,"
-                            " job_text = ?, resume_text = ?,"
-                            " status = CASE WHEN status = 'saved' THEN 'tailored' ELSE status END,"
-                            " updated_at = ?,"
-                            " cover_letter_text = COALESCE(NULLIF(?, ''), cover_letter_text),"
-                            " artifact_paths = COALESCE(NULLIF(?, ''), artifact_paths)"
-                            " WHERE id = ?",
-                            (
-                                jd_hash,
-                                resume_hash,
-                                job_text,
-                                resume_text,
-                                now,
-                                cover_letter_text,
-                                artifact_paths,
-                                app_id,
-                            ),
+                            "UPDATE proof_items SET source_app_id = ? WHERE source_app_id = ?",
+                            (app_id, target["id"]),
+                        )
+                        conn.execute(
+                            "DELETE FROM applications WHERE id = ?",
+                            (target["id"],),
                         )
                 cur = conn.execute(
                     "INSERT INTO runs(application_id, session, score,"
@@ -1137,16 +1130,7 @@ class WorkspaceStore:
                 ).fetchall()
             finally:
                 conn.close()
-            runs = []
-            for r in run_rows:
-                data = dict(r)
-                try:
-                    data["result"] = (
-                        json.loads(data.pop("result_json")) if data.get("result_json") else None
-                    )
-                except (TypeError, ValueError):
-                    data["result"] = None
-                runs.append(data)
+            runs = [_attach_decoded_result(r) for r in run_rows]
             return {**app, "runs": runs}
         except Exception as exc:
             print(f"[Profile] read failed (non-fatal): {exc}")
@@ -1171,14 +1155,7 @@ class WorkspaceStore:
                 conn.close()
             if r is None:
                 return "missing_run", None
-            data = dict(r)
-            try:
-                data["result"] = (
-                    json.loads(data.pop("result_json")) if data.get("result_json") else None
-                )
-            except (TypeError, ValueError):
-                data["result"] = None
-            return "ok", data
+            return "ok", _attach_decoded_result(r)
         except Exception as exc:
             print(f"[Profile] run read failed (non-fatal): {exc}")
             return "missing_app", None
@@ -1192,9 +1169,9 @@ class WorkspaceStore:
                 with conn:
                     cur = conn.execute("DELETE FROM applications")
                 n = cur.rowcount
+                _checkpoint_wal(conn)
             finally:
                 conn.close()
-            remove_wal_residue(self._profile_db_path())
             return n
         except Exception as exc:
             print(f"[Profile] wipe failed (non-fatal): {exc}")
@@ -1238,7 +1215,13 @@ class WorkspaceStore:
                         insights["stage_counts"][bucket] += int(row["cnt"] or 0)
 
                 latest_runs = conn.execute(
-                    """SELECT a.title, r.result_json
+                    """SELECT a.title,
+                              CASE WHEN json_valid(r.result_json)
+                                   THEN json_extract(r.result_json, '$.requirement_matches')
+                              END AS requirement_matches_json,
+                              CASE WHEN json_valid(r.result_json)
+                                   THEN json_extract(r.result_json, '$.gap_potentials')
+                              END AS gap_potentials_json
                        FROM applications a
                        JOIN runs r ON r.id = (
                            SELECT r2.id FROM runs r2
@@ -1265,15 +1248,10 @@ class WorkspaceStore:
             gap_counts: dict[str, int] = {}
             gap_roles: dict[str, list[str]] = {}
             for row in latest_runs:
-                raw_json = row["result_json"]
-                if not raw_json:
-                    continue
-                try:
-                    result = json.loads(raw_json)
-                except (TypeError, ValueError):
-                    continue
-                if not isinstance(result, dict):
-                    continue
+                result = {
+                    "requirement_matches": _decode_json(row["requirement_matches_json"]),
+                    "gap_potentials": _decode_json(row["gap_potentials_json"]),
+                }
                 app_title = str(row["title"] or "").strip()
                 for skill in _extract_app_gap_terms(result):
                     gap_counts[skill] = gap_counts.get(skill, 0) + 1
@@ -1282,10 +1260,16 @@ class WorkspaceStore:
                         roles.append(app_title)
 
             if gap_counts:
-                vault_blob = " ".join(
-                    f"{p['title']} {p['story']} {' '.join(_parse_skills_json(p['skills_json']))}"
-                    for p in proof_rows
-                ).strip().lower()
+                proof_matchers = _proof_matcher_tuples(
+                    [
+                        {
+                            "title": str(p["title"]),
+                            "story": str(p["story"]),
+                            "skills": _parse_skills_json(p["skills_json"]),
+                        }
+                        for p in proof_rows
+                    ]
+                )
                 from agent.ats import _keyword_found_in_text
 
                 ranked = sorted(
@@ -1296,9 +1280,11 @@ class WorkspaceStore:
                         "skill": skill,
                         "role_count": count,
                         "example_roles": gap_roles.get(skill, []),
-                        "covered_in_vault": (
-                            bool(vault_blob)
-                            and _keyword_found_in_text(skill, vault_blob)[0]
+                        "covered_in_vault": any(
+                            _gap_matches_proof(
+                                skill, blob_lower, skills_lower, _keyword_found_in_text
+                            )
+                            for blob_lower, skills_lower in proof_matchers
                         ),
                     }
                     for skill, count in ranked
@@ -1397,6 +1383,10 @@ class WorkspaceStore:
         clean_skills = _normalize_skills(skills)
         now = time.time()
         with self._profile_write_tx() as conn:
+            if source_app_id is not None and conn.execute(
+                "SELECT 1 FROM applications WHERE id = ?", (source_app_id,)
+            ).fetchone() is None:
+                raise LookupError("Unknown application.")
             existing = conn.execute(
                 "SELECT * FROM proof_items"
                 " WHERE title = ? AND story = ? ORDER BY id ASC LIMIT 1",
@@ -1447,6 +1437,10 @@ class WorkspaceStore:
             return None
         now = time.time()
         with self._profile_write_tx() as conn:
+            if source_app_id is not None and conn.execute(
+                "SELECT 1 FROM applications WHERE id = ?", (source_app_id,)
+            ).fetchone() is None:
+                raise LookupError("Unknown application.")
             existing = conn.execute(
                 "SELECT id FROM proof_items WHERE id = ?", (item_id,)
             ).fetchone()
@@ -1477,7 +1471,7 @@ class WorkspaceStore:
             return _proof_row_to_dict(row)
 
     def delete_proof_item(self, item_id: int) -> bool:
-        """Delete one Proof Vault item and clean WAL residue when deleted."""
+        """Delete one Proof Vault item and checkpoint WAL when deleted."""
         if not self._is_profile_enabled():
             return False
         try:
@@ -1488,17 +1482,17 @@ class WorkspaceStore:
                         "DELETE FROM proof_items WHERE id = ?", (item_id,)
                     )
                 deleted = bool(cur.rowcount and cur.rowcount > 0)
+                if deleted:
+                    _checkpoint_wal(conn)
             finally:
                 conn.close()
-            if deleted:
-                remove_wal_residue(self._profile_db_path())
             return deleted
         except Exception as exc:
             print(f"[Profile] vault delete failed (non-fatal): {exc}")
             return False
 
     def wipe_proof_items(self) -> int:
-        """Delete all Proof Vault rows and clean WAL residue."""
+        """Delete all Proof Vault rows and checkpoint WAL."""
         if not self._is_profile_enabled():
             return 0
         try:
@@ -1507,9 +1501,9 @@ class WorkspaceStore:
                 with conn:
                     cur = conn.execute("DELETE FROM proof_items")
                 n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                _checkpoint_wal(conn)
             finally:
                 conn.close()
-            remove_wal_residue(self._profile_db_path())
             return int(n)
         except Exception as exc:
             print(f"[Profile] vault wipe failed (non-fatal): {exc}")
@@ -1538,18 +1532,12 @@ class WorkspaceStore:
         from agent.ats import _keyword_found_in_text
 
         matches: list[dict] = []
-        for item in items:
-            blob_lower = (
-                f"{item['title']} {item['story']} {' '.join(item['skills'])}"
-            ).lower()
-            skills_lower = [s.lower() for s in item["skills"] if s.strip()]
+        for item, (blob_lower, skills_lower) in zip(items, _proof_matcher_tuples(items)):
             matched_gaps = [
                 label
                 for label in cleaned_labels
-                if _keyword_found_in_text(label.lower(), blob_lower)[0]
-                or any(
-                    _keyword_found_in_text(sk, label.lower())[0]
-                    for sk in skills_lower
+                if _gap_matches_proof(
+                    label.lower(), blob_lower, skills_lower, _keyword_found_in_text
                 )
             ]
             if matched_gaps:
@@ -1569,11 +1557,19 @@ class WorkspaceStore:
             url = str(row.get("url") or "")
             parts = url.split("/")
             if "artifacts" in parts:
-                dirs.add(parts[parts.index("artifacts") + 1])
+                idx = parts.index("artifacts")
+                if idx + 1 < len(parts):
+                    dirs.add(parts[idx + 1])
         root = self._output_root()
+        root_resolved = root.resolve()
+        upload_dir_resolved = agent_config.OUTPUT_UPLOAD_DIR.resolve()
         removed = 0
         for d in dirs:
-            p = root / d
+            if not d or d in (".", "..") or Path(d).name != d:
+                continue
+            p = (root / d).resolve()
+            if p.parent != root_resolved or p == upload_dir_resolved:
+                continue
             if p.is_dir():
                 shutil.rmtree(p, ignore_errors=True)
                 removed += 1
@@ -1612,9 +1608,9 @@ class WorkspaceStore:
                 artifact_paths = _parse_artifact_paths(row["artifact_paths"])
                 with conn:
                     conn.execute("DELETE FROM applications WHERE id = ?", (app_id,))
+                _checkpoint_wal(conn)
             finally:
                 conn.close()
-            remove_wal_residue(self._profile_db_path())
             self.delete_run_sessions(sessions)
             self._checkpoint_deleter.delete_threads(sessions)
             self._delete_artifact_dirs(sessions, artifact_paths)

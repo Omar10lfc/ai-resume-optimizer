@@ -247,3 +247,20 @@ def test_parse_bullet_talking_points_tolerates_delimiters_and_missing_section():
     assert parse_bullet_talking_points(None) == []
     assert parse_bullet_talking_points(12345) == []  # type: ignore[arg-type]
     assert parse_bullet_talking_points("## Bullet Talking Points\nJust a paragraph with no bullets.") == []
+
+
+def test_parse_bullet_talking_points_edge_cases():
+    from agent.nodes.interview_prep import parse_bullet_talking_points
+
+    md = """## Bullet Talking Points
+- **Cut query latency:**We added covering indexes.
+- **Built retries** -- Added exponential backoff.
+- **Shipped X** and **also Y**: Should not greedily span bold markers.
+### Follow-up Notes
+- **Inside subheading**: Must not be parsed.
+"""
+    parsed = parse_bullet_talking_points(md)
+    assert parsed == [
+        {"bullet_excerpt": "Cut query latency", "talking_point": "We added covering indexes."},
+        {"bullet_excerpt": "Built retries", "talking_point": "Added exponential backoff."},
+    ]

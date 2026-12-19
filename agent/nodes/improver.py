@@ -11,7 +11,7 @@ from typing import Optional
 
 from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from ..llm_gateway import default_gateway, extract_failed_generation
-from ..helpers import _safe_print, accumulate_unique
+from ..helpers import _safe_print, _tame_unicode_bullets, accumulate_unique
 from ..prose_guard import build_prose_retry_instruction, scan_prohibited_terms
 from ..resume_integrity import apply_resume_integrity
 from ..resume_normalization import normalize_markdown_links
@@ -458,7 +458,13 @@ def _full_rewrite(state: AgentState, *, node_label: str, version_key: str,
                     assemble_resume_units(units, retry_answer)
                 retry_hits = scan_prohibited_terms(
                     retry_assembled, exempt_texts=exempt_texts)
-                if retry_assembled.strip() and len(retry_hits) < len(first_hits):
+                if (
+                    getattr(retry_answer, "sections", None)
+                    and retry_assembled.strip()
+                    and retry_assembled.strip() != base_content.strip()
+                    and len(retry_warnings) <= len(assembly_warnings)
+                    and len(retry_hits) < len(first_hits)
+                ):
                     assembled = retry_assembled
                     assembly_warnings = retry_warnings
                     structured_declined = retry_declined
@@ -471,8 +477,12 @@ def _full_rewrite(state: AgentState, *, node_label: str, version_key: str,
                                 state.get("iteration", 0) + 1,
                                 allow_context_weave=allow_weave)
     if allow_weave:
+        post_exempt_texts = [
+            *exempt_texts,
+            *(_tame_unicode_bullets(t) for t in exempt_texts if t),
+        ]
         remaining = scan_prohibited_terms(
-            result["optimized_resume"], exempt_texts=exempt_texts)
+            result["optimized_resume"], exempt_texts=post_exempt_texts)
         if remaining:
             result["prose_guard_hits"] = [
                 {"stage": node_label or "improver", "terms": remaining}]
