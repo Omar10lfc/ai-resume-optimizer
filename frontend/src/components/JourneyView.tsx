@@ -492,7 +492,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
       if (MILESTONE_STAGES.has(targetStatus)) {
         triggerGoldSettle(app.id);
       }
-      if (previousStatus === "archived" || targetStatus === "archived") {
+      if (previousStatus === "archived" || targetStatus === "archived" || previousStatus === "rejected") {
         if (onJourneyChanged) {
           onJourneyChanged();
         } else {

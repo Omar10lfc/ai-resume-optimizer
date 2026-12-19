@@ -266,7 +266,7 @@ const InterviewPocketDialog: FC<{
         aria-hidden="true"
         onClick={requestClose}
         data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm"
       />
       <div
         ref={dialogRef}

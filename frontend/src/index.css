@@ -328,7 +328,7 @@
     color-mix(in srgb, var(--line-strong) 40%, transparent),
     transparent
   );
-  animation: shimmer 1.6s infinite;
+  animation: shimmer 1.6s linear infinite;
 }
 
 /* ---------------------------------------------------------------------------
@@ -516,7 +516,7 @@
 
   .btn-danger-primary {
     background: var(--danger);
-    color: #ffffff;
+    color: var(--accent-contrast);
   }
   @media (prefers-color-scheme: dark) {
     :where([data-theme="dark"], :root:not([data-theme="light"])) .btn-danger-primary {

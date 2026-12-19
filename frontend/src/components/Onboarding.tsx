@@ -73,7 +73,7 @@ const OnboardingDialog: FC<{ onDone: () => void }> = ({ onDone }) => {
         aria-label="Skip onboarding"
         onClick={finish}
         data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-xs cursor-default"
+        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm cursor-default"
       />
       <div
         ref={dialogRef}

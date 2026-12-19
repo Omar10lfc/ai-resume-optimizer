@@ -74,10 +74,10 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
   const isReviewFailed = Boolean(reviewFailed);
   const safeWeights = resolveWeights(weights);
   const safeAts = clampPercent(atsPercentage);
+  const clamped = clampPercent(score);
   const quality =
     clampPercent(llmQualityScore) ??
-    (safeAts === null ? null : qualityFrom(score, safeAts, safeWeights));
-  const clamped = clampPercent(score);
+    (clamped === null || safeAts === null ? null : qualityFrom(clamped, safeAts, safeWeights));
   const displayScore = clamped === null ? "--" : String(clamped);
   const tier = CLASS_COLORS[scoreClass] ?? CLASS_COLORS.bad;
   const TierIcon = tier.icon;

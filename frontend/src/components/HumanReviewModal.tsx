@@ -221,6 +221,10 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   const [vaultTitleOverride, setVaultTitleOverride] = useState<string | null>(null);
   const [vaultSkillsOverride, setVaultSkillsOverride] = useState<string | null>(null);
 
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState("");
+  const [noteId, setNoteId] = useState<string | null>(null);
+  const [noteValue, setNoteValue] = useState("");
   const [lastRaw, setLastRaw] = useState(missingSkills);
   const [lastGapItems, setLastGapItems] = useState(gapItems);
   const [resetTick, setResetTick] = useState(0);
@@ -241,12 +245,12 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     setSaveToVault(true);
     setVaultTitleOverride(null);
     setVaultSkillsOverride(null);
+    setEditingId(null);
+    setEditingValue("");
+    setNoteId(null);
+    setNoteValue("");
   }
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingValue, setEditingValue] = useState("");
-  const [noteId, setNoteId] = useState<string | null>(null);
-  const [noteValue, setNoteValue] = useState("");
   const editInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
 

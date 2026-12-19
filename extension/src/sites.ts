@@ -39,13 +39,28 @@ const KNOWN_BOARD_HOSTS = [
 
 const TITLE_SPLIT_RE = /\s+[-|–@]\s+/;
 
-function isKnownBoardHost(url: string): boolean {
+function parseUrl(url: string): URL | null {
   try {
-    const host = new URL(url).hostname.toLowerCase();
-    return KNOWN_BOARD_HOSTS.some((board) => host === board || host.endsWith(`.${board}`));
+    return new URL(url);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isHost(hostname: string, domain: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+function hostMatches(url: string, domain: string): boolean {
+  const parsed = parseUrl(url);
+  return parsed !== null && isHost(parsed.hostname, domain);
+}
+
+function isKnownBoardHost(url: string): boolean {
+  const parsed = parseUrl(url);
+  if (!parsed) return false;
+  return KNOWN_BOARD_HOSTS.some((board) => isHost(parsed.hostname, board));
 }
 
 function splitTitleParts(): string[] {
@@ -65,7 +80,12 @@ export const SITE_RULES: SiteRule[] = [
   // 1. LinkedIn
   {
     name: "LinkedIn",
-    matches: (url) => url.includes("linkedin.com/jobs"),
+    matches: (url) => {
+      const parsed = parseUrl(url);
+      return Boolean(
+        parsed && isHost(parsed.hostname, "linkedin.com") && /^\/jobs(?:\/|$)/i.test(parsed.pathname),
+      );
+    },
     extract: () => {
       const titleElem =
         document.querySelector(".job-details-jobs-unified-top-card__job-title") ||
@@ -105,7 +125,7 @@ export const SITE_RULES: SiteRule[] = [
   // 2. Greenhouse
   {
     name: "Greenhouse",
-    matches: (url) => url.includes("greenhouse.io"),
+    matches: (url) => hostMatches(url, "greenhouse.io"),
     extract: () => {
       const titleElem =
         document.querySelector("h1.app-title") ||
@@ -137,7 +157,7 @@ export const SITE_RULES: SiteRule[] = [
   // 3. Lever
   {
     name: "Lever",
-    matches: (url) => url.includes("jobs.lever.co"),
+    matches: (url) => hostMatches(url, "jobs.lever.co"),
     extract: () => {
       const titleElem =
         document.querySelector(".posting-headline h2") ||
@@ -166,7 +186,14 @@ export const SITE_RULES: SiteRule[] = [
   // 4. Indeed
   {
     name: "Indeed",
-    matches: (url) => /indeed\.com\/(?:m\/)?(?:viewjob|jobs|rc\/clk|cmp\/[^/]+\/jobs)/i.test(url),
+    matches: (url) => {
+      const parsed = parseUrl(url);
+      if (!parsed || !isHost(parsed.hostname, "indeed.com")) return false;
+      return (
+        /^\/(?:m\/)?(?:viewjob|jobs|rc\/clk|cmp\/[^/]+\/jobs)(?:\/|$)/i.test(parsed.pathname) ||
+        parsed.searchParams.has("jk")
+      );
+    },
     extract: () => {
       const titleElem =
         document.querySelector("h1.jobsearch-JobInfoHeader-title") ||
@@ -196,7 +223,14 @@ export const SITE_RULES: SiteRule[] = [
   // 5. Workday
   {
     name: "Workday",
-    matches: (url) => url.includes("myworkdayjobs.com") || /workday\.com\/.*jobs?/i.test(url),
+    matches: (url) => {
+      const parsed = parseUrl(url);
+      if (!parsed) return false;
+      return (
+        isHost(parsed.hostname, "myworkdayjobs.com") ||
+        (isHost(parsed.hostname, "workday.com") && /\/jobs?(?:\/|$)/i.test(parsed.pathname))
+      );
+    },
     extract: () => {
       const titleElem =
         document.querySelector('[data-automation-id="jobPostingHeader"]') ||
@@ -210,13 +244,9 @@ export const SITE_RULES: SiteRule[] = [
       if (!description) return null;
 
       const titleParts = splitTitleParts();
-      let host = "";
-      try {
-        host = new URL(window.location.href).hostname.toLowerCase();
-      } catch {
-        // Invalid URL; fall back to title or default label.
-      }
-      const tenant = host.endsWith(".myworkdayjobs.com") ? host.split(".")[0] : "";
+      const host = parseUrl(window.location.href)?.hostname.toLowerCase() ?? "";
+      const rawTenant = host.endsWith(".myworkdayjobs.com") ? host.split(".")[0] : "";
+      const tenant = /^wd\d+$/i.test(rawTenant) ? "" : rawTenant;
       const company = (titleParts.length > 1 ? titleParts[0] : tenant || titleParts[0]) || "Company";
 
       return {
@@ -232,7 +262,7 @@ export const SITE_RULES: SiteRule[] = [
   // 6. Ashby
   {
     name: "Ashby",
-    matches: (url) => url.includes("ashbyhq.com"),
+    matches: (url) => hostMatches(url, "ashbyhq.com"),
     extract: () => {
       const titleElem = document.querySelector("h1");
       const descElem =
@@ -271,13 +301,13 @@ export function extractGenericJob(): ScrapedJob | null {
 
   for (const candidate of candidates) {
     if (candidate) {
-      const text = cleanText(candidate.textContent);
+      const text = extractDescription(candidate);
       // Meaningful job description threshold (at least 300 characters)
-      if (text.length > 300) {
+      if (text && text.length > 300) {
         const titleElem = document.querySelector("h1") || document.querySelector("h2");
         return {
           title: cleanText(titleElem?.textContent) || cleanText(document.title),
-          company: cleanText(document.title.split(/[-|–]/)[0]) || "Hiring Company",
+          company: splitTitleParts()[0] || "Hiring Company",
           description: text,
           url: window.location.href,
           source: "Generic Web Scraper",

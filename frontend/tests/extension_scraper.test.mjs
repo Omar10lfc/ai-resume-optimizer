@@ -51,6 +51,20 @@ test("every site rule matches only its own board", () => {
     false,
     "a LinkedIn feed URL is not a job posting",
   );
+  assert.equal(
+    SITE_RULES.some((r) => r.matches("https://evil.example/?ref=linkedin.com/jobs")),
+    false,
+    "query-string spoofing must not trigger a site rule",
+  );
+  assert.equal(
+    SITE_RULES.some((r) =>
+      r.matches(
+        "https://evil.example/?g=greenhouse.io&l=jobs.lever.co&i=indeed.com/viewjob&w=myworkdayjobs.com&a=ashbyhq.com",
+      ),
+    ),
+    false,
+    "query-string spoofing must not match any board rule",
+  );
 });
 
 test("LinkedIn extracts title, company, location and strips upsell footer", () => {
@@ -268,6 +282,30 @@ test("Workday falls back to myworkdayjobs hostname tenant when title lacks a sep
     },
   });
   assert.equal(scrapeCurrentPage().company, "Company");
+
+  installDom({
+    url: "https://wd5.myworkdayjobs.com/en-US/careers/job/123",
+    title: "",
+    selectors: {
+      '[data-automation-id="jobPostingHeader"]': "Full-Stack Engineer",
+      '[data-automation-id="jobPostingDescription"]': "Build internal platforms.",
+    },
+  });
+  assert.notEqual(scrapeCurrentPage().company, "wd5");
+  assert.equal(scrapeCurrentPage().company, "Company");
+});
+
+test("extractGenericJob preserves hyphenated titles and strips LinkedIn upsell footers", () => {
+  installDom({
+    url: "https://example.com/careers/full-stack",
+    title: "Full-Stack Engineer - Acme",
+    selectors: {
+      article: `${LONG_TEXT}\nJob search faster with Premium.\nAccess company insights like strategic priorities.`,
+    },
+  });
+  const job = extractGenericJob();
+  assert.equal(job.company, "Full-Stack Engineer");
+  assert.equal(job.description, LONG_TEXT.trim());
 });
 
 test("site rules strip promotional footers from scraped descriptions", () => {

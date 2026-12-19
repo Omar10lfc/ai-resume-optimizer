@@ -2198,6 +2198,19 @@ test("ScoreGauge, Markdown, PrivacyTermsPage, and Header enforce runtime guards 
     assert.ok(missingAtsScoreHtml.includes(">--</span>"));
     assert.ok(missingAtsScoreHtml.includes("scaleX(0)"));
 
+    const missingScoreHtml = renderToStaticMarkup(
+      React.createElement(scoreMod.ScoreGauge, {
+        score: Number.NaN,
+        scoreClass: "bad",
+        atsPercentage: 70,
+        weights: { ats: 0.6, llm: 0.4 },
+      }),
+    );
+    assert.doesNotMatch(missingScoreHtml, /(?<!\d)0%/);
+    assert.doesNotMatch(missingScoreHtml, /(?<!\d)0 percent/);
+    assert.ok(missingScoreHtml.includes("presentation quality unavailable"));
+    assert.match(missingScoreHtml, /color:var\(--info\)[^>]*>--<\/span>/);
+
     const mdMod = await vite.ssrLoadModule("/src/components/Markdown.tsx");
     const mdHtml = renderToStaticMarkup(
       React.createElement(mdMod.Markdown, null, "# Heading 1\n\n## Heading 2\n\n### Heading 3\n\nUse `redis`"),

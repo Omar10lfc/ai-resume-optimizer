@@ -396,8 +396,11 @@ async function consumeSSE<T>(
         return true;
       } else if (eventType === terminalEventType) {
         receivedTerminal = true;
-        callbacks.onDone?.(payload as T);
-        callbacks.onResult?.(payload as T);
+        if (terminalEventType === "done") {
+          callbacks.onDone?.(payload as T);
+        } else {
+          callbacks.onResult?.(payload as T);
+        }
         return true;
       }
     } catch {
