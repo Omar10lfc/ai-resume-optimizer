@@ -20,12 +20,12 @@ import {
   isExtension,
   readSessionValue,
   readWebValue,
-  removeSessionValue,
   removeStorageValues,
   writeSessionValue,
   writeStorageValue,
 } from "./lib/storage";
 import {
+  ACTIVE_JOB_KEY,
   clearActiveSession,
   readActiveSession,
   resolveReattachAction,
@@ -66,13 +66,6 @@ const PrivacyTermsPage = lazy(() =>
 );
 
 const RESUME_SAVE_DEBOUNCE_MS = 500;
-const ACTIVE_JOB_KEY = "cantoActiveJob";
-
-const SPACE_LABELS: Record<WorkspaceSpace, string> = {
-  craft: "Craft",
-  journey: "Journey",
-  vault: "Vault",
-};
 
 interface PersistedActiveJob {
   jobMode: "text" | "url";
@@ -243,9 +236,29 @@ export function App() {
   // Latest user notes for closures that must not depend on committed state
   // (the zero-gap auto-run path fires from a step-1 stream callback).
   const userNotesRef = useRef(userNotes);
+  const reviewOpenRef = useRef(reviewOpen);
+  const isProcessingRef = useRef(false);
+  const activeRunAbortRef = useRef<AbortController | null>(null);
+  const runGenRef = useRef(0);
+  const clearRunStateRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     userNotesRef.current = userNotes;
   }, [userNotes]);
+  useEffect(() => {
+    reviewOpenRef.current = reviewOpen;
+  }, [reviewOpen]);
+  useEffect(() => {
+    isProcessingRef.current = stage === "step1_running" || stage === "step2_running";
+  }, [stage]);
+
+  const cancelActiveRun = useCallback(() => {
+    runGenRef.current += 1;
+    activeRunAbortRef.current?.abort();
+    activeRunAbortRef.current = null;
+  }, []);
+
+  useEffect(() => cancelActiveRun, [cancelActiveRun]);
 
   // Persist the optimizer context (chrome.storage.local / localStorage),
   // debounced like the resume vault. Purged by Reset, the Settings eraser,
@@ -329,6 +342,13 @@ export function App() {
       job?: { title: string; company: string; description: string };
     }) => {
       if (msg.type === "JOB_DETECTED" && msg.job) {
+        chrome.storage?.local?.remove?.(["pendingScrapedJob"]);
+        if (isProcessingRef.current) {
+          push("warn", "A run is already in progress. Finish it before loading the clipped job posting.");
+          return;
+        }
+        userActedRef.current = true;
+        clearRunStateRef.current();
         const nextJobText = msg.job.description || "";
         const nextJobMeta = { title: msg.job.title || "", company: msg.job.company || "" };
         latestJobRef.current = {
@@ -337,9 +357,14 @@ export function App() {
           jobUrl: latestJobRef.current.jobUrl,
           jobMeta: nextJobMeta,
         };
+        setSavedApplicationId(null);
+        setSavedChapterTitle(null);
         setJobText(nextJobText);
         setJobMode("text");
         setJobMeta(nextJobMeta);
+        setActiveSpace("craft");
+        setShowForm(true);
+        push("info", "Clipped job posting into Craft");
       }
     };
 
@@ -383,6 +408,7 @@ export function App() {
           setResumeTheme(data.resumeTheme);
         }
         if (data.pendingScrapedJob && typeof data.pendingScrapedJob === "object") {
+          userActedRef.current = true;
           const scraped = data.pendingScrapedJob as {
             title?: unknown;
             company?: unknown;
@@ -399,10 +425,13 @@ export function App() {
             jobUrl: latestJobRef.current.jobUrl,
             jobMeta: nextJobMeta,
           };
+          setSavedApplicationId(null);
+          setSavedChapterTitle(null);
           setJobText(nextJobText);
           setJobMode("text");
           setJobMeta(nextJobMeta);
           chrome.storage.local.remove(["pendingScrapedJob"]);
+          void clearActiveSession();
         }
         if (!data.onboardedAt) {
           setOnboardingOpen(true);
@@ -427,7 +456,6 @@ export function App() {
       } catch {
         if (!cancelled) {
           void clearActiveSession();
-          void removeSessionValue(ACTIVE_JOB_KEY);
         }
         return;
       }
@@ -472,7 +500,6 @@ export function App() {
           setStage("idle");
           setActiveSpace("craft");
           void clearActiveSession();
-          void removeSessionValue(ACTIVE_JOB_KEY);
           break;
         case "restore_review":
           setSession(snapshot.session);
@@ -503,7 +530,6 @@ export function App() {
         case "ignore":
           if (snapshot.status === "superseded") {
             void clearActiveSession();
-            void removeSessionValue(ACTIVE_JOB_KEY);
           }
           break;
       }
@@ -583,7 +609,11 @@ export function App() {
     }
   };
 
-  const clearRunState = () => {
+  const clearRunState = useCallback(() => {
+    userActedRef.current = true;
+    cancelActiveRun();
+    isProcessingRef.current = false;
+    reviewOpenRef.current = false;
     setStage("idle");
     setStatusMessage("");
     setErrorInfo(null);
@@ -608,8 +638,11 @@ export function App() {
     setReattachPrompt(null);
     setShowForm(true);
     void clearActiveSession();
-    void removeSessionValue(ACTIVE_JOB_KEY);
-  };
+  }, [cancelActiveRun]);
+
+  useEffect(() => {
+    clearRunStateRef.current = clearRunState;
+  }, [clearRunState]);
 
   const handleSelectSpace = (space: WorkspaceSpace) => {
     userActedRef.current = true;
@@ -658,7 +691,7 @@ export function App() {
     }
   };
 
-  const buildFormData = (): FormData => {
+  const buildFormData = (effectiveSession = session): FormData => {
     const fd = new FormData();
     const finalJob = jobMode === "url" ? jobUrl.trim() : jobText.trim();
     fd.append("job_description", finalJob);
@@ -667,7 +700,7 @@ export function App() {
     } else {
       fd.append("resume_text", resumeText.trim());
     }
-    if (session) fd.append("session", session);
+    if (effectiveSession) fd.append("session", effectiveSession);
     return fd;
   };
 
@@ -707,6 +740,15 @@ export function App() {
 
   const handleAnalyzeStep1 = (freshIntent = false) => {
     userActedRef.current = true;
+    cancelActiveRun();
+    const runGen = runGenRef.current;
+    const controller = new AbortController();
+    activeRunAbortRef.current = controller;
+    const isStale = () => runGenRef.current !== runGen || controller.signal.aborted;
+
+    isProcessingRef.current = true;
+    reviewOpenRef.current = false;
+    setReviewOpen(false);
     setCreatedVaultDraft(null);
     createdVaultDraftRef.current = null;
     pendingStep2MetaRef.current = null;
@@ -733,8 +775,12 @@ export function App() {
     setShowForm(true);
 
     runStep1(buildFormData(), {
-      onStatus: handleStreamStatus,
+      onStatus: (msg, node) => {
+        if (!isStale()) handleStreamStatus(msg, node);
+      },
       onDone: (data) => {
+        if (isStale()) return;
+        activeRunAbortRef.current = null;
         step1IntentRef.current = null;
         setSession(data.session);
         void writeActiveSession(data.session);
@@ -747,12 +793,13 @@ export function App() {
         const scannerOutput = data.missing_skills.trim().length > 0;
         if (gapCount === 0 && !scannerOutput) {
           // Nothing to decide AND the scanner reported nothing -> no review
-          // checkpoint. Tailor straight away; optional context typed below
-          // the inputs is picked up via the ref.
+          // checkpoint. Tailor straight away; pass data.session directly
+          // because setSession is async.
+          reviewOpenRef.current = false;
           setReviewOpen(false);
           setStatusMessage("No missing skills found, optimizing directly.");
           push("info", "No missing skills found, tailoring your resume to this job right away.");
-          void handleOptimizeStep2();
+          void handleOptimizeStep2(undefined, undefined, false, undefined, data.session);
           return;
         }
         if (gapCount === 0 && scannerOutput) {
@@ -762,18 +809,23 @@ export function App() {
           // decides what to feature.
           push("info", "Gap scan returned an unusual format. Review it below before optimizing.");
         }
+        isProcessingRef.current = false;
+        reviewOpenRef.current = true;
         setReviewOpen(true);
         setStage("step1_review");
         setStatusMessage("Gap analysis complete, awaiting your review.");
       },
       onError: (err, code) => {
+        if (isStale()) return;
+        activeRunAbortRef.current = null;
+        isProcessingRef.current = false;
         setFailedNode(lastNodeRef.current ?? "loader");
         setWhichStepFailed(1);
         setErrorInfo(classifyError({ code, message: err }));
         setStage("idle");
         setStatusMessage("");
       },
-    }, { idempotencyKey });
+    }, { idempotencyKey, signal: controller.signal });
   };
 
   /**
@@ -788,8 +840,17 @@ export function App() {
     decisionsArg?: ReviewDecisions | null,
     freshIntent = false,
     metaArg?: HumanReviewSubmitMeta,
+    sessionArg?: string,
   ) => {
     userActedRef.current = true;
+    cancelActiveRun();
+    const runGen = runGenRef.current;
+    const controller = new AbortController();
+    activeRunAbortRef.current = controller;
+    const isStale = () => runGenRef.current !== runGen || controller.signal.aborted;
+    const effectiveSession = sessionArg ?? session;
+    isProcessingRef.current = true;
+
     if (decisionsArg !== undefined) {
       reviewDecisionsRef.current = decisionsArg;
     }
@@ -799,8 +860,8 @@ export function App() {
     const effectiveNotes = notesArg ?? userNotesRef.current;
     const effectiveMeta = metaArg ?? pendingStep2MetaRef.current;
 
-    if (session) {
-      void writeActiveSession(session);
+    if (effectiveSession) {
+      void writeActiveSession(effectiveSession);
     }
     persistActiveJob();
 
@@ -830,6 +891,7 @@ export function App() {
           ...draftDecision.draft,
           source_app_id: savedApplicationId ?? null,
         });
+        if (isStale()) return;
         const nextRef: CreatedVaultDraftRef = {
           id: created.id,
           key: draftDecision.key,
@@ -840,6 +902,7 @@ export function App() {
         setJourneyRefreshToken((n) => n + 1);
         vaultIds.push(created.id);
       } catch {
+        if (isStale()) return;
         push(
           "warn",
           "Could not save your new story to the Vault; continuing with your crafted application.",
@@ -862,13 +925,13 @@ export function App() {
       decisionsJson,
       uniqueVaultIds,
       savedApplicationId,
-      session,
+      effectiveSession,
       resumeTheme,
       targetPages,
     ]);
     const idempotencyKey = claimStepIntentKey(step2IntentRef, fingerprint, freshIntent);
 
-    const fd = buildFormData();
+    const fd = buildFormData(effectiveSession);
     fd.append("notes", effectiveNotes);
     if (decisionsJson) {
       fd.append("review_decisions", decisionsJson);
@@ -885,15 +948,23 @@ export function App() {
     fd.append("target_pages", String(targetPages));
 
     runStep2(fd, {
-      onStatus: handleStreamStatus,
-      onWarning: (msg) => setWarningMessage(msg),
+      onStatus: (msg, node) => {
+        if (!isStale()) handleStreamStatus(msg, node);
+      },
+      onWarning: (msg) => {
+        if (!isStale()) setWarningMessage(msg);
+      },
       onSession: (s) => {
+        if (isStale()) return;
         setSession(s);
         void writeActiveSession(s);
       },
       onResult: (res) => {
+        if (isStale()) return;
+        activeRunAbortRef.current = null;
+        isProcessingRef.current = false;
         step2IntentRef.current = null;
-        const resolvedSession = res.session || session;
+        const resolvedSession = res.session || effectiveSession;
         setSession(resolvedSession);
         void writeActiveSession(resolvedSession);
         setResult(res);
@@ -913,16 +984,19 @@ export function App() {
         }
       },
       onError: (err, code) => {
+        if (isStale()) return;
+        activeRunAbortRef.current = null;
+        isProcessingRef.current = false;
         setFailedNode(lastNodeRef.current ?? "improver");
         setWhichStepFailed(2);
         setErrorInfo(classifyError({ code, message: err }));
-        // With a gap review: return to the checkpoint (reviewOpen is true ->
+        // With a gap review: return to the checkpoint (reviewOpenRef is true ->
         // the modal stays open, notes intact). In the zero-gap straight-through
         // run, unlock back to idle while StepTimeline still highlights failedNode.
-        setStage(reviewOpen ? "step1_review" : "idle");
+        setStage(reviewOpenRef.current ? "step1_review" : "idle");
         setStatusMessage("");
       },
-    }, { idempotencyKey, includeDiff: "original" });
+    }, { idempotencyKey, includeDiff: "original", signal: controller.signal });
   };
 
   // Retry: rerun whichever step failed using a fresh Idempotency-Key
@@ -984,9 +1058,12 @@ export function App() {
           </div>
         )}
 
-        <section role="tabpanel" aria-label={SPACE_LABELS[activeSpace]}>
-          {activeSpace === "craft" && (
-            <>
+        <section
+          id="workspace-tabpanel"
+          role="tabpanel"
+          aria-labelledby={`space-tab-${activeSpace}`}
+        >
+          <div hidden={activeSpace !== "craft"}>
               {/* Flow banner: gap analysis done, but step 2 is running's timeline handle */}
               {stage === "step1_review" && (
                 <p className="sr-only">Step one complete. Review and continue to step two.</p>
@@ -1175,6 +1252,7 @@ export function App() {
                     </p>
                   )}
                   <HumanReviewModal
+                    key={session || "new"}
                     missingSkills={missingSkills}
                     userNotes={userNotes}
                     setUserNotes={setUserNotes}
@@ -1217,14 +1295,15 @@ export function App() {
                   />
                 </div>
               )}
-            </>
-          )}
+          </div>
 
           {activeSpace === "journey" && (
             <Suspense fallback={<SpaceSkeleton label="Loading journey" />}>
               <JourneyView
                 onCraftSavedChapter={handleCraftSavedChapter}
                 onAddProofForSkill={handleAddProofForSkill}
+                onNotify={push}
+                onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}
                 refreshToken={journeyRefreshToken}
               />
             </Suspense>
@@ -1272,6 +1351,32 @@ export function App() {
             isOpen
             onClose={() => setIsSettingsOpen(false)}
             onSettingsSaved={handleSettingsSaved}
+            onLocalDataErased={() => {
+              savedResumeOnceRef.current = false;
+              notesStoredOnceRef.current = false;
+              userNotesRef.current = "";
+              latestJobRef.current = {
+                jobMode: "text",
+                jobText: "",
+                jobUrl: "",
+                jobMeta: null,
+              };
+              setResumeText("");
+              setResumeFile(null);
+              setJobText("");
+              setJobUrl("");
+              setJobMeta(null);
+              setUserNotes("");
+              setSavedApplicationId(null);
+              setSavedChapterTitle(null);
+              clearRunState();
+            }}
+            onServerDataDeleted={() => {
+              setSavedApplicationId(null);
+              setSavedChapterTitle(null);
+              clearRunState();
+              setJourneyRefreshToken((n) => n + 1);
+            }}
           />
         </Suspense>
       )}

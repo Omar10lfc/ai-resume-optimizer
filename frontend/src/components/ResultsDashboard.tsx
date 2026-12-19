@@ -19,8 +19,15 @@ import {
   Warning,
   X,
 } from "@phosphor-icons/react";
-import { fetchProtectedBlobUrl, hasBasicAuth, resolveArtifactUrl, updateApplication } from "../api";
-import { extractRoleTitle } from "../lib/authorship";
+import {
+  fallbackArtifactHref,
+  fetchProtectedBlobUrl,
+  hasBasicAuth,
+  resolveArtifactUrl,
+  triggerDownload,
+  updateApplication,
+} from "../api";
+import { extractRoleTitle, sanitizeUiText } from "../lib/authorship";
 import { clampPercent, formatInt, plural } from "../lib/format";
 import { isExtension } from "../lib/storage";
 import type {
@@ -36,6 +43,7 @@ import type {
   TrimSuggestion,
 } from "../types";
 import { AuthorshipSheet } from "./AuthorshipSheet";
+import { InlineAlert } from "./InlineAlert";
 import { ScoreGauge } from "./ScoreGauge";
 
 const LazyMarkdown = lazy(() => import("./Markdown").then((m) => ({ default: m.Markdown })));
@@ -114,10 +122,6 @@ const PDF_CHECK_LABELS: Record<string, string> = {
   ascii_dates: "ASCII dates",
   required_text: "Required text",
 };
-
-function sanitizeNoticeText(text: string): string {
-  return (text || "").replace(/\u2014/g, ", ").replace(/ \u2013 /g, ", ");
-}
 
 function useCopyFeedback(): { copied: string | null; copy: (text: string, label: string) => void } {
   const [copied, setCopied] = useState<string | null>(null);
@@ -293,7 +297,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
   const previewArtifact = result.artifacts.find((a) => a.kind === "resume-html");
   const previewUrl = previewArtifact
-    ? (artifactUrls[previewArtifact.url] || `/${previewArtifact.url}`)
+    ? (artifactUrls[previewArtifact.url] || fallbackArtifactHref(previewArtifact.url))
     : null;
 
   const artifactByKind = useMemo(() => {
@@ -318,12 +322,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
     setDownloadErrorState(null);
     try {
       const { blobUrl, revoke } = await fetchProtectedBlobUrl(href);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      triggerDownload(blobUrl, filename);
       setTimeout(revoke, 1000);
     } catch (err) {
       setDownloadErrorState({
@@ -541,11 +540,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 );
               })}
             </div>
-            {stageError?.appId === appId && (
-              <p role="alert" className="text-[13px] text-danger">
-                {stageError.message}
-              </p>
-            )}
+            {stageError?.appId === appId && <InlineAlert message={stageError.message} />}
           </div>
         )}
 
@@ -559,7 +554,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {downloadableArtifacts.map(({ spec, art }) => {
                 const Icon = spec.icon;
-                const href = artifactUrls[art.url] || `/${art.url}`;
+                const href = artifactUrls[art.url] || fallbackArtifactHref(art.url);
                 return (
                   <a
                     key={art.url}
@@ -576,11 +571,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               })}
             </div>
           )}
-          {downloadError && (
-            <p role="alert" className="text-[13px] text-danger [overflow-wrap:anywhere]">
-              {downloadError}
-            </p>
-          )}
+          {downloadError && <InlineAlert message={downloadError} />}
         </div>
 
         {result.page_target_expanded && (
@@ -594,7 +585,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           <div className="px-3.5 py-2.5 rounded-md2 bg-warn-tint border border-warn/25 text-[13px] text-warn" role="status">
             <div className="flex items-start gap-2">
               <Warning weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{sanitizeNoticeText(result.page_overflow_warning)}</span>
+              <span>{sanitizeUiText(result.page_overflow_warning)}</span>
             </div>
             {trimSuggestions.length > 0 && (
               <>
@@ -603,7 +594,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                   {trimSuggestions.map((s, i) => (
                     <li key={`trim-${i}`} className="leading-relaxed [overflow-wrap:anywhere]">
                       <span className="font-semibold">{s.section}</span>
-                      {`: "${s.excerpt}" - ${sanitizeNoticeText(s.reason)}`}
+                      {`: "${s.excerpt}" - ${sanitizeUiText(s.reason)}`}
                     </li>
                   ))}
                 </ol>
@@ -672,7 +663,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                   <p className="text-[13px] text-ink-3">Cover letter for this role</p>
                   <div className="flex flex-wrap items-center gap-2">
                     {coverPdfArtifact && (() => {
-                      const href = artifactUrls[coverPdfArtifact.url] || `/${coverPdfArtifact.url}`;
+                      const href = artifactUrls[coverPdfArtifact.url] || fallbackArtifactHref(coverPdfArtifact.url);
                       return (
                         <a
                           href={href}
@@ -980,7 +971,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                           </div>
                           {row.reason && (
                             <p className="mt-1.5 text-[13px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
-                              {sanitizeNoticeText(row.reason)}
+                              {sanitizeUiText(row.reason)}
                             </p>
                           )}
                         </li>
@@ -1121,7 +1112,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                               )}
                               {row.reason && (
                                 <p className="mt-1.5 text-[13px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
-                                  {sanitizeNoticeText(row.reason)}
+                                  {sanitizeUiText(row.reason)}
                                 </p>
                               )}
                             </li>
@@ -1231,7 +1222,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                               )}
                               {row.reason && (
                                 <p className="mt-1.5 text-[13px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
-                                  {sanitizeNoticeText(row.reason)}
+                                  {sanitizeUiText(row.reason)}
                                 </p>
                               )}
                             </li>
@@ -1321,7 +1312,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                         {result.job_posting_findings!.map((finding, i) => (
                           <li key={`pf-${i}`} className="text-[13px] text-warn leading-relaxed [overflow-wrap:anywhere]">
                             <span className="font-semibold">{POSTING_KIND_LABELS[finding.kind] ?? finding.kind}</span>
-                            {": "}{sanitizeNoticeText(finding.detail)}
+                            {": "}{sanitizeUiText(finding.detail)}
                             {finding.excerpt ? ` - "${finding.excerpt}"` : ""}
                           </li>
                         ))}
@@ -1342,7 +1333,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                               <span className="font-semibold">
                                 {check.target === "cover" ? "Cover letter" : "Resume"} · {PDF_CHECK_LABELS[check.name] ?? check.name}
                               </span>
-                              {": "}{sanitizeNoticeText(check.detail)}
+                              {": "}{sanitizeUiText(check.detail)}
                             </span>
                           </li>
                         ))}

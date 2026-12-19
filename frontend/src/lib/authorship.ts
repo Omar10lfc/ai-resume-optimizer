@@ -79,12 +79,23 @@ function hasBannedProseTerm(text: string): boolean {
   return BANNED_TERM_PATTERNS.some((re) => re.test(text));
 }
 
-function sanitizeUiText(text: string): string {
+/** Normalize em/en dashes and collapse whitespace for safe UI prose display. */
+export function sanitizeUiText(text: string): string {
   return (text || "")
     .replace(/\u2014/g, ", ")
     .replace(/ \u2013 /g, ", ")
+    .replace(/\u2013/g, "-")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** Strip inline Markdown formatting and normalize dashes/whitespace for plain UI text. */
+export function stripInlineFormatting(text: string): string {
+  return sanitizeUiText(
+    (text || "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\*\*|__|[*`]/g, ""),
+  );
 }
 
 /** Normalize bullet or excerpt text into a canonical matching key. */
@@ -222,13 +233,30 @@ function matchVaultSource(
   return best;
 }
 
-interface StarStory {
+export interface StarStory {
   title: string;
+  useFor: string;
+  situation: string;
+  task: string;
+  action: string;
+  result: string;
+  extraNotes: string[];
   bodyText: string;
   summary: string;
 }
 
-function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
+type StarFieldKey = "useFor" | "situation" | "task" | "action" | "result";
+
+const STAR_FIELD_PATTERNS: ReadonlyArray<readonly [StarFieldKey, RegExp]> = [
+  ["useFor", /^(?:[-*]\s*)?(?:\*\*Use for:?\*\*\s*(?::|-|\u2013|\u2014)?|Use for:)\s*(.+)$/i],
+  ["situation", /^(?:[-*]\s*)?(?:\*\*(?:S|Situation):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:S|Situation):)\s*(.+)$/i],
+  ["task", /^(?:[-*]\s*)?(?:\*\*(?:T|Task):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:T|Task):)\s*(.+)$/i],
+  ["action", /^(?:[-*]\s*)?(?:\*\*(?:A|Action):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:A|Action):)\s*(.+)$/i],
+  ["result", /^(?:[-*]\s*)?(?:\*\*(?:R|Result):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:R|Result):)\s*(.+)$/i],
+];
+
+/** Parse the STAR Story Bank section from interview-prep Markdown. */
+export function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
   if (!interviewMarkdown || !interviewMarkdown.trim()) return [];
   const lines = interviewMarkdown.split(/\r?\n/);
   const startIdx = lines.findIndex((line) =>
@@ -237,39 +265,34 @@ function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
   if (startIdx < 0) return [];
 
   const stories: StarStory[] = [];
-  let currentTitle = "";
-  let useFor = "";
-  let sLine = "";
-  let tLine = "";
-  let aLine = "";
-  let rLine = "";
+  let current: Omit<StarStory, "bodyText" | "summary"> | null = null;
 
   const flush = () => {
-    if (!currentTitle) return;
-    const summaryParts = [sLine, aLine, rLine]
-      .map((part) => sanitizeUiText(part))
-      .filter(Boolean);
-    const fallbackParts = [tLine, useFor]
-      .map((part) => sanitizeUiText(part))
-      .filter(Boolean);
-    const chosen = summaryParts.length > 0 ? summaryParts : fallbackParts;
-    const summary = chosen.join(" ");
-    const bodyText = [currentTitle, useFor, sLine, tLine, aLine, rLine]
-      .filter(Boolean)
-      .join(" ");
-    if (summary) {
-      stories.push({
-        title: sanitizeUiText(currentTitle),
-        bodyText,
-        summary,
-      });
+    if (!current) return;
+    if (
+      current.situation ||
+      current.task ||
+      current.action ||
+      current.result ||
+      current.extraNotes.length > 0
+    ) {
+      const summaryParts = [current.situation, current.action, current.result].filter(Boolean);
+      const fallbackParts = [current.task, current.useFor, ...current.extraNotes].filter(Boolean);
+      const summary = (summaryParts.length > 0 ? summaryParts : fallbackParts).join(" ");
+      const bodyText = [
+        current.title,
+        current.useFor,
+        current.situation,
+        current.task,
+        current.action,
+        current.result,
+        ...current.extraNotes,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      stories.push({ ...current, bodyText, summary });
     }
-    currentTitle = "";
-    useFor = "";
-    sLine = "";
-    tLine = "";
-    aLine = "";
-    rLine = "";
+    current = null;
   };
 
   for (let i = startIdx + 1; i < lines.length; i++) {
@@ -279,36 +302,57 @@ function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
     }
     if (!raw) continue;
 
-    const storyHeader = raw.match(
+    const boldHeader = raw.match(
       /^(?:[-*]|\d+[.)]|#{3,4})?\s*\*\*Story(?:\s+\d+)?\s*:?\s*(.+?)\*\*(.*)$/i,
     );
-    if (storyHeader) {
+    const headingHeader = !boldHeader
+      ? raw.match(/^#{3,4}\s+Story(?:\s+\d+)?\s*:?\s*(.+)$/i)
+      : null;
+
+    if (boldHeader || headingHeader) {
       flush();
-      currentTitle = storyHeader[1].replace(/:\s*$/, "").trim();
-      const trailing = storyHeader[2].replace(/^[\s:\-\u2013\u2014]+/, "").trim();
-      if (/^use for:/i.test(trailing)) {
-        useFor = trailing.replace(/^use for:\s*/i, "").trim();
+      let rawTitle = (boldHeader ? boldHeader[1] : headingHeader![1])
+        .replace(/:\s*$/, "")
+        .trim();
+      let trailing = (boldHeader ? boldHeader[2] : "")
+        .replace(/^[\s:\-\u2013\u2014]+/, "")
+        .trim();
+      if (!rawTitle && trailing && !/^use for:/i.test(trailing)) {
+        const useIdx = trailing.search(/\s+[-\u2013\u2014]\s+use for:/i);
+        rawTitle = (useIdx >= 0 ? trailing.slice(0, useIdx) : trailing).trim();
+        trailing = useIdx >= 0 ? trailing.slice(useIdx).replace(/^[\s:\-\u2013\u2014]+/, "").trim() : "";
       }
+      const useMatch = trailing.match(/^use for:\s*(.+)$/i);
+      current = {
+        title: stripInlineFormatting(rawTitle) || "STAR story",
+        useFor: useMatch ? stripInlineFormatting(useMatch[1]) : "",
+        situation: "",
+        task: "",
+        action: "",
+        result: "",
+        extraNotes: [],
+      };
       continue;
     }
 
-    if (!currentTitle) continue;
+    if (!current) continue;
 
-    const cleanStarLine = (pattern: RegExp): string | null => {
-      const m = raw.match(pattern);
-      return m ? m[1].trim() : null;
-    };
+    let matchedField = false;
+    for (const [key, pattern] of STAR_FIELD_PATTERNS) {
+      const m = pattern.exec(raw);
+      if (m) {
+        const cleaned = stripInlineFormatting(m[1]);
+        if (cleaned) current[key] = cleaned;
+        matchedField = true;
+        break;
+      }
+    }
+    if (matchedField) continue;
 
-    const sMatch = cleanStarLine(/^(?:[-*]\s*)?(?:\*\*S:?\*\*|S:)\s*(.+)$/i);
-    if (sMatch) { sLine = sMatch; continue; }
-    const tMatch = cleanStarLine(/^(?:[-*]\s*)?(?:\*\*T:?\*\*|T:)\s*(.+)$/i);
-    if (tMatch) { tLine = tMatch; continue; }
-    const aMatch = cleanStarLine(/^(?:[-*]\s*)?(?:\*\*A:?\*\*|A:)\s*(.+)$/i);
-    if (aMatch) { aLine = aMatch; continue; }
-    const rMatch = cleanStarLine(/^(?:[-*]\s*)?(?:\*\*R:?\*\*|R:)\s*(.+)$/i);
-    if (rMatch) { rLine = rMatch; continue; }
-    const useMatch = cleanStarLine(/^(?:[-*]\s*)?(?:\*\*Use for:?\*\*|Use for:)\s*(.+)$/i);
-    if (useMatch) { useFor = useMatch; }
+    const plainLine = stripInlineFormatting(raw.replace(/^(?:[-*]|\d+[.)])\s+/, ""));
+    if (plainLine) {
+      current.extraNotes.push(plainLine);
+    }
   }
   flush();
   return stories;

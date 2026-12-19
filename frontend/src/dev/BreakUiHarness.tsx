@@ -580,6 +580,7 @@ const FixtureView: React.FC<{
               setVaultDraftSkill(skill);
               onSelectSpace("vault");
             }}
+            onNotify={pushToast}
             refreshToken={journeyRefreshToken}
           />
         )}

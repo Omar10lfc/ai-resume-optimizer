@@ -9,6 +9,7 @@
     "build:extension": "node build_extension.mjs",
     "typecheck:extension": "tsc -p tsconfig.extension.json",
     "test:extension": "node --experimental-strip-types --test tests/extension_scraper.test.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },
@@ -16,20 +17,20 @@
     "@fontsource-variable/newsreader": "^5.3.1",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
-    "@tailwindcss/vite": "^4.3.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
-    "tailwindcss": "^4.3.3"
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
     "@types/chrome": "^0.3.7",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "oxlint": "^1.88.0",
+    "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
     "vite": "^8.3.4"
   }

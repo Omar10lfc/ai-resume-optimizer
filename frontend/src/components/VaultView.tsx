@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type FC, type FormEvent, type RefObject } from "react";
-import { MagnifyingGlass, NotePencil, Plus, Trash, WarningCircle, X } from "@phosphor-icons/react";
+import { MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/react";
 import { createVaultItem, deleteVaultItem, fetchVaultItems, updateVaultItem } from "../api";
-import { formatInt, formatTimestamp, plural } from "../lib/format";
+import { formatInt, formatTimestamp, isValidTimestamp, plural } from "../lib/format";
 import { dedupeSkillsList } from "../lib/gaps";
 import type { ProofItem } from "../types";
+import { InlineAlert } from "./InlineAlert";
 
 export interface VaultViewProps {
   initialDraftSkill?: string | null;
@@ -48,44 +49,6 @@ function collectVaultSkills(items: ReadonlyArray<ProofItem>, existing: ReadonlyA
     if (!byKey.has(key)) byKey.set(key, skill);
   }
   return [...byKey.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-}
-
-function InlineAlert({
-  id,
-  message,
-  actionLabel,
-  onAction,
-}: {
-  id?: string;
-  message: string;
-  actionLabel?: string;
-  onAction?: () => void;
-}) {
-  const content = (
-    <span className="inline-flex items-start gap-1.5 min-w-0 [overflow-wrap:anywhere]">
-      <WarningCircle weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-      <span>{message}</span>
-    </span>
-  );
-  if (actionLabel && onAction) {
-    return (
-      <div
-        id={id}
-        role="alert"
-        className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-md2 bg-danger-tint border border-danger/25 text-[13px] text-danger"
-      >
-        {content}
-        <button type="button" onClick={onAction} className="btn btn-secondary btn-sm min-h-9 shrink-0">
-          {actionLabel}
-        </button>
-      </div>
-    );
-  }
-  return (
-    <p id={id} role="alert" className="inline-flex items-start gap-1.5 text-[13px] text-danger leading-snug [overflow-wrap:anywhere]">
-      {content}
-    </p>
-  );
 }
 
 function SkillFilterButton({
@@ -724,9 +687,7 @@ export const VaultView: FC<VaultViewProps> = ({
               const isArmedDelete = armedDeleteId === item.id;
               const isDeleting = deletingIds.has(item.id);
               const rowError = rowErrors[item.id] ?? null;
-              const ts = item.updated_at;
-              const rawDate = Number.isFinite(ts) && ts > 86400 && ts <= 8.64e12 ? formatTimestamp(ts) : "";
-              const updatedLabel = rawDate && rawDate !== String.fromCharCode(0x2014) ? rawDate : "";
+              const updatedLabel = isValidTimestamp(item.updated_at) ? formatTimestamp(item.updated_at) : "";
               const useStagger = !hasFiltered && idx < 5 && Boolean(listState.initialIds?.has(item.id));
               const skills = dedupeSkillsList(item.skills);
 

@@ -9,13 +9,13 @@ import remarkGfm from "remark-gfm";
 
 const components = {
   h1: (props: React.ComponentProps<"h1">) => (
-    <h1 className="text-base font-bold text-ink mt-4 mb-3 pb-1 border-b border-line" {...props} />
+    <h2 className="text-base font-bold text-ink mt-4 mb-3 pb-1 border-b border-line" {...props} />
   ),
   h2: (props: React.ComponentProps<"h2">) => (
-    <h2 className="text-sm font-semibold text-ink mt-5 mb-2 pb-1 border-b border-line" {...props} />
+    <h3 className="text-sm font-semibold text-ink mt-5 mb-2 pb-1 border-b border-line" {...props} />
   ),
   h3: (props: React.ComponentProps<"h3">) => (
-    <h3 className="text-xs font-semibold text-accent mt-4 mb-2" {...props} />
+    <h4 className="text-xs font-semibold text-accent mt-4 mb-2" {...props} />
   ),
   p: (props: React.ComponentProps<"p">) => (
     <p className="text-xs text-ink-2 leading-relaxed my-2 [overflow-wrap:anywhere]" {...props} />
@@ -39,7 +39,7 @@ const components = {
     <li className="text-xs text-ink-2 leading-relaxed [overflow-wrap:anywhere]" {...props} />
   ),
   code: (props: React.ComponentProps<"code">) => (
-    <code className="font-mono text-2xs px-1.5 py-0.5 rounded-sm2 bg-raised text-accent border border-line [overflow-wrap:anywhere]" {...props} />
+    <code className="font-sans text-2xs px-1.5 py-0.5 rounded-sm2 bg-raised text-accent border border-line [overflow-wrap:anywhere]" {...props} />
   ),
   table: (props: React.ComponentProps<"table">) => (
     <div className="overflow-x-auto my-3">

@@ -26,6 +26,7 @@ interface StreamCallbacks<T> {
 export interface StepRequestOptions {
   idempotencyKey?: string;
   includeDiff?: "original";
+  signal?: AbortSignal;
 }
 
 export class ApiError extends Error {
@@ -191,8 +192,10 @@ function buildAuthHeaders(settings: ExtensionSettings): Record<string, string> {
   const headers: Record<string, string> = {};
 
   if (settings.appAuthUser && settings.appAuthPass) {
-    const encoded = btoa(`${settings.appAuthUser}:${settings.appAuthPass}`);
-    headers["Authorization"] = `Basic ${encoded}`;
+    const bytes = new TextEncoder().encode(`${settings.appAuthUser}:${settings.appAuthPass}`);
+    let binary = "";
+    for (const b of bytes) binary += String.fromCharCode(b);
+    headers["Authorization"] = `Basic ${btoa(binary)}`;
   }
 
   if (settings.customGroqKey) {
@@ -210,22 +213,41 @@ async function getRequestConfig(): Promise<{ baseUrl: string; headers: Record<st
   };
 }
 
-export async function getBaseUrl(): Promise<string> {
+async function getBaseUrl(): Promise<string> {
   const { baseUrl } = await getRequestConfig();
   return baseUrl;
 }
 
-export async function getAuthHeaders(): Promise<Record<string, string>> {
+async function getAuthHeaders(): Promise<Record<string, string>> {
   const { headers } = await getRequestConfig();
   return headers;
 }
 
+/** Normalize a fallback artifact href without doubling leading slashes or allowing `//` or `\\`. */
+export function fallbackArtifactHref(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  return `/${trimmed.replace(/^[/\\]+/, "")}`;
+}
+
+/** Trigger an anchor download for a resolved or blob URL and clean up the DOM node. */
+export function triggerDownload(href: string, filename: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
 export async function resolveArtifactUrl(relativePath: string): Promise<string> {
-  if (relativePath.startsWith("http://") || relativePath.startsWith("https://")) {
-    return relativePath;
+  const cleanPath = fallbackArtifactHref(relativePath);
+  if (cleanPath.startsWith("http://") || cleanPath.startsWith("https://")) {
+    return cleanPath;
   }
   const baseUrl = await getBaseUrl();
-  const cleanPath = relativePath.startsWith("/") ? relativePath : `/${relativePath}`;
   return `${baseUrl}${cleanPath}`;
 }
 
@@ -275,11 +297,6 @@ export async function fetchApplicationsPage(params?: {
   return { applications, pagination };
 }
 
-export async function fetchApplications(limit = 50): Promise<ApplicationSummary[]> {
-  const page = await fetchApplicationsPage({ limit, offset: 0 });
-  return page.applications;
-}
-
 export async function fetchApplication(id: number): Promise<ApplicationDetail> {
   const { baseUrl, headers } = await getRequestConfig();
   const res = await fetch(`${baseUrl}/api/v1/applications/${id}`, { headers });
@@ -313,10 +330,21 @@ export async function deleteAllServerData(): Promise<{ ok: true } | { ok: false;
   return { ok: true };
 }
 
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "AbortError"
+  );
+}
+
 async function consumeSSE<T>(
   response: Response,
   callbacks: StreamCallbacks<T>,
-  terminalEventType: "done" | "result"
+  terminalEventType: "done" | "result",
+  signal?: AbortSignal,
 ) {
   if (!response.ok) {
     const err = await parseApiError(response);
@@ -332,58 +360,78 @@ async function consumeSSE<T>(
 
   const decoder = new TextDecoder();
   let buffer = "";
+  let receivedTerminal = false;
+
+  const processBlock = (block: string): boolean => {
+    if (!block.trim()) return false;
+
+    let eventType = "message";
+    const dataLines: string[] = [];
+
+    for (const rawLine of block.split(/\r?\n/)) {
+      if (rawLine.startsWith("event:")) {
+        eventType = rawLine.slice(6).trim();
+      } else if (rawLine.startsWith("data:")) {
+        dataLines.push(rawLine.slice(5).trimStart());
+      }
+    }
+
+    const dataStr = dataLines.join("\n").trim();
+    if (!dataStr) return false;
+
+    try {
+      const payload = JSON.parse(dataStr);
+      if (eventType === "status" && payload.message) {
+        callbacks.onStatus(payload.message, payload.node);
+      } else if (eventType === "warning" && payload.message) {
+        callbacks.onWarning?.(payload.message);
+      } else if (eventType === "session" && payload.session) {
+        callbacks.onSession?.(payload.session);
+      } else if (eventType === "error" && payload.message) {
+        receivedTerminal = true;
+        callbacks.onError(
+          payload.message,
+          typeof payload.code === "string" ? payload.code : undefined,
+        );
+        return true;
+      } else if (eventType === terminalEventType) {
+        receivedTerminal = true;
+        callbacks.onDone?.(payload as T);
+        callbacks.onResult?.(payload as T);
+        return true;
+      }
+    } catch {
+      // Ignore invalid JSON chunk
+    }
+    return false;
+  };
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
 
       buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split("\n\n");
+      const blocks = buffer.split(/\r?\n\r?\n/);
       buffer = blocks.pop() || "";
 
       for (const block of blocks) {
-        if (!block.trim()) continue;
-
-        let eventType = "message";
-        let dataStr = "";
-
-        const lines = block.split("\n");
-        for (const line of lines) {
-          if (line.startsWith("event:")) {
-            eventType = line.slice(6).trim();
-          } else if (line.startsWith("data:")) {
-            dataStr = line.slice(5).trim();
-          }
-        }
-
-        if (!dataStr) continue;
-
-        try {
-          const payload = JSON.parse(dataStr);
-          if (eventType === "status" && payload.message) {
-            callbacks.onStatus(payload.message, payload.node);
-          } else if (eventType === "warning" && payload.message) {
-            callbacks.onWarning?.(payload.message);
-          } else if (eventType === "session" && payload.session) {
-            callbacks.onSession?.(payload.session);
-          } else if (eventType === "error" && payload.message) {
-            callbacks.onError(
-              payload.message,
-              typeof payload.code === "string" ? payload.code : undefined
-            );
-            return;
-          } else if (eventType === terminalEventType) {
-            callbacks.onDone?.(payload as T);
-            callbacks.onResult?.(payload as T);
-            return;
-          }
-        } catch {
-          // Ignore invalid JSON chunk
-        }
+        if (processBlock(block)) return;
       }
     }
+
+    if (buffer.trim() && processBlock(buffer)) {
+      return;
+    }
+
+    if (!receivedTerminal && !signal?.aborted) {
+      callbacks.onError("Connection closed before run finished.");
+    }
   } catch (err: unknown) {
+    if (isAbortError(err, signal)) return;
     const message = err instanceof Error ? err.message : "Stream processing error";
     callbacks.onError(message);
   } finally {
@@ -419,10 +467,12 @@ export async function classifyReviewNotes(
   return data.lines;
 }
 
-export async function runStep1(
+async function streamStep<T>(
+  path: string,
   formData: FormData,
-  callbacks: StreamCallbacks<Step1DonePayload>,
-  options?: StepRequestOptions
+  callbacks: StreamCallbacks<T>,
+  terminalEventType: "done" | "result",
+  options?: StepRequestOptions,
 ) {
   try {
     const { baseUrl, headers } = await getRequestConfig();
@@ -430,42 +480,36 @@ export async function runStep1(
       headers["Idempotency-Key"] = options.idempotencyKey;
     }
 
-    const response = await fetch(`${baseUrl}/api/v1/step1`, {
+    const response = await fetch(`${baseUrl}${path}`, {
       method: "POST",
       headers,
       body: formData,
+      signal: options?.signal,
     });
-    await consumeSSE(response, callbacks, "done");
+    await consumeSSE(response, callbacks, terminalEventType, options?.signal);
   } catch (err: unknown) {
+    if (isAbortError(err, options?.signal)) return;
     const message = err instanceof Error ? err.message : "Failed to connect to server";
     const code = err instanceof ApiError ? err.code : undefined;
     callbacks.onError(message, code);
   }
 }
 
+export async function runStep1(
+  formData: FormData,
+  callbacks: StreamCallbacks<Step1DonePayload>,
+  options?: StepRequestOptions,
+) {
+  return streamStep("/api/v1/step1", formData, callbacks, "done", options);
+}
+
 export async function runStep2(
   formData: FormData,
   callbacks: StreamCallbacks<OptimizationResult>,
-  options?: StepRequestOptions
+  options?: StepRequestOptions,
 ) {
-  try {
-    const { baseUrl, headers } = await getRequestConfig();
-    if (options?.idempotencyKey) {
-      headers["Idempotency-Key"] = options.idempotencyKey;
-    }
-    const qs = options?.includeDiff === "original" ? "?include_diff=original" : "";
-
-    const response = await fetch(`${baseUrl}/api/v1/step2${qs}`, {
-      method: "POST",
-      headers,
-      body: formData,
-    });
-    await consumeSSE(response, callbacks, "result");
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to connect to server";
-    const code = err instanceof ApiError ? err.code : undefined;
-    callbacks.onError(message, code);
-  }
+  const qs = options?.includeDiff === "original" ? "?include_diff=original" : "";
+  return streamStep(`/api/v1/step2${qs}`, formData, callbacks, "result", options);
 }
 
 export async function hasBasicAuth(): Promise<boolean> {

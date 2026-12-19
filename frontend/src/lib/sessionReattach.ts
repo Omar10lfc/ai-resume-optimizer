@@ -2,6 +2,7 @@ import { readSessionValue, removeSessionValue, writeSessionValue } from "./stora
 import type { OptimizationResult, RunStatusSnapshot } from "../types.ts";
 
 export const ACTIVE_SESSION_KEY = "cantoActiveSession";
+export const ACTIVE_JOB_KEY = "cantoActiveJob";
 
 /** Read the trimmed active run session ID from session-scoped storage. */
 export async function readActiveSession(): Promise<string> {
@@ -18,9 +19,12 @@ export async function writeActiveSession(session: string): Promise<void> {
   await writeSessionValue(ACTIVE_SESSION_KEY, trimmed);
 }
 
-/** Clear any stored active run session ID. */
+/** Clear any stored active run session ID and active job context. */
 export async function clearActiveSession(): Promise<void> {
-  await removeSessionValue(ACTIVE_SESSION_KEY);
+  await Promise.all([
+    removeSessionValue(ACTIVE_SESSION_KEY),
+    removeSessionValue(ACTIVE_JOB_KEY),
+  ]);
 }
 
 export type ReattachAction =

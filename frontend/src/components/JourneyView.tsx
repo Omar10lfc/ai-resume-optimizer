@@ -16,7 +16,6 @@ import {
   NotePencil,
   Plus,
   Trash,
-  WarningCircle,
 } from "@phosphor-icons/react";
 import {
   deleteApplication,
@@ -25,10 +24,16 @@ import {
   fetchJourneyInsights,
   fetchProtectedBlobUrl,
   resolveRunArtifactUrl,
+  triggerDownload,
   updateApplication,
 } from "../api";
-import { clampPercent, formatInt, formatTimestamp, plural } from "../lib/format";
-import { useToasts } from "../lib/useToasts";
+import {
+  clampPercent,
+  formatInt,
+  formatTimestamp,
+  isValidTimestamp,
+  plural,
+} from "../lib/format";
 import type {
   ApplicationDetail,
   ApplicationSummary,
@@ -36,12 +41,14 @@ import type {
   JourneyInsights,
   StageCounts,
 } from "../types";
+import { InlineAlert } from "./InlineAlert";
 import { InterviewPocketModal } from "./InterviewPocketModal";
-import { ToastStack } from "./ToastStack";
 
 export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
   onAddProofForSkill: (skill: string) => void;
+  onNotify?: (tone: "info" | "success" | "warn" | "danger", message: string) => void;
+  onJourneyChanged?: () => void;
   refreshToken?: number;
 }
 
@@ -68,10 +75,6 @@ const STAGE_PILLS: ReadonlyArray<{ id: ActiveStage; label: string }> = [
   { id: "interviewing", label: "Interviewing" },
   { id: "offer", label: "Offer" },
 ];
-
-function isValidTimestamp(unixSeconds: number | null | undefined): unixSeconds is number {
-  return typeof unixSeconds === "number" && Number.isFinite(unixSeconds) && unixSeconds > 86400;
-}
 
 function currentEpochSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -174,22 +177,14 @@ function applyOptimisticStageCounts(
   };
 }
 
-function triggerDownload(href: string, filename: string): void {
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-}
-
 export const JourneyView: FC<JourneyViewProps> = ({
   onCraftSavedChapter,
   onAddProofForSkill,
+  onNotify,
+  onJourneyChanged,
   refreshToken = 0,
 }) => {
   const baseId = useId();
-  const { toasts, push, dismiss } = useToasts();
 
   const [filter, setFilter] = useState<JourneyFilter>("all");
   const [hasSwitchedFilter, setHasSwitchedFilter] = useState(false);
@@ -235,6 +230,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
   const tabRefs = useRef(new Map<JourneyFilter, HTMLButtonElement | null>());
   const detailCacheRef = useRef(new Map<number, ApplicationDetail>());
   const appsRequestKeyRef = useRef(appsRequestKey);
+  const insightsSeqRef = useRef(0);
   const settleTimerRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
 
@@ -253,6 +249,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
 
   useEffect(() => {
     detailCacheRef.current.clear();
+    insightsSeqRef.current += 1;
     let cancelled = false;
     void (async () => {
       try {
@@ -321,9 +318,10 @@ export const JourneyView: FC<JourneyViewProps> = ({
   }, [appsRequestKey, filter]);
 
   const refreshInsightsQuietly = useCallback(async () => {
+    const seq = ++insightsSeqRef.current;
     try {
       const latest = await fetchJourneyInsights();
-      if (!unmountedRef.current) {
+      if (!unmountedRef.current && seq === insightsSeqRef.current) {
         setInsightsState((prev) => ({ ...prev, data: latest, error: null }));
       }
     } catch {
@@ -407,7 +405,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
       if (!unmountedRef.current) {
         const msg = err instanceof Error ? err.message : fallbackMessage;
         setRowError(appId, msg);
-        push("danger", msg);
+        onNotify?.("danger", msg);
       }
     } finally {
       if (!unmountedRef.current) {
@@ -438,17 +436,33 @@ export const JourneyView: FC<JourneyViewProps> = ({
         ? currentEpochSeconds()
         : app.applied_at;
 
+    const requestKey = appsRequestKeyRef.current;
+    const leavesCurrentFilter =
+      filter !== "all" && stageBucket(targetStatus) !== filter;
+    const prevIndex = appsState.apps.findIndex((item) => item.id === app.id);
+
     setRowError(app.id, null);
     setUpdatingAppId(app.id);
 
-    setAppsState((prev) => ({
-      ...prev,
-      apps: prev.apps.map((item) =>
-        item.id === app.id
-          ? { ...item, status: targetStatus, applied_at: optimisticAppliedAt }
-          : item,
-      ),
-    }));
+    setAppsState((prev) => {
+      if (prev.key !== requestKey) return prev;
+      if (leavesCurrentFilter) {
+        return {
+          ...prev,
+          apps: prev.apps.filter((item) => item.id !== app.id),
+          totalItems: Math.max(0, prev.totalItems - 1),
+        };
+      }
+      return {
+        ...prev,
+        apps: prev.apps.map((item) =>
+          item.id === app.id
+            ? { ...item, status: targetStatus, applied_at: optimisticAppliedAt }
+            : item,
+        ),
+      };
+    });
+    insightsSeqRef.current += 1;
     setInsightsState((prev) => ({
       ...prev,
       data: prev.data
@@ -459,10 +473,13 @@ export const JourneyView: FC<JourneyViewProps> = ({
     try {
       const updated = await updateApplication(app.id, { status: targetStatus });
       if (unmountedRef.current) return;
-      setAppsState((prev) => ({
-        ...prev,
-        apps: prev.apps.map((item) => (item.id === app.id ? updated : item)),
-      }));
+      setAppsState((prev) => {
+        if (prev.key !== requestKey || leavesCurrentFilter) return prev;
+        return {
+          ...prev,
+          apps: prev.apps.map((item) => (item.id === app.id ? updated : item)),
+        };
+      });
       const cachedDetail = detailCacheRef.current.get(app.id);
       if (cachedDetail) {
         detailCacheRef.current.set(app.id, {
@@ -475,18 +492,45 @@ export const JourneyView: FC<JourneyViewProps> = ({
       if (MILESTONE_STAGES.has(targetStatus)) {
         triggerGoldSettle(app.id);
       }
-      void refreshInsightsQuietly();
+      if (previousStatus === "archived" || targetStatus === "archived") {
+        if (onJourneyChanged) {
+          onJourneyChanged();
+        } else {
+          void refreshInsightsQuietly();
+        }
+      } else {
+        void refreshInsightsQuietly();
+      }
     } catch (err) {
       if (unmountedRef.current) return;
       const msg = err instanceof Error ? err.message : "Could not update chapter stage.";
-      setAppsState((prev) => ({
-        ...prev,
-        apps: prev.apps.map((item) =>
-          item.id === app.id
-            ? { ...item, status: previousStatus, applied_at: previousAppliedAt }
-            : item,
-        ),
-      }));
+      setAppsState((prev) => {
+        if (prev.key !== requestKey) return prev;
+        if (leavesCurrentFilter) {
+          if (prev.apps.some((item) => item.id === app.id)) return prev;
+          const restored = [...prev.apps];
+          const insertAt = Math.min(Math.max(0, prevIndex), restored.length);
+          restored.splice(insertAt, 0, {
+            ...app,
+            status: previousStatus,
+            applied_at: previousAppliedAt,
+          });
+          return {
+            ...prev,
+            apps: restored,
+            totalItems: prev.totalItems + 1,
+          };
+        }
+        return {
+          ...prev,
+          apps: prev.apps.map((item) =>
+            item.id === app.id
+              ? { ...item, status: previousStatus, applied_at: previousAppliedAt }
+              : item,
+          ),
+        };
+      });
+      insightsSeqRef.current += 1;
       setInsightsState((prev) => ({
         ...prev,
         data: prev.data
@@ -494,7 +538,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
           : null,
       }));
       setRowError(app.id, msg);
-      push("danger", msg);
+      onNotify?.("danger", msg);
     } finally {
       if (!unmountedRef.current) {
         setUpdatingAppId((cur) => (cur === app.id ? null : cur));
@@ -531,12 +575,12 @@ export const JourneyView: FC<JourneyViewProps> = ({
         delete next[app.id];
         return next;
       });
-      push("success", "Note saved");
+      onNotify?.("success", "Note saved");
     } catch (err) {
       if (unmountedRef.current) return;
       const msg = err instanceof Error ? err.message : "Could not save your note.";
       setRowError(app.id, msg);
-      push("danger", msg);
+      onNotify?.("danger", msg);
     } finally {
       if (!unmountedRef.current) {
         setSavingNoteId((cur) => (cur === app.id ? null : cur));
@@ -553,7 +597,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
       if (!latestRun) {
         const emptyMsg = "No tailored run artifacts are available for this chapter yet.";
         setRowError(app.id, emptyMsg);
-        push("danger", emptyMsg);
+        onNotify?.("danger", emptyMsg);
         return;
       }
 
@@ -570,7 +614,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
               ? "No Resume PDF is available for this run."
               : "No Cover PDF is available for this run.";
           setRowError(app.id, missingMsg);
-          push("danger", missingMsg);
+          onNotify?.("danger", missingMsg);
           return;
         }
       }
@@ -588,6 +632,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
 
   const handleDelete = async (app: ApplicationSummary) => {
     if (deletingAppId === app.id) return;
+    const requestKey = appsRequestKeyRef.current;
     setRowError(app.id, null);
     setDeletingAppId(app.id);
     try {
@@ -596,22 +641,32 @@ export const JourneyView: FC<JourneyViewProps> = ({
       detailCacheRef.current.delete(app.id);
       setArmedDeleteId(null);
       setPocketApp((cur) => (cur?.id === app.id ? null : cur));
-      setAppsState((prev) => ({
-        ...prev,
-        apps: prev.apps.filter((item) => item.id !== app.id),
-        totalItems: Math.max(0, prev.totalItems - 1),
-      }));
+      setAppsState((prev) => {
+        if (prev.key !== requestKey || !prev.apps.some((item) => item.id === app.id)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          apps: prev.apps.filter((item) => item.id !== app.id),
+          totalItems: Math.max(0, prev.totalItems - 1),
+        };
+      });
+      insightsSeqRef.current += 1;
       setInsightsState((prev) => ({
         ...prev,
         data: prev.data ? applyOptimisticStageCounts(prev.data, app.status, null) : null,
       }));
-      push("info", "Chapter removed");
-      void refreshInsightsQuietly();
+      onNotify?.("info", "Chapter removed");
+      if (onJourneyChanged) {
+        onJourneyChanged();
+      } else {
+        void refreshInsightsQuietly();
+      }
     } catch (err) {
       if (!unmountedRef.current) {
         const msg = err instanceof Error ? err.message : "Could not delete chapter.";
         setRowError(app.id, msg);
-        push("danger", msg);
+        onNotify?.("danger", msg);
       }
     } finally {
       if (!unmountedRef.current) {
@@ -642,7 +697,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
       if (!unmountedRef.current && appsRequestKeyRef.current === requestKey) {
         const msg = err instanceof Error ? err.message : "Could not load more chapters.";
         setLoadMoreError(msg);
-        push("danger", msg);
+        onNotify?.("danger", msg);
       }
     } finally {
       if (!unmountedRef.current && appsRequestKeyRef.current === requestKey) {
@@ -698,22 +753,11 @@ export const JourneyView: FC<JourneyViewProps> = ({
           </dl>
 
           {insightsState.error && (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-md2 bg-danger-tint border border-danger/25 text-[13px] text-danger"
-            >
-              <span className="inline-flex items-center gap-1.5 min-w-0 [overflow-wrap:anywhere]">
-                <WarningCircle weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{insightsState.error}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setRetryTick((n) => n + 1)}
-                className="btn btn-secondary btn-sm min-h-9 shrink-0"
-              >
-                Retry
-              </button>
-            </div>
+            <InlineAlert
+              message={insightsState.error}
+              actionLabel="Retry"
+              onAction={() => setRetryTick((n) => n + 1)}
+            />
           )}
         </section>
 
@@ -850,22 +894,11 @@ export const JourneyView: FC<JourneyViewProps> = ({
             className="space-y-4"
           >
             {appsState.error && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-md2 bg-danger-tint border border-danger/25 text-[13px] text-danger"
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0 [overflow-wrap:anywhere]">
-                  <WarningCircle weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{appsState.error}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRetryTick((n) => n + 1)}
-                  className="btn btn-secondary btn-sm min-h-9 shrink-0"
-                >
-                  Retry
-                </button>
-              </div>
+              <InlineAlert
+                message={appsState.error}
+                actionLabel="Retry"
+                onAction={() => setRetryTick((n) => n + 1)}
+              />
             )}
 
             {appsLoading && appsState.apps.length === 0 ? (
@@ -1156,15 +1189,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
                           )}
                         </div>
 
-                        {rowError && (
-                          <p
-                            role="alert"
-                            className="inline-flex items-start gap-1.5 text-[13px] text-danger leading-snug [overflow-wrap:anywhere]"
-                          >
-                            <WarningCircle weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                            <span>{rowError}</span>
-                          </p>
-                        )}
+                        {rowError && <InlineAlert message={rowError} />}
                       </li>
                     );
                   })}
@@ -1186,11 +1211,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
                   )}
                 </div>
 
-                {loadMoreError && (
-                  <p role="alert" className="text-[13px] text-danger [overflow-wrap:anywhere]">
-                    {loadMoreError}
-                  </p>
-                )}
+                {loadMoreError && <InlineAlert message={loadMoreError} />}
               </>
             )}
           </div>
@@ -1198,7 +1219,6 @@ export const JourneyView: FC<JourneyViewProps> = ({
       </div>
 
       <InterviewPocketModal app={pocketApp} onClose={() => setPocketApp(null)} />
-      <ToastStack toasts={toasts} onDismiss={dismiss} />
     </>
   );
 };

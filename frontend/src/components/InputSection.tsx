@@ -107,10 +107,15 @@ export const InputSection: React.FC<InputSectionProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const locked = disabled || isProcessing;
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (locked) {
+      setDragActive(false);
+      return;
+    }
     if (e.type === "dragenter" || e.type === "dragover") setDragActive(true);
     else if (e.type === "dragleave") setDragActive(false);
   };
@@ -134,11 +139,13 @@ export const InputSection: React.FC<InputSectionProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
+    if (locked) return;
     const file = e.dataTransfer.files?.[0];
     if (file) acceptFile(file);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (locked) return;
     const file = e.target.files?.[0];
     if (file) acceptFile(file);
     e.target.value = ""; // re-selecting the same file must still fire change
@@ -156,12 +163,11 @@ export const InputSection: React.FC<InputSectionProps> = ({
       : urlLooksValid && !urlImportBlocked;
   const isResumeReady =
     resumeMode === "upload" ? resumeFile !== null : trimmedResumeLen > 50;
-  const canSubmit = isJobReady && isResumeReady && !disabled && !isProcessing;
+  const canSubmit = isJobReady && isResumeReady && !locked;
   const canSaveForLater =
     jobMode === "text" &&
     trimmedJobLen > 20 &&
-    !disabled &&
-    !isProcessing &&
+    !locked &&
     !isSavingBookmark;
 
   const jobNeedLabel =
@@ -206,7 +212,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
           <button
             type="button"
             onClick={() => onClearSavedChapter?.()}
-            disabled={disabled || isProcessing}
+            disabled={locked}
             aria-label={`Clear saved chapter ${savedChapterTitle}`}
             className="btn btn-ghost btn-sm min-h-9 shrink-0"
           >
@@ -229,8 +235,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
             <button
               type="button"
               onClick={() => setJobMeta(null)}
+              disabled={locked}
               aria-label="Clear detected job title and company"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-accent hover:bg-raised/60 press-scale cursor-pointer shrink-0"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-accent hover:bg-raised/60 press-scale cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <X weight="bold" className="w-4 h-4" />
             </button>
@@ -246,6 +253,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 maxLength={200}
                 value={jobMeta.title}
                 onChange={(e) => setJobMeta({ ...jobMeta, title: e.target.value })}
+                disabled={locked}
                 placeholder="Job title"
                 className="input input-sm min-w-0"
               />
@@ -260,6 +268,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 maxLength={200}
                 value={jobMeta.company}
                 onChange={(e) => setJobMeta({ ...jobMeta, company: e.target.value })}
+                disabled={locked}
                 placeholder="Company"
                 className="input input-sm min-w-0"
               />
@@ -284,8 +293,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setJobMode("text")}
+                disabled={locked}
                 aria-pressed={jobMode === "text"}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   jobMode === "text" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
                 }`}
               >
@@ -295,8 +305,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setJobMode("url")}
+                disabled={locked}
                 aria-pressed={jobMode === "url"}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   jobMode === "url" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
                 }`}
               >
@@ -317,7 +328,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 value={jobText}
                 onChange={(e) => setJobText(e.target.value)}
                 placeholder="Paste the full job posting here (requirements, responsibilities, tech stack)..."
-                disabled={disabled || isProcessing}
+                disabled={locked}
                 maxLength={limits?.job_chars ?? 6000}
                 className="input font-sans resize-y min-h-[12.5rem]"
                 aria-describedby="job-wordcount job-limit"
@@ -330,7 +341,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => setJobText("")}
-                    className="hover:text-ink transition-colors px-2 min-h-7 inline-flex items-center rounded-sm2 cursor-pointer"
+                    disabled={locked}
+                    className="hover:text-ink transition-colors px-2 min-h-7 inline-flex items-center rounded-sm2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     Clear
                   </button>
@@ -354,7 +366,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 value={jobUrl}
                 onChange={(e) => setJobUrl(e.target.value)}
                 placeholder="https://boards.greenhouse.io/company/jobs/12345"
-                disabled={disabled || isProcessing}
+                disabled={locked}
                 className="input font-sans"
               />
               {urlImportEnabled === false ? (
@@ -402,8 +414,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setResumeMode("upload")}
+                disabled={locked}
                 aria-pressed={resumeMode === "upload"}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   resumeMode === "upload" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
                 }`}
               >
@@ -413,8 +426,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setResumeMode("paste")}
+                disabled={locked}
                 aria-pressed={resumeMode === "paste"}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm2 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   resumeMode === "paste" ? "bg-raised text-ink shadow-card" : "text-ink-3 hover:text-ink"
                 }`}
               >
@@ -434,6 +448,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 ref={fileInputRef}
                 type="file"
                 tabIndex={-1}
+                disabled={locked}
                 accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 onChange={handleFileChange}
                 className="sr-only"
@@ -460,8 +475,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
                       setFileError(null);
                     }}
                     aria-label={`Remove file ${resumeFile.name}`}
-                    disabled={disabled || isProcessing}
-                    className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-ink-3 hover:text-danger hover:bg-danger-tint press-scale cursor-pointer disabled:opacity-40 shrink-0"
+                    disabled={locked}
+                    className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-ink-3 hover:text-danger hover:bg-danger-tint press-scale cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                   >
                     <X weight="bold" className="w-4 h-4" />
                   </button>
@@ -474,7 +489,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                   onDragLeave={handleDrag}
                   onDragOver={handleDrag}
                   onDrop={handleDrop}
-                  disabled={disabled || isProcessing}
+                  disabled={locked}
                   aria-describedby={fileError ? "resume-file-error" : "resume-upload-hint"}
                   className={`w-full border-2 border-dashed rounded-md2 px-4 py-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                     dragActive
@@ -509,7 +524,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 value={resumeText}
                 onChange={(e) => setResumeText(e.target.value)}
                 placeholder="Paste your resume here (sections, bullets, skills, education)..."
-                disabled={disabled || isProcessing}
+                disabled={locked}
                 maxLength={limits?.resume_chars ?? 12000}
                 className="input font-sans resize-y min-h-[12.5rem]"
                 aria-describedby="resume-wordcount resume-limit"
@@ -522,7 +537,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => setResumeText("")}
-                    className="hover:text-ink transition-colors px-2 min-h-7 inline-flex items-center rounded-sm2 cursor-pointer"
+                    disabled={locked}
+                    className="hover:text-ink transition-colors px-2 min-h-7 inline-flex items-center rounded-sm2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     Clear
                   </button>
@@ -621,7 +637,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                       id="resume-theme"
                       value={resumeTheme}
                       onChange={(e) => setResumeTheme(e.target.value)}
-                      disabled={disabled || isProcessing}
+                      disabled={locked}
                       className="input input-sm !w-auto min-w-[9rem] pr-7"
                     >
                       {THEME_OPTIONS.map((t) => (
@@ -641,7 +657,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                       id="page-target"
                       value={targetPages}
                       onChange={(e) => setTargetPages(Number(e.target.value))}
-                      disabled={disabled || isProcessing}
+                      disabled={locked}
                       className="input input-sm !w-auto min-w-[10.5rem] pr-7"
                     >
                       <option value={0}>Auto (match input)</option>
@@ -668,7 +684,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                   rows={3}
                   maxLength={notesCharLimit}
                   aria-describedby="optimizer-notes-help optimizer-notes-limit"
-                  disabled={disabled || isProcessing}
+                  disabled={locked}
                   placeholder={`e.g. "Built an n8n workflow cutting delivery errors 30%" or "Do not feature MCP, no hands-on experience."`}
                   className="input font-sans resize-y"
                 />

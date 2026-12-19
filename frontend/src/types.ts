@@ -61,19 +61,6 @@ export interface Step1DonePayload {
   gap_items?: ServerGapItem[];
 }
 
-export type Step1StreamEvent =
-  | { type: "status"; message: string; node?: string; node_state?: "running" }
-  | { type: "warning"; message: string }
-  | { type: "error"; message: string; code?: ApiErrorCode | string }
-  | ({ type: "done" } & Step1DonePayload);
-
-export type Step2StreamEvent =
-  | { type: "status"; message: string; node?: string; node_state?: "running" }
-  | { type: "warning"; message: string }
-  | { type: "session"; session: string }
-  | { type: "error"; message: string; code?: ApiErrorCode | string }
-  | ({ type: "result" } & OptimizationResult);
-
 export interface Artifact {
   kind: "resume-pdf" | "cover-pdf" | "resume-docx" | "resume-tex" | "resume-html";
   filename: string;

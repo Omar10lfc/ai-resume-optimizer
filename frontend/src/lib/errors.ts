@@ -1,4 +1,4 @@
-import { isExtension } from "./storage";
+import { isExtension } from "./storage.ts";
 
 /**
  * Error taxonomy.
@@ -10,15 +10,15 @@ import { isExtension } from "./storage";
  *
  * Every class pairs a short title with a plain-language detail and, where
  * meaningful, the label of the action the user should take next.
-
- * Matching is intentionally substring-based (case-insensitive) — the SSE
+ *
+ * Matching is intentionally substring-based (case-insensitive): the SSE
  * error channel wraps node exceptions verbatim, so exact-match parsing
  * would be brittle and provide no value.
  */
 
 export type ErrorKind =
-  | "auth" // 401 "Unauthorized" — Basic Auth credentials missing/expired
-  | "offline" // fetch failed / connection refused — server not running or URL wrong
+  | "auth" // 401 "Unauthorized" - Basic Auth credentials missing/expired
+  | "offline" // fetch failed / connection refused - server not running or URL wrong
   | "busy" // "Pipeline queue is full (N waiting). Try again shortly."
   | "rate_limit" // Groq 429 / free-tier quota / provider rate limit
   | "too_large" // "Resume file exceeds the N MB limit." (413)
@@ -26,7 +26,7 @@ export type ErrorKind =
   | "no_jd" // "Please provide a Job Description (text or URL)." / capture found nothing
   | "url_import" // URL disabled / off the server's allowlist / non-HTTPS
   | "no_resume" // "Please upload a resume PDF or paste your resume text."
-  | "session" // "Unknown session." / "Invalid session id." — server restarted or SID stale
+  | "session" // "Unknown session." / "Invalid session id." - server restarted or SID stale
   | "timeout" // Groq APITimeoutError / compilation timed out
   | "unknown";
 
@@ -37,160 +37,112 @@ export interface ErrorInfo {
   action?: string;
 }
 
-const PATTERNS: Array<{
-  kind: ErrorKind;
-  test: RegExp;
-  title: string;
-  detail: string;
-  action?: string;
-}> = [
-  {
-    kind: "auth",
-    test: /401|unauthori[sz]ed|basic auth|invalid credentials/i,
-    title: "Sign-in required",
-    detail: "The server rejected the request because no valid credentials were attached. If this server uses Basic Auth, add the username and password in Settings.",
-    action: "Open Settings",
-  },
-  {
-    kind: "busy",
-    test: /queue is full|too many concurrent|server is busy/i,
-    title: "Server is busy",
-    detail: "Another run is already in progress and the queue is full. Usually clears within a minute.",
-    action: "Try again in a minute",
-  },
-  {
-    kind: "rate_limit",
-    test: /429|rate.?limit|quota|too many requests/i,
-    title: "Rate limited",
-    detail: "The AI provider refused the request for hitting its request limit. On free tiers the quota resets within a minute.",
-    action: "Wait a moment and retry",
-  },
-  {
-    kind: "too_large",
-    test: /exceeds the .*mb|file is too large|too large/i,
-    title: "File too large",
-    detail: "The resume file is larger than the server limit. Export a lighter PDF or paste the resume text instead.",
-  },
-  {
-    kind: "unsupported_file",
-    test: /unsupported resume|pdf or docx only/i,
-    title: "Unsupported file",
-    detail: "The server accepts PDF and DOCX files only. Upload one of those or paste the resume text.",
-  },
-  {
-    kind: "no_jd",
-    test: /provide a job description|job description is empty|no job posting|couldn(?:'t| not) (?:find|extract).*job/i,
-    title: "No job description",
-    detail: "The job posting text arrived empty or too short. Paste the job description text or open the posting as a URL.",
-  },
-  {
-    kind: "url_import",
-    test: /url import is disabled|job url domain is not on the deployment allowlist|job urls must use https|job url must resolve to a public ip/i,
-    title: "Job URL can't be imported",
-    detail: "This server only imports HTTPS job URLs from an allowlist. Paste the job description text instead, or configure ALLOWED_JOB_URL_DOMAINS on the backend.",
-  },
-  {
-    kind: "no_resume",
-    test: /upload a resume pdf|paste your resume|resume is empty/i,
-    title: "No resume",
-    detail: "The server received no resume. Upload a PDF/DOCX file or paste your resume text.",
-  },
-  {
-    kind: "session",
-    test: /unknown session|invalid session/i,
-    title: "Session expired",
-    detail: "The server no longer knows this run — it was likely restarted between steps. Start over with a fresh Step 1 scan.",
-    action: "Start over",
-  },
-  {
-    kind: "timeout",
-    test: /timed? ?out|timeout/i,
-    title: "The run timed out",
-    detail: "The provider didn't respond in time. This usually succeeds on retry, especially with a shorter resume.",
-    action: "Retry",
-  },
-  {
-    kind: "offline",
-    test: /failed to fetch|networkerror|load failed|err_connection|econnrefused|getaddrinfo|backend offline|socket hang up/i,
-    title: "Can't reach the backend",
-    detail: "Couldn't connect to the server. Make sure it's running, and confirm the URL in Settings matches (default: http://localhost:8000).",
-    action: "Open Settings",
-  },
-];
-
 export interface ErrorInput {
   code?: string;
   message?: string;
 }
 
-const BY_CODE: Record<string, Omit<ErrorInfo, "kind"> & { kind: ErrorKind }> = {
-  UNAUTHORIZED: {
+const TEMPLATES: Record<Exclude<ErrorKind, "unknown">, ErrorInfo> = {
+  auth: {
     kind: "auth",
     title: "Sign-in required",
     detail: "The server rejected the request because no valid credentials were attached. If this server uses Basic Auth, add the username and password in Settings.",
     action: "Open Settings",
   },
-  QUEUE_FULL: {
+  busy: {
     kind: "busy",
     title: "Server is busy",
     detail: "Another run is already in progress and the queue is full. Usually clears within a minute.",
     action: "Try again in a minute",
   },
-  RATE_LIMITED: {
+  rate_limit: {
     kind: "rate_limit",
     title: "Rate limited",
     detail: "The AI provider refused the request for hitting its request limit. On free tiers the quota resets within a minute.",
     action: "Wait a moment and retry",
   },
+  too_large: {
+    kind: "too_large",
+    title: "File too large",
+    detail: "The resume file is larger than the server limit. Export a lighter PDF or paste the resume text instead.",
+  },
+  unsupported_file: {
+    kind: "unsupported_file",
+    title: "Unsupported file",
+    detail: "The server accepts PDF and DOCX files only. Upload one of those or paste the resume text.",
+  },
+  no_jd: {
+    kind: "no_jd",
+    title: "No job description",
+    detail: "The job posting text arrived empty or too short. Paste the job description text or open the posting as a URL.",
+  },
+  url_import: {
+    kind: "url_import",
+    title: "Job URL can't be imported",
+    detail: "This server only imports HTTPS job URLs from an allowlist. Paste the job description text instead, or configure ALLOWED_JOB_URL_DOMAINS on the backend.",
+  },
+  no_resume: {
+    kind: "no_resume",
+    title: "No resume",
+    detail: "The server received no resume. Upload a PDF/DOCX file or paste your resume text.",
+  },
+  session: {
+    kind: "session",
+    title: "Session expired",
+    detail: "The server no longer knows this run; it was likely restarted between steps. Start over with a fresh Step 1 scan.",
+    action: "Start over",
+  },
+  timeout: {
+    kind: "timeout",
+    title: "The run timed out",
+    detail: "The provider didn't respond in time. This usually succeeds on retry, especially with a shorter resume.",
+    action: "Retry",
+  },
+  offline: {
+    kind: "offline",
+    title: "Can't reach the backend",
+    detail: "Couldn't connect to the server. Make sure it's running, and confirm the URL in Settings matches (default: http://localhost:8000).",
+    action: "Open Settings",
+  },
+};
+
+const PATTERNS: ReadonlyArray<{ test: RegExp; info: ErrorInfo }> = [
+  { test: /401|unauthori[sz]ed|basic auth|invalid credentials/i, info: TEMPLATES.auth },
+  { test: /queue is full|too many concurrent|server is busy/i, info: TEMPLATES.busy },
+  { test: /429|rate.?limit|quota|too many requests/i, info: TEMPLATES.rate_limit },
+  { test: /exceeds the .*mb|file is too large|too large/i, info: TEMPLATES.too_large },
+  { test: /unsupported resume|pdf or docx only/i, info: TEMPLATES.unsupported_file },
+  { test: /provide a job description|job description is empty|no job posting|couldn(?:'t| not) (?:find|extract).*job/i, info: TEMPLATES.no_jd },
+  { test: /url import is disabled|job url domain is not on the deployment allowlist|job urls must use https|job url must resolve to a public ip/i, info: TEMPLATES.url_import },
+  { test: /upload a resume pdf|paste your resume|resume is empty/i, info: TEMPLATES.no_resume },
+  { test: /unknown session|invalid session/i, info: TEMPLATES.session },
+  { test: /timed? ?out|timeout/i, info: TEMPLATES.timeout },
+  { test: /failed to fetch|networkerror|load failed|err_connection|econnrefused|getaddrinfo|backend offline|socket hang up/i, info: TEMPLATES.offline },
+];
+
+const BY_CODE: Record<string, ErrorInfo> = {
+  UNAUTHORIZED: TEMPLATES.auth,
+  QUEUE_FULL: TEMPLATES.busy,
+  RATE_LIMITED: TEMPLATES.rate_limit,
   REGENERATE_RATE_LIMITED: {
-    kind: "rate_limit",
-    title: "Rate limited",
+    ...TEMPLATES.rate_limit,
     detail: "Please wait a moment before regenerating artifacts for the same application.",
-    action: "Wait a moment and retry",
   },
   PAYLOAD_TOO_LARGE: {
     kind: "too_large",
     title: "Input or file too large",
     detail: "The uploaded file or text exceeds the server size limit. Trim the text or upload a smaller PDF.",
   },
-  UNSUPPORTED_FILE_TYPE: {
-    kind: "unsupported_file",
-    title: "Unsupported file",
-    detail: "The server accepts PDF and DOCX files only. Upload one of those or paste the resume text.",
-  },
-  MISSING_JOB_DESCRIPTION: {
-    kind: "no_jd",
-    title: "No job description",
-    detail: "The job posting text arrived empty or too short. Paste the job description text or open the posting as a URL.",
-  },
-  URL_IMPORT_BLOCKED: {
-    kind: "url_import",
-    title: "Job URL can't be imported",
-    detail: "This server only imports HTTPS job URLs from an allowlist. Paste the job description text instead, or configure ALLOWED_JOB_URL_DOMAINS on the backend.",
-  },
-  MISSING_RESUME: {
-    kind: "no_resume",
-    title: "No resume",
-    detail: "The server received no resume. Upload a PDF/DOCX file or paste your resume text.",
-  },
-  UNKNOWN_SESSION: {
-    kind: "session",
-    title: "Session expired",
-    detail: "The server no longer knows this run — it was likely restarted between steps. Start over with a fresh Step 1 scan.",
-    action: "Start over",
-  },
+  UNSUPPORTED_FILE_TYPE: TEMPLATES.unsupported_file,
+  MISSING_JOB_DESCRIPTION: TEMPLATES.no_jd,
+  URL_IMPORT_BLOCKED: TEMPLATES.url_import,
+  MISSING_RESUME: TEMPLATES.no_resume,
+  UNKNOWN_SESSION: TEMPLATES.session,
   INVALID_SESSION_ID: {
-    kind: "session",
-    title: "Session expired",
+    ...TEMPLATES.session,
     detail: "The session identifier was invalid or stale. Start over with a fresh Step 1 scan.",
-    action: "Start over",
   },
-  PIPELINE_TIMEOUT: {
-    kind: "timeout",
-    title: "The run timed out",
-    detail: "The provider didn't respond in time. This usually succeeds on retry, especially with a shorter resume.",
-    action: "Retry",
-  },
+  PIPELINE_TIMEOUT: TEMPLATES.timeout,
   IDEMPOTENCY_KEY_IN_FLIGHT: {
     kind: "busy",
     title: "Request already running",
@@ -221,17 +173,19 @@ export function classifyError(rawOrInput: string | ErrorInput): ErrorInfo {
   const code = typeof rawOrInput === "string" ? undefined : rawOrInput.code;
   const raw = typeof rawOrInput === "string" ? rawOrInput : (rawOrInput.message ?? "");
 
-  if (code && code in BY_CODE) {
+  if (code && Object.hasOwn(BY_CODE, code)) {
     return BY_CODE[code];
   }
 
   const matched = PATTERNS.find((p) => p.test.test(raw));
   if (matched) {
-    const detail =
-      matched.kind === "offline"
-        ? `${isExtension() ? "The extension" : "The app"} couldn't connect to the server. Make sure it's running, and confirm the URL in Settings matches (default: http://localhost:8000).`
-        : matched.detail;
-    return { kind: matched.kind, title: matched.title, detail, action: matched.action };
+    if (matched.info.kind === "offline") {
+      return {
+        ...matched.info,
+        detail: `${isExtension() ? "The extension" : "The app"} couldn't connect to the server. Make sure it's running, and confirm the URL in Settings matches (default: http://localhost:8000).`,
+      };
+    }
+    return matched.info;
   }
   const trimmed = (raw || "").trim();
   return {

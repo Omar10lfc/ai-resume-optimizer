@@ -3,9 +3,9 @@ import { ArrowDown, ArrowsLeftRight } from "@phosphor-icons/react";
 import { formatInt } from "../lib/format";
 
 /**
- * Before/after view for the rewritten resume (paste mode only: upload mode
- * never holds the original text client-side, since PDF/DOCX parsing happens
- * server-side and the optimizer result carries no copy of the original).
+ * Before/after view for the rewritten resume (uses server-echoed
+ * original_resume in upload mode when include_diff=original is enabled,
+ * and falls back to client-held resumeText in paste mode).
  *
  * Strategy: line-level comparison.
  *   1. Split both documents into statement lines (resume bullets/lines).
@@ -158,7 +158,7 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
 
   return (
     <div>
-      <p className="text-2xs text-ink-3 mb-3 font-mono tabular-nums">
+      <p className="text-2xs text-ink-3 mb-3 font-sans tabular-nums">
         {formatInt(stats.changed)} rewritten · {formatInt(stats.added)} added · {formatInt(stats.removed)} removed
       </p>
       <div className="space-y-1.5">
@@ -187,7 +187,7 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
         })}
       </div>
       <p className="text-2xs text-ink-3 mt-3">
-        Pairs are matched by meaning, not position — a large rewrite can read as "removed and added" rather than changed.
+        Pairs are matched by meaning, not position, so a large rewrite can read as "removed and added" rather than changed.
       </p>
     </div>
   );

@@ -98,7 +98,7 @@ interface ThemeState {
 export function useTheme(): ThemeState {
   const [pref, setPrefState] = useState<ThemePref>(() => readStoredPrefSync() ?? "system");
   const [systemDark, setSystemDark] = useState<boolean>(
-    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
+    () => typeof window !== "undefined" && (window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false)
   );
 
   useEffect(() => {

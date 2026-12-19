@@ -65,7 +65,6 @@
   --font-sans: 'Plus Jakarta Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
 
-  --text-heading: 1.125rem;
   --text-body: 0.9375rem;
   --text-sm: 0.8125rem;
   --text-2xs: 0.75rem;
@@ -83,17 +82,12 @@
   /* Motion tokens (Emil Kowalski / Spec Section 5) */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   --dur-press: 160ms;
   --dur-popover: 160ms;
   --dur-panel-in: 220ms;
   --dur-panel-out: 160ms;
   --dur-toast: 400ms;
-
-  /* Legacy duration aliases preserved until component refactors complete */
-  --dur-fast: 160ms;
-  --dur-base: 160ms;
   --dur-slow: 220ms;
 
   /* Scrollbar (light) */
@@ -356,6 +350,7 @@
 .toast-item[data-leaving="true"] {
   opacity: 0;
   transform: translateY(100%);
+  transition-duration: var(--dur-panel-out);
   pointer-events: none;
 }
 
@@ -370,6 +365,7 @@
 }
 .modal-backdrop[data-leaving="true"] {
   opacity: 0;
+  transition-duration: var(--dur-panel-out);
   pointer-events: none;
 }
 

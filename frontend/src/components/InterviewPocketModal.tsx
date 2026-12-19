@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -8,8 +7,14 @@ import {
   type FC,
 } from "react";
 import { Check, Copy, WarningCircle, X } from "@phosphor-icons/react";
-import { clampPercent, formatTimestamp } from "../lib/format";
+import {
+  parseStarStoryBank,
+  stripInlineFormatting,
+  type StarStory,
+} from "../lib/authorship";
+import { clampPercent, formatTimestamp, isValidTimestamp } from "../lib/format";
 import { useFocusTrap } from "../lib/useFocusTrap";
+import { useModalClose } from "../lib/useModalClose";
 import type { ApplicationDetail, BulletTalkingPoint } from "../types";
 
 export interface InterviewPocketModalProps {
@@ -17,52 +22,11 @@ export interface InterviewPocketModalProps {
   onClose: () => void;
 }
 
-interface PocketStarStory {
-  title: string;
-  useFor: string;
-  situation: string;
-  task: string;
-  action: string;
-  result: string;
-  extraNotes: string[];
-}
-
 interface PocketContent {
   pitch: string;
-  stories: PocketStarStory[];
+  stories: StarStory[];
   talkingPoints: BulletTalkingPoint[];
   plainNotes: string[];
-}
-
-type StarFieldKey = "useFor" | "situation" | "task" | "action" | "result";
-
-const STAR_FIELD_PATTERNS: ReadonlyArray<readonly [StarFieldKey, RegExp]> = [
-  ["useFor", /^(?:[-*]\s*)?(?:\*\*Use for:?\*\*\s*(?::|-|\u2013|\u2014)?|Use for:)\s*(.+)$/i],
-  ["situation", /^(?:[-*]\s*)?(?:\*\*(?:S|Situation):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:S|Situation):)\s*(.+)$/i],
-  ["task", /^(?:[-*]\s*)?(?:\*\*(?:T|Task):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:T|Task):)\s*(.+)$/i],
-  ["action", /^(?:[-*]\s*)?(?:\*\*(?:A|Action):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:A|Action):)\s*(.+)$/i],
-  ["result", /^(?:[-*]\s*)?(?:\*\*(?:R|Result):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:R|Result):)\s*(.+)$/i],
-];
-
-function sanitizePocketText(text: string): string {
-  return (text || "")
-    .replace(/\u2014/g, ", ")
-    .replace(/ \u2013 /g, ", ")
-    .replace(/\u2013/g, "-")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function stripInlineFormatting(text: string): string {
-  return sanitizePocketText(
-    (text || "")
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/\*\*|__|[*`]/g, ""),
-  );
-}
-
-function isValidTimestamp(unixSeconds: number | null | undefined): unixSeconds is number {
-  return typeof unixSeconds === "number" && Number.isFinite(unixSeconds) && unixSeconds > 86400;
 }
 
 function extractSectionBody(
@@ -119,90 +83,6 @@ function parsePitchSection(text: string): string {
   }
 
   return paragraphs.join("\n\n");
-}
-
-function parseStarStoryBank(text: string): PocketStarStory[] {
-  if (!text || !text.trim()) return [];
-  const lines = text.split(/\r?\n/);
-  const startIdx = lines.findIndex((line) =>
-    /^\s*#{2,3}\s+STAR Story Bank\b/i.test(line),
-  );
-  if (startIdx < 0) return [];
-
-  const stories: PocketStarStory[] = [];
-  let current: PocketStarStory | null = null;
-
-  const flush = () => {
-    if (!current) return;
-    if (
-      current.situation ||
-      current.task ||
-      current.action ||
-      current.result ||
-      current.extraNotes.length > 0
-    ) {
-      stories.push(current);
-    }
-    current = null;
-  };
-
-  for (let i = startIdx + 1; i < lines.length; i++) {
-    const raw = lines[i].trim();
-    if (/^#{1,2}\s+/.test(raw) && !/STAR Story Bank/i.test(raw)) {
-      break;
-    }
-    if (!raw) continue;
-
-    const boldHeader = raw.match(
-      /^(?:[-*]|\d+[.)]|#{3,4})?\s*\*\*Story(?:\s+\d+)?\s*:?\s*(.+?)\*\*(.*)$/i,
-    );
-    const headingHeader = !boldHeader
-      ? raw.match(/^#{3,4}\s+Story(?:\s+\d+)?\s*:?\s*(.+)$/i)
-      : null;
-
-    if (boldHeader || headingHeader) {
-      flush();
-      const rawTitle = (boldHeader ? boldHeader[1] : headingHeader![1])
-        .replace(/:\s*$/, "")
-        .trim();
-      const trailing = (boldHeader ? boldHeader[2] : "")
-        .replace(/^[\s:\-\u2013\u2014]+/, "")
-        .trim();
-      const useMatch = trailing.match(/^use for:\s*(.+)$/i);
-      current = {
-        title: stripInlineFormatting(rawTitle) || "STAR story",
-        useFor: useMatch ? stripInlineFormatting(useMatch[1]) : "",
-        situation: "",
-        task: "",
-        action: "",
-        result: "",
-        extraNotes: [],
-      };
-      continue;
-    }
-
-    if (!current) continue;
-
-    let matchedField = false;
-    for (const [key, pattern] of STAR_FIELD_PATTERNS) {
-      const m = pattern.exec(raw);
-      if (m) {
-        const cleaned = stripInlineFormatting(m[1]);
-        if (cleaned) current[key] = cleaned;
-        matchedField = true;
-        break;
-      }
-    }
-    if (matchedField) continue;
-
-    const plainLine = stripInlineFormatting(raw.replace(/^(?:[-*]|\d+[.)])\s+/, ""));
-    if (plainLine) {
-      current.extraNotes.push(plainLine);
-    }
-  }
-
-  flush();
-  return stories;
 }
 
 function parseTalkingPointsSection(text: string): BulletTalkingPoint[] {
@@ -309,45 +189,23 @@ const InterviewPocketDialog: FC<{
   onClose: () => void;
 }> = ({ app, onClose }) => {
   const titleId = useId();
-  const [leaving, setLeaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
-  const leavingRef = useRef(false);
   const unmountedRef = useRef(false);
-  const closeTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
 
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
-  const requestClose = useCallback(() => {
-    if (leavingRef.current) return;
-    leavingRef.current = true;
-    setLeaving(true);
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      if (!unmountedRef.current) {
-        onCloseRef.current();
-      }
-    }, 160);
-  }, []);
+  const { leaving, requestClose } = useModalClose(onClose);
 
   useFocusTrap(true, dialogRef, requestClose, closeBtnRef);
 

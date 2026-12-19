@@ -31,10 +31,23 @@ function polarToPoint(cx: number, cy: number, r: number, deg: number): { x: numb
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
 }
 
+function resolveWeights(weights?: ScoreGaugeProps["weights"]): { ats: number; llm: number } {
+  const rawAts = weights?.ats;
+  const rawLlm = weights?.llm;
+  const ats =
+    typeof rawAts === "number" && Number.isFinite(rawAts) && rawAts > 0 && rawAts < 1
+      ? rawAts
+      : 0.6;
+  const llm =
+    typeof rawLlm === "number" && Number.isFinite(rawLlm) && rawLlm > 0 && rawLlm < 1
+      ? rawLlm
+      : 0.4;
+  return { ats, llm };
+}
+
 function qualityFrom(score: number, ats: number, weights: ScoreGaugeProps["weights"]): number {
   if (!Number.isFinite(score) || !Number.isFinite(ats)) return 0;
-  const wAts = weights.ats > 0 && weights.ats < 1 ? weights.ats : 0.6;
-  const wLlm = weights.llm > 0 && weights.llm < 1 ? weights.llm : 0.4;
+  const { ats: wAts, llm: wLlm } = resolveWeights(weights);
   const derived = (score - wAts * ats) / wLlm;
   if (!Number.isFinite(derived)) return 0;
   return Math.min(100, Math.max(0, Math.round(derived)));
@@ -59,11 +72,14 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
   weights,
 }) => {
   const isReviewFailed = Boolean(reviewFailed);
+  const safeWeights = resolveWeights(weights);
   const safeAts = clampPercent(atsPercentage);
-  const quality = clampPercent(llmQualityScore) ?? qualityFrom(score, safeAts ?? 0, weights);
+  const quality =
+    clampPercent(llmQualityScore) ??
+    (safeAts === null ? null : qualityFrom(score, safeAts, safeWeights));
   const clamped = clampPercent(score);
   const displayScore = clamped === null ? "--" : String(clamped);
-  const tier = CLASS_COLORS[scoreClass];
+  const tier = CLASS_COLORS[scoreClass] ?? CLASS_COLORS.bad;
   const TierIcon = tier.icon;
   const ringColor = tier.varName;
   // Dash arcs: fill for score, notch at the pass threshold (80).
@@ -81,17 +97,17 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
         pct: safeAts ?? 0,
         valueText: safeAts === null ? "--" : `${safeAts}%`,
         colorVar: "var(--accent)",
-        weightNote: isReviewFailed ? "100% weight (ATS-only)" : `${Math.round(weights.ats * 100)}% weight`,
+        weightNote: isReviewFailed ? "100% weight (ATS-only)" : `${Math.round(safeWeights.ats * 100)}% weight`,
       },
       {
         label: "Presentation quality",
-        pct: isReviewFailed ? 0 : quality,
-        valueText: isReviewFailed ? "Review unavailable" : `${quality}%`,
+        pct: isReviewFailed || quality === null ? 0 : quality,
+        valueText: isReviewFailed ? "Review unavailable" : quality === null ? "--" : `${quality}%`,
         colorVar: isReviewFailed ? "var(--ink-3)" : "var(--info)",
-        weightNote: isReviewFailed ? "unavailable" : `${Math.round(weights.llm * 100)}% weight`,
+        weightNote: isReviewFailed ? "unavailable" : `${Math.round(safeWeights.llm * 100)}% weight`,
       },
     ],
-    [safeAts, isReviewFailed, quality, weights.ats, weights.llm],
+    [safeAts, isReviewFailed, quality, safeWeights.ats, safeWeights.llm],
   );
 
   const threshold = polarToPoint(50, 50, R - 4, (80 / 100) * 360);
@@ -103,7 +119,7 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
       aria-label={
         isReviewFailed
           ? `ATS-only score ${displayScore} of 100, ${tier.label}. ATS keyword coverage ${safeAts === null ? "unavailable" : `${safeAts} percent`}, presentation quality Review unavailable.`
-          : `Score ${displayScore} of 100, ${tier.label}. ATS keyword coverage ${safeAts === null ? "unavailable" : `${safeAts} percent`}, presentation quality ${quality} percent.`
+          : `Score ${displayScore} of 100, ${tier.label}. ATS keyword coverage ${safeAts === null ? "unavailable" : `${safeAts} percent`}, presentation quality ${quality === null ? "unavailable" : `${quality} percent`}.`
       }
       className="flex flex-wrap sm:flex-nowrap items-center gap-4"
     >

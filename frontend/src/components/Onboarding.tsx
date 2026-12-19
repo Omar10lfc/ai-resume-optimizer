@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ElementType, type FC } from "react";
+import { useRef, useState, type ElementType, type FC } from "react";
 import { ArrowLeft, ArrowRight, MagnifyingGlass, ShieldCheck, WarningCircle, X } from "@phosphor-icons/react";
 import { CantoMark } from "./CantoMark";
 import { writeOnboarded } from "../lib/onboarding";
 import { useFocusTrap } from "../lib/useFocusTrap";
+import { useModalClose } from "../lib/useModalClose";
 
 /**
  * First-run onboarding: four steps, skippable at any point, shown once.
@@ -51,39 +52,12 @@ export const Onboarding: FC<OnboardingProps> = ({ open, onDone }) => {
 
 const OnboardingDialog: FC<{ onDone: () => void }> = ({ onDone }) => {
   const [step, setStep] = useState(0);
-  const [leaving, setLeaving] = useState(false);
-
-  const leavingRef = useRef(false);
-  const closeTimerRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
-  const onDoneRef = useRef(onDone);
 
-  useEffect(() => {
-    onDoneRef.current = onDone;
-  }, [onDone]);
-
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-    };
-  }, []);
-
-  const finish = useCallback(() => {
-    if (leavingRef.current) return;
-    leavingRef.current = true;
-    setLeaving(true);
+  const { leaving, requestClose: finish } = useModalClose(onDone, () => {
     void writeOnboarded();
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      onDoneRef.current();
-    }, 160);
-  }, []);
+  });
 
   useFocusTrap(true, dialogRef, finish, primaryRef);
 
@@ -99,7 +73,7 @@ const OnboardingDialog: FC<{ onDone: () => void }> = ({ onDone }) => {
         aria-label="Skip onboarding"
         onClick={finish}
         data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 dark:bg-black/70 backdrop-blur-xs cursor-default"
+        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-xs cursor-default"
       />
       <div
         ref={dialogRef}

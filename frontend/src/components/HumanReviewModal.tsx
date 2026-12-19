@@ -223,9 +223,11 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
 
   const [lastRaw, setLastRaw] = useState(missingSkills);
   const [lastGapItems, setLastGapItems] = useState(gapItems);
+  const [resetTick, setResetTick] = useState(0);
   if (missingSkills !== lastRaw || gapItems !== lastGapItems) {
     setLastRaw(missingSkills);
     setLastGapItems(gapItems);
+    setResetTick((t) => t + 1);
     setChips(parseGapSkills(missingSkills, gapItems).map((g) => ({ ...g, removed: false })));
     setFreeNotes(userNotes); // fresh run: adopt whatever App holds (reset => "")
     setLineOverrides({});
@@ -360,7 +362,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [freeNotes, chipLabelsKey, classifyNotes]);
+  }, [freeNotes, chipLabelsKey, classifyNotes, resetTick]);
 
   useEffect(() => {
     if (activeChipLabelsKey === "[]") {
@@ -390,7 +392,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeChipLabelsKey, matchVault]);
+  }, [activeChipLabelsKey, matchVault, resetTick]);
 
   const effectiveServerLines = useMemo(
     () => (freeNotes.trim() ? serverClassified : []),

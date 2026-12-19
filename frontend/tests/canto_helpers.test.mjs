@@ -6,6 +6,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+import * as authorshipModule from "../src/lib/authorship.ts";
 import {
   buildBulletAnnotationMap,
   explainWhySharper,
@@ -15,6 +16,7 @@ import {
   parseResumeBlocks,
 } from "../src/lib/authorship.ts";
 
+import * as sessionModule from "../src/lib/sessionReattach.ts";
 import {
   ACTIVE_SESSION_KEY,
   clearActiveSession,
@@ -22,11 +24,13 @@ import {
   resolveReattachAction,
   writeActiveSession,
 } from "../src/lib/sessionReattach.ts";
+import * as formatModule from "../src/lib/format.ts";
 import {
   readSessionValue,
   removeSessionValue,
   writeSessionValue,
 } from "../src/lib/storage.ts";
+import * as apiModule from "../src/api.ts";
 import {
   ApiError,
   createApplicationBookmark,
@@ -36,6 +40,8 @@ import {
   fetchRunStatus,
   fetchVaultItems,
   matchVaultGaps,
+  runStep1,
+  runStep2,
   updateApplication,
   updateVaultItem,
 } from "../src/api.ts";
@@ -1732,16 +1738,20 @@ test("JourneyView isolates fixed overlays from animate-in, aligns All badge coun
       }),
     );
 
-    // ToastStack's aria-live container must NOT sit inside the .animate-in transform wrapper.
-    const toastIdx = html.indexOf('aria-live="polite"');
-    assert.ok(toastIdx > 0, "Expected ToastStack aria-live container in JourneyView SSR output");
-    const prefix = html.slice(0, toastIdx);
-    assert.ok(prefix.startsWith('<div class="space-y-8 animate-in">'));
+    // JourneyView must NOT render a duplicate ToastStack; it delegates to onNotify.
+    assert.equal(
+      html.includes('aria-live="polite"'),
+      false,
+      "JourneyView must not render a duplicate ToastStack aria-live container",
+    );
     assert.ok(html.includes('id="journey-chapters-panel"'));
     assert.ok(html.includes('aria-controls="journey-chapters-panel"'));
     assert.ok(html.includes('aria-busy="true"'));
 
     const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
+    assert.equal(journeySrc.includes("ToastStack"), false, "JourneyView must not use ToastStack");
+    assert.equal(journeySrc.includes("useToasts"), false, "JourneyView must not own useToasts");
+    assert.ok(journeySrc.includes("onNotify"), "JourneyView must delegate toasts via onNotify");
     assert.equal(journeySrc.includes("min-h-8"), false, "All compact controls must be >= min-h-9");
     assert.equal(journeySrc.includes("px-3 -mx-3"), false, "Gold settle highlight must not shift padding");
     assert.ok(journeySrc.includes("rtl:origin-right"));
@@ -1841,11 +1851,14 @@ test("VaultView source satisfies beginner empty state, helper reuse, motion, and
     "tabular-nums",
     "min-h-9",
     "VaultStoryForm",
-    'role="alert"',
+    "<InlineAlert",
     'aria-label="Filter stories by skill"',
   ]) {
     assert.ok(vaultSrc.includes(token), `Missing VaultView contract token: ${token}`);
   }
+
+  const inlineAlertSrc = fs.readFileSync(path.resolve("src/components/InlineAlert.tsx"), "utf-8");
+  assert.ok(inlineAlertSrc.includes('role="alert"'), "InlineAlert must render role=\"alert\"");
 
   for (const forbidden of [
     "\u2014",
@@ -1872,8 +1885,7 @@ test("VaultView Round 1 review fixes cover stale-filter refresh, focus managemen
     "setReloadTick",
     "deletingIds",
     "uniqueSkillCount",
-    "8.64e12",
-    "String.fromCharCode(0x2014)",
+    "isValidTimestamp",
     "pendingFocusRef",
     "addTriggerRef",
     "addFirstTriggerRef",
@@ -1895,4 +1907,455 @@ test("VaultView Round 1 review fixes cover stale-filter refresh, focus managemen
   assert.equal(vaultSrc.includes("Confirm delete "), false, "Delete confirm label must match visible text");
   assert.equal(vaultSrc.includes("requestKeyRef"), false, "Redundant requestKeyRef must be removed");
   assert.match(vaultSrc, /prev\.key !== null && prev\.key !== requestKey/);
+});
+
+// ---------------------------------------------------------------------------
+// Ponytail Audit Fixes: SSE, UTF-8 Basic Auth, Storage, Format, Parsers, UI
+// ---------------------------------------------------------------------------
+
+function sseResponse(chunks, status = 200) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+test("clearActiveSession removes both ACTIVE_SESSION_KEY and ACTIVE_JOB_KEY across web and chrome storage", async () => {
+  assert.equal(sessionModule.ACTIVE_JOB_KEY, "cantoActiveJob");
+
+  const webSession = makeMockWebStorage({
+    cantoActiveSession: "sess-1",
+    cantoActiveJob: JSON.stringify({ jobMode: "text", jobText: "JD", jobUrl: "", jobMeta: null }),
+  });
+  await withPatchedGlobals({ chrome: undefined, sessionStorage: webSession }, async () => {
+    await clearActiveSession();
+    assert.deepEqual(webSession.dump(), {});
+  });
+
+  const chromeSession = makeMockChromeSession({
+    cantoActiveSession: "sess-2",
+    cantoActiveJob: JSON.stringify({ jobMode: "text", jobText: "JD2", jobUrl: "", jobMeta: null }),
+  });
+  await withPatchedGlobals({ chrome: { storage: { session: chromeSession } } }, async () => {
+    await clearActiveSession();
+    assert.deepEqual(chromeSession.dump(), {});
+  });
+});
+
+test("consumeSSE handles premature EOF, CRLF blocks with trailing flush, and AbortError suppression", async () => {
+  // 1. Premature EOF without terminal event emits error
+  const eofErrors = [];
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: undefined,
+      fetch: async () => sseResponse(['event: status\ndata: {"message":"Working"}\n\n']),
+    },
+    async () => {
+      await runStep1(new FormData(), {
+        onStatus: () => {},
+        onDone: () => {
+          assert.fail("onDone must not fire on premature EOF");
+        },
+        onError: (msg) => eofErrors.push(msg),
+      });
+    },
+  );
+  assert.deepEqual(eofErrors, ["Connection closed before run finished."]);
+
+  // 2. CRLF blocks and trailing buffered event without final blank line flush cleanly
+  const crlfStatuses = [];
+  const crlfDone = [];
+  const crlfErrors = [];
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: undefined,
+      fetch: async () =>
+        sseResponse([
+          'event: status\r\ndata: {"message":"Scanning","node":"scanner"}\r\n\r\n',
+          'event: done\r\ndata: {"session":"sess-crlf","missing_skills":"- Go"}',
+        ]),
+    },
+    async () => {
+      await runStep1(new FormData(), {
+        onStatus: (msg, node) => crlfStatuses.push([msg, node]),
+        onDone: (payload) => crlfDone.push(payload),
+        onError: (msg) => crlfErrors.push(msg),
+      });
+    },
+  );
+  assert.deepEqual(crlfStatuses, [["Scanning", "scanner"]]);
+  assert.deepEqual(crlfDone, [{ session: "sess-crlf", missing_skills: "- Go" }]);
+  assert.deepEqual(crlfErrors, []);
+
+  // 3. AbortSignal forwarded to fetch and AbortError suppressed cleanly
+  const abortController = new AbortController();
+  let seenSignal = null;
+  const abortErrors = [];
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: undefined,
+      fetch: async (_url, init) => {
+        seenSignal = init?.signal ?? null;
+        abortController.abort();
+        throw new DOMException("The operation was aborted.", "AbortError");
+      },
+    },
+    async () => {
+      await runStep2(
+        new FormData(),
+        {
+          onStatus: () => {},
+          onResult: () => {},
+          onError: (msg) => abortErrors.push(msg),
+        },
+        { signal: abortController.signal },
+      );
+    },
+  );
+  assert.equal(seenSignal, abortController.signal);
+  assert.deepEqual(abortErrors, []);
+});
+
+test("buildAuthHeaders UTF-8 encodes non-ASCII Basic Auth credentials", async () => {
+  const seenAuth = [];
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: makeMockWebStorage({
+        resume_optimizer_settings: JSON.stringify({
+          backendUrl: "http://localhost:8000",
+          appAuthUser: "omär",
+          appAuthPass: "päss-🔑",
+        }),
+      }),
+      fetch: async (_url, init) => {
+        seenAuth.push(init?.headers?.Authorization ?? "");
+        return jsonResponse(200, { items: [] });
+      },
+    },
+    async () => {
+      await fetchVaultItems();
+    },
+  );
+  assert.equal(seenAuth.length, 1);
+  assert.ok(seenAuth[0].startsWith("Basic "));
+  const decoded = Buffer.from(seenAuth[0].slice(6), "base64").toString("utf-8");
+  assert.equal(decoded, "omär:päss-🔑");
+});
+
+test("isValidTimestamp, formatTimestamp, middleTruncate, and fallbackArtifactHref guard edge inputs", () => {
+  assert.equal(typeof formatModule.isValidTimestamp, "function");
+  assert.equal(formatModule.isValidTimestamp(0), false);
+  assert.equal(formatModule.isValidTimestamp(86400), false);
+  assert.equal(formatModule.isValidTimestamp(86401), true);
+  assert.equal(formatModule.isValidTimestamp(8.64e12), true);
+  assert.equal(formatModule.isValidTimestamp(8.64e12 + 1), false);
+  assert.equal(formatModule.isValidTimestamp(Number.NaN), false);
+  assert.equal(formatModule.isValidTimestamp(Number.POSITIVE_INFINITY), false);
+  assert.equal(formatModule.isValidTimestamp(null), false);
+  assert.equal(formatModule.isValidTimestamp(undefined), false);
+  assert.equal(formatModule.formatTimestamp(8.64e12 + 1), "—");
+
+  const truncated = formatModule.middleTruncate("very-long-resume-filename-2026.pdf", 8);
+  assert.equal(truncated.length, 8);
+  assert.ok(truncated.includes("…"));
+
+  assert.equal(typeof apiModule.fallbackArtifactHref, "function");
+  assert.equal(apiModule.fallbackArtifactHref("api/v1/artifacts/1/resume.pdf"), "/api/v1/artifacts/1/resume.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("  api/v1/artifacts/1/resume.pdf  "), "/api/v1/artifacts/1/resume.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("/api/v1/artifacts/1/resume.pdf"), "/api/v1/artifacts/1/resume.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("//evil.example/a.pdf"), "/evil.example/a.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("/\\evil.example/a.pdf"), "/evil.example/a.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("\\\\evil.example/a.pdf"), "/evil.example/a.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("\\/evil.example/a.pdf"), "/evil.example/a.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("https://cdn.example/a.pdf"), "https://cdn.example/a.pdf");
+  assert.equal(apiModule.fallbackArtifactHref("  https://cdn.example/a.pdf  "), "https://cdn.example/a.pdf");
+});
+
+test("parseStarStoryBank handles colon-outside-bold, full labels, ### Story headings, and extraNotes", () => {
+  assert.equal(typeof authorshipModule.parseStarStoryBank, "function");
+  assert.equal(typeof authorshipModule.sanitizeUiText, "function");
+  assert.equal(typeof authorshipModule.stripInlineFormatting, "function");
+
+  const md = [
+    "## STAR Story Bank",
+    "### Story: Cache stampede fix",
+    "Use for: Reliability",
+    "- **S**: Traffic burst overloaded origin DB.",
+    "Task: Stabilize p95 latency.",
+    "**Action**: Added singleflight request coalescing.",
+    "- Result: Cut DB load by 70%.",
+    "- Verified with chaos load test.",
+  ].join("\n");
+
+  const stories = authorshipModule.parseStarStoryBank(md);
+  assert.equal(stories.length, 1);
+  assert.deepEqual(
+    {
+      title: stories[0].title,
+      useFor: stories[0].useFor,
+      situation: stories[0].situation,
+      task: stories[0].task,
+      action: stories[0].action,
+      result: stories[0].result,
+      extraNotes: stories[0].extraNotes,
+    },
+    {
+      title: "Cache stampede fix",
+      useFor: "Reliability",
+      situation: "Traffic burst overloaded origin DB.",
+      task: "Stabilize p95 latency.",
+      action: "Added singleflight request coalescing.",
+      result: "Cut DB load by 70%.",
+      extraNotes: ["Verified with chaos load test."],
+    },
+  );
+});
+
+test("parseStarStoryBank handles colon-inside-bold headers with and without Use for", () => {
+  const md = [
+    "## STAR Story Bank",
+    "**Story 1:** Cache fix",
+    "- S: Origin DB spiked under burst traffic.",
+    "**Story 2:** Queue retry - Use for: Reliability",
+    "- A: Added bounded exponential backoff.",
+    "**Story 3:** - Use for: Leadership",
+    "- R: Mentored two interns through launch.",
+  ].join("\n");
+
+  const stories = authorshipModule.parseStarStoryBank(md);
+  assert.deepEqual(
+    stories.map((s) => ({ title: s.title, useFor: s.useFor })),
+    [
+      { title: "Cache fix", useFor: "" },
+      { title: "Queue retry", useFor: "Reliability" },
+      { title: "STAR story", useFor: "Leadership" },
+    ],
+  );
+});
+
+test("classifyError uses Object.hasOwn and omits literal em dashes", async () => {
+  const { classifyError } = await import("../src/lib/errors.ts");
+  const protoResult = classifyError({ code: "toString", message: "" });
+  assert.equal(protoResult.kind, "unknown");
+  assert.equal(protoResult.title, "Optimization step failed");
+
+  const sessionErr = classifyError({ code: "UNKNOWN_SESSION" });
+  assert.equal(sessionErr.kind, "session");
+  assert.equal(sessionErr.detail.includes("\u2014"), false);
+
+  const offlineErr = classifyError("Failed to fetch");
+  assert.equal(offlineErr.kind, "offline");
+  assert.ok(offlineErr.detail.startsWith("The app "));
+});
+
+test("ScoreGauge, Markdown, PrivacyTermsPage, and Header enforce runtime guards and a11y contracts in SSR", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const scoreMod = await vite.ssrLoadModule("/src/components/ScoreGauge.tsx");
+    const scoreHtml = renderToStaticMarkup(
+      React.createElement(scoreMod.ScoreGauge, {
+        score: 72,
+        scoreClass: "mystery",
+        atsPercentage: 70,
+        weights: { ats: Number.NaN, llm: Number.NaN },
+      }),
+    );
+    assert.ok(scoreHtml.includes("Needs review"));
+    assert.equal(scoreHtml.includes("NaN"), false);
+    assert.ok(scoreHtml.includes("60% weight"));
+    assert.ok(scoreHtml.includes("40% weight"));
+
+    const missingAtsScoreHtml = renderToStaticMarkup(
+      React.createElement(scoreMod.ScoreGauge, {
+        score: 72,
+        scoreClass: "warn",
+        atsPercentage: Number.NaN,
+        weights: { ats: 0.6, llm: 0.4 },
+      }),
+    );
+    assert.equal(missingAtsScoreHtml.includes("100%"), false);
+    assert.equal(missingAtsScoreHtml.includes("100 percent"), false);
+    assert.equal(missingAtsScoreHtml.includes("null percent"), false);
+    assert.ok(missingAtsScoreHtml.includes("presentation quality unavailable"));
+    assert.ok(missingAtsScoreHtml.includes(">--</span>"));
+    assert.ok(missingAtsScoreHtml.includes("scaleX(0)"));
+
+    const mdMod = await vite.ssrLoadModule("/src/components/Markdown.tsx");
+    const mdHtml = renderToStaticMarkup(
+      React.createElement(mdMod.Markdown, null, "# Heading 1\n\n## Heading 2\n\n### Heading 3\n\nUse `redis`"),
+    );
+    assert.equal(mdHtml.includes("<h1"), false);
+    assert.ok(mdHtml.includes("<h2"));
+    assert.ok(mdHtml.includes("<h3"));
+    assert.ok(mdHtml.includes("<h4"));
+    assert.equal(mdHtml.includes("font-mono"), false);
+
+    const privacyMod = await vite.ssrLoadModule("/src/PrivacyTermsPage.tsx");
+    const privacyHtml = renderToStaticMarkup(
+      React.createElement(privacyMod.PrivacyTermsPage, { onClose: () => {} }),
+    );
+    assert.equal(privacyHtml.includes("<h1"), false);
+    assert.match(privacyHtml, /<h2[^>]*id="privacy-title"/);
+    assert.ok(privacyHtml.includes("<h3"));
+
+    const headerMod = await vite.ssrLoadModule("/src/components/Header.tsx");
+    const headerHtml = renderToStaticMarkup(
+      React.createElement(headerMod.Header, { activeSpace: "craft", isProcessing: false }),
+    );
+    assert.ok(headerHtml.includes('id="space-tab-craft"'));
+    assert.ok(headerHtml.includes('id="space-tab-journey"'));
+    assert.ok(headerHtml.includes('id="space-tab-vault"'));
+    assert.ok(headerHtml.includes('aria-controls="workspace-tabpanel"'));
+
+    const inputMod = await vite.ssrLoadModule("/src/components/InputSection.tsx");
+    const lockedInputHtml = renderToStaticMarkup(
+      React.createElement(inputMod.InputSection, {
+        jobText: "Some job description with enough length",
+        setJobText: () => {},
+        jobUrl: "",
+        setJobUrl: () => {},
+        jobMode: "text",
+        setJobMode: () => {},
+        jobMeta: { title: "Staff Engineer", company: "Acme" },
+        setJobMeta: () => {},
+        resumeText: "Some resume text",
+        setResumeText: () => {},
+        resumeFile: null,
+        setResumeFile: () => {},
+        resumeMode: "paste",
+        setResumeMode: () => {},
+        urlImportEnabled: false,
+        allowedJobUrlDomains: [],
+        onAnalyze: () => {},
+        isProcessing: true,
+        disabled: false,
+      }),
+    );
+    assert.match(lockedInputHtml, /<button[^>]*disabled=""[^>]*aria-label="Clear detected job title and company"/);
+    assert.match(lockedInputHtml, /<input[^>]*id="clipped-job-title"[^>]*disabled=""/);
+    assert.match(lockedInputHtml, /<input[^>]*id="clipped-job-company"[^>]*disabled=""/);
+    assert.match(lockedInputHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Job URL/);
+    assert.match(lockedInputHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Upload/);
+    const clearButtons = [...lockedInputHtml.matchAll(/<button[^>]*>Clear<\/button>/g)].map((m) => m[0]);
+    assert.equal(clearButtons.length, 2);
+    for (const btn of clearButtons) {
+      assert.ok(btn.includes('disabled=""'), `Clear button must be disabled mid-run: ${btn}`);
+    }
+  } finally {
+    await vite.close();
+  }
+});
+
+test("StepTimeline and DiffView avoid font-mono, em dashes, and prohibited prose", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const timelineMod = await vite.ssrLoadModule("/src/components/StepTimeline.tsx");
+    const staleHtml = renderToStaticMarkup(
+      React.createElement(timelineMod.StepTimeline, {
+        stage: "step1_running",
+        statusMessage: "Scanning resume",
+        nodeLog: ["loader", "scanner"],
+        lastEventAt: 0,
+        failedNode: null,
+      }),
+    );
+    assert.match(staleHtml, /No updates for a while/);
+    assert.equal(staleHtml.includes("font-mono"), false);
+    assert.ok(staleHtml.includes("font-sans"));
+    assert.ok(staleHtml.includes("tabular-nums"));
+    assertCleanProse(staleHtml, "StepTimeline stale SSR");
+
+    const doneHtml = renderToStaticMarkup(
+      React.createElement(timelineMod.StepTimeline, {
+        stage: "step2_done",
+        statusMessage: "",
+        nodeLog: ["loader", "scanner", "pdf_exporter"],
+        lastEventAt: null,
+        failedNode: null,
+      }),
+    );
+    assert.equal(doneHtml.includes("font-mono"), false);
+    assertCleanProse(doneHtml, "StepTimeline done SSR");
+
+    const diffMod = await vite.ssrLoadModule("/src/components/DiffView.tsx");
+    const diffHtml = renderToStaticMarkup(
+      React.createElement(diffMod.DiffView, {
+        original: "- Built FastAPI service for billing",
+        optimized: "- Built FastAPI service for billing\n- Added Redis caching layer",
+      }),
+    );
+    assert.match(diffHtml, /Pairs are matched by meaning/);
+    assert.equal(diffHtml.includes("font-mono"), false);
+    assert.ok(diffHtml.includes("font-sans tabular-nums"));
+    assertCleanProse(diffHtml, "DiffView SSR");
+
+    const timelineSrc = fs.readFileSync(path.resolve("src/components/StepTimeline.tsx"), "utf-8");
+    const diffSrc = fs.readFileSync(path.resolve("src/components/DiffView.tsx"), "utf-8");
+    assert.equal(timelineSrc.includes("font-mono"), false);
+    assert.equal(diffSrc.includes("font-mono"), false);
+    assert.equal(timelineSrc.includes("No updates for a while \u2014"), false);
+    assert.equal(diffSrc.includes("\u2014"), false);
+  } finally {
+    await vite.close();
+  }
+});
+
+test("App and JourneyView Round 1 review guards protect clip resets, deletes, and insights races", () => {
+  const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+  assert.ok(appSrc.includes("clearRunStateRef"));
+  assert.match(
+    appSrc,
+    /userActedRef\.current\s*=\s*true;\s*clearRunStateRef\.current\(\);/,
+  );
+  const pendingBlock = appSrc.match(
+    /if\s*\(data\.pendingScrapedJob\s*&&\s*typeof data\.pendingScrapedJob\s*===\s*"object"\)\s*\{[\s\S]*?\n\s{8}\}/,
+  );
+  assert.ok(pendingBlock, "Expected pendingScrapedJob hydration block");
+  assert.ok(pendingBlock[0].includes("userActedRef.current = true;"));
+  assert.ok(pendingBlock[0].includes("setSavedApplicationId(null);"));
+  assert.ok(pendingBlock[0].includes("setSavedChapterTitle(null);"));
+  assert.ok(pendingBlock[0].includes("void clearActiveSession();"));
+
+  const clearRunBlock = appSrc.match(/const clearRunState\s*=\s*[\s\S]*?\n\s{2}\},?\s*(?:\[cancelActiveRun\]\))?;/);
+  assert.ok(clearRunBlock, "Expected clearRunState definition");
+  assert.ok(clearRunBlock[0].includes("userActedRef.current = true;"));
+
+  const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
+  assert.ok(journeySrc.includes("insightsSeqRef"));
+  assert.match(
+    journeySrc,
+    /const handleDelete = async \(app: ApplicationSummary\) => \{[\s\S]*?const requestKey = appsRequestKeyRef\.current;[\s\S]*?prev\.key !== requestKey \|\| !prev\.apps\.some\(\(item\) => item\.id === app\.id\)/,
+  );
+  assert.match(
+    journeySrc,
+    /const refreshInsightsQuietly = useCallback\(async \(\) => \{[\s\S]*?insightsSeqRef\.current[\s\S]*?seq === insightsSeqRef\.current/,
+  );
+  assert.equal(
+    /onJourneyChanged\?\.\(\);\s*void refreshInsightsQuietly\(\);/.test(journeySrc),
+    false,
+    "Must not fire refreshInsightsQuietly alongside onJourneyChanged",
+  );
 });

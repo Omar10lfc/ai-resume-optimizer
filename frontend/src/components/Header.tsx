@@ -12,9 +12,6 @@ export interface HeaderProps {
   isProcessing: boolean;
   journeyCount?: number;
   vaultCount?: number;
-  /** Optional compatibility props retained until Task 9 removes them from App.tsx and BreakUiHarness.tsx. */
-  healthOk?: boolean | null;
-  healthMessage?: string | null;
 }
 
 const SPACES: ReadonlyArray<{ id: WorkspaceSpace; label: string }> = [
@@ -249,12 +246,14 @@ export const Header: FC<HeaderProps> = ({
               return (
                 <button
                   key={space.id}
+                  id={`space-tab-${space.id}`}
                   ref={(el) => {
                     tabRefs.current[index] = el;
                   }}
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  aria-controls="workspace-tabpanel"
                   tabIndex={isActive ? 0 : -1}
                   onClick={() => selectSpace(space.id, "pointer")}
                   onKeyDown={(e) => handleTabKeyDown(e, index)}

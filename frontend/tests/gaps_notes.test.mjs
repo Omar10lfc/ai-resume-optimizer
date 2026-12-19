@@ -618,3 +618,14 @@ test("VaultMatchStrip disabled rows and HumanReviewModal budget & Vault gates ho
     await vite.close();
   }
 });
+
+test("HumanReviewModal prevents Step 1 re-run submit deadlock and App keeps Craft mounted cleanly", () => {
+  const modalSrc = fs.readFileSync(path.resolve("src/components/HumanReviewModal.tsx"), "utf-8");
+  assert.ok(modalSrc.includes("resetTick"), "HumanReviewModal must track resetTick for same-label re-runs");
+  assert.match(modalSrc, /classifyNotes,\s*resetTick/);
+  assert.match(modalSrc, /matchVault,\s*resetTick/);
+
+  const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+  assert.ok(appSrc.includes('hidden={activeSpace !== "craft"}'));
+  assert.match(appSrc, /<HumanReviewModal[\s\S]*key=\{session \|\| "new"\}/);
+});

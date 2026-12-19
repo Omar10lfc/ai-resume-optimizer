@@ -80,7 +80,7 @@ const ToastItem: FC<{
     exitTimerRef.current = window.setTimeout(() => {
       exitTimerRef.current = null;
       onDismissRef.current(toast.id);
-    }, 180);
+    }, 160);
   }, [clearAutoTimer, toast.id]);
 
   const syncTimer = useCallback(() => {

@@ -113,7 +113,6 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
     if (stage === "step2_done") return "completed";
 
     if (stage === "step1_running") {
-      if (failedNode === nodeId) return "failed";
       if (current === nodeId) return "running";
       if (seen.has(nodeId)) return "completed";
       return nodeId === "loader" ? "running" : "pending"; // before the first update arrives
@@ -127,9 +126,8 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
     }
 
     // step2_running
-    if (failedNode === nodeId) return "failed";
     if (nodeLog.length === 0) {
-      if (nodeId === "improver") return failedNode ? "failed" : "running"; // resume segment starts here
+      if (nodeId === "improver") return "running"; // resume segment starts here
       return isStep1Node(nodeId) ? "completed" : "pending";
     }
     if (current === nodeId) return "running";
@@ -175,7 +173,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
                 All 10 stages completed
               </span>
               {lastDuration !== null && (
-                <span className="text-2xs font-mono text-ink-3 tabular-nums">
+                <span className="text-2xs font-sans text-ink-3 tabular-nums">
                   in {formatClock(lastDuration)}
                 </span>
               )}
@@ -226,13 +224,13 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
             </button>
           )}
           {elapsed !== null && (
-            <span className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-mono text-ink-2 tabular-nums">
+            <span className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-sans text-ink-2 tabular-nums">
               <Clock weight="bold" className="w-3 h-3 text-ink-3" />
               {formatClock(elapsed)}
             </span>
           )}
           {!isRunning && stage === "step2_done" && lastDuration !== null && (
-            <span className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-ok-tint border border-ok/25 text-2xs font-mono text-ok tabular-nums">
+            <span className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-ok-tint border border-ok/25 text-2xs font-sans text-ok tabular-nums">
               <CheckCircle weight="bold" className="w-3 h-3" />
               Finished in {formatClock(lastDuration)}
             </span>
@@ -241,7 +239,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
             <span
               aria-live="polite"
               title={statusMessage}
-              className="flex items-start gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-mono text-accent max-w-full [overflow-wrap:anywhere]"
+              className="flex items-start gap-1.5 px-2 py-1 rounded-md2 bg-inset border border-line text-2xs font-sans text-accent max-w-full [overflow-wrap:anywhere]"
             >
               <span className="leading-snug">{statusMessage}</span>
             </span>
@@ -252,7 +250,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
               className="flex items-center gap-1.5 px-2 py-1 rounded-md2 bg-warn-tint border border-warn/30 text-2xs text-warn"
             >
               <CircleNotch weight="bold" className="w-3 h-3 shrink-0" />
-              No updates for a while — long documents can take up to ~10 min total
+              No updates for a while. Long documents can take up to ~10 min total
             </span>
           )}
         </div>
@@ -277,7 +275,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
               }`}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="text-2xs font-mono text-ink-3">Step {node.stepNum}</span>
+                <span className="text-2xs font-sans text-ink-3 tabular-nums">Step {node.stepNum}</span>
                 {nodeIcon(state, "w-3.5 h-3.5 shrink-0")}
               </div>
               <span

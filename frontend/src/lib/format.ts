@@ -43,19 +43,26 @@ export function clampPercent(n: number | null | undefined): number | null {
 /** Preserves start and trailing filename suffix/extension when truncating. */
 export function middleTruncate(value: string, maxLen = 44): string {
   if (!value || value.length <= maxLen || maxLen < 8) return value;
-  const keepEnd = Math.max(8, Math.floor((maxLen - 1) * 0.42));
+  const keepEnd = Math.min(maxLen - 2, Math.max(4, Math.floor((maxLen - 1) * 0.42)));
   const keepStart = maxLen - 1 - keepEnd;
   return `${value.slice(0, keepStart)}…${value.slice(value.length - keepEnd)}`;
 }
 
-/** Formats unix seconds into a localized date/time, guarding 0/epoch/NaN. */
+/** Checks whether a unix timestamp in seconds is finite and within JS Date range. */
+export function isValidTimestamp(
+  unixSeconds: number | null | undefined,
+): unixSeconds is number {
+  return (
+    typeof unixSeconds === "number" &&
+    Number.isFinite(unixSeconds) &&
+    unixSeconds > 86400 &&
+    unixSeconds <= 8.64e12
+  );
+}
+
+/** Formats unix seconds into a localized date/time, guarding 0/epoch/NaN/out-of-range. */
 export function formatTimestamp(unixSeconds: number | null | undefined): string {
-  if (
-    unixSeconds === null ||
-    unixSeconds === undefined ||
-    !Number.isFinite(unixSeconds) ||
-    unixSeconds <= 86400
-  ) {
+  if (!isValidTimestamp(unixSeconds)) {
     return "—";
   }
   const d = new Date(unixSeconds * 1000);

@@ -31,6 +31,7 @@ import {
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
 import { useFocusTrap } from "../lib/useFocusTrap";
+import { useModalClose } from "../lib/useModalClose";
 
 /**
  * Connection settings and local/server data controls.
@@ -43,28 +44,40 @@ export interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSettingsSaved?: () => void;
+  onLocalDataErased?: () => void;
+  onServerDataDeleted?: () => void;
 }
 
 export const SettingsModal: FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   onSettingsSaved,
+  onLocalDataErased,
+  onServerDataDeleted,
 }) => {
   if (!isOpen) return null;
-  return <SettingsDialog onClose={onClose} onSettingsSaved={onSettingsSaved} />;
+  return (
+    <SettingsDialog
+      onClose={onClose}
+      onSettingsSaved={onSettingsSaved}
+      onLocalDataErased={onLocalDataErased}
+      onServerDataDeleted={onServerDataDeleted}
+    />
+  );
 };
 
 const SettingsDialog: FC<{
   onClose: () => void;
   onSettingsSaved?: () => void;
-}> = ({ onClose, onSettingsSaved }) => {
+  onLocalDataErased?: () => void;
+  onServerDataDeleted?: () => void;
+}> = ({ onClose, onSettingsSaved, onLocalDataErased, onServerDataDeleted }) => {
   const [settings, setSettings] = useState<ExtensionSettings>({
     backendUrl: "",
     appAuthUser: "",
     appAuthPass: "",
     customGroqKey: "",
   });
-  const [leaving, setLeaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProviderHealth | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -78,19 +91,12 @@ const SettingsDialog: FC<{
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
-  const leavingRef = useRef(false);
   const pointerInteractionRef = useRef(false);
   const unmountedRef = useRef(false);
-  const onCloseRef = useRef(onClose);
 
-  const closeTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const eraseDoneTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
 
   useEffect(() => {
     let active = true;
@@ -108,31 +114,20 @@ const SettingsDialog: FC<{
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
       if (eraseDoneTimerRef.current !== null) window.clearTimeout(eraseDoneTimerRef.current);
     };
   }, []);
 
-  const requestClose = useCallback(() => {
-    if (leavingRef.current) return;
-    leavingRef.current = true;
-    setLeaving(true);
+  const { leaving, requestClose } = useModalClose(onClose, () => {
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
     setHolding(false);
     setKeyboardArmed(false);
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      onCloseRef.current();
-    }, 160);
-  }, []);
+  });
 
   useFocusTrap(true, dialogRef, requestClose, firstInputRef);
 
@@ -185,7 +180,8 @@ const SettingsDialog: FC<{
         setEraseDone(false);
       }
     }, 4000);
-  }, []);
+    onLocalDataErased?.();
+  }, [onLocalDataErased]);
 
   const cancelHold = useCallback((clearPointer = false) => {
     if (holdTimerRef.current !== null) {
@@ -257,7 +253,7 @@ const SettingsDialog: FC<{
         return;
       }
       setDeleteAllDone(true);
-      onSettingsSaved?.();
+      onServerDataDeleted?.();
     } catch {
       if (!unmountedRef.current) {
         setDeleteAllError("Delete failed. Check that the backend is running.");
