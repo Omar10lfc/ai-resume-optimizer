@@ -21,23 +21,12 @@ import os
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agent.evals import EVAL_DATASET_NAME, build_eval_set  # noqa: E402
-
-
-def _load_dotenv() -> None:
-    """Sets LANGCHAIN_* variables from the repo .env (never printed)."""
-    env_file = ROOT / ".env"
-    if not env_file.exists():
-        return
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"'))
 
 
 def _print_report(report: dict) -> None:
@@ -54,6 +43,7 @@ def _print_report(report: dict) -> None:
 
 
 def main() -> None:
+    load_dotenv(ROOT / ".env")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--project",
                         default=os.environ.get("LANGCHAIN_PROJECT",
@@ -69,7 +59,6 @@ def main() -> None:
                              "(CI-ready)")
     args = parser.parse_args()
 
-    _load_dotenv()
     if not os.environ.get("LANGCHAIN_API_KEY"):
         raise SystemExit("LANGCHAIN_API_KEY not set (env or .env) - cannot "
                          "read LangSmith.")

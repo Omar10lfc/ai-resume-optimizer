@@ -17,7 +17,7 @@ Using `chrome.storage.local` (and `chrome.storage.session` for active run recove
 Nothing is stored on developer-operated servers by the extension itself. Application history and Proof Vault items live on the backend server you configure.
 
 ## Deletion and user controls
-- **Settings -> "Forget local data"** (hold for 1.5s or press Enter twice): clears `savedResumeText`, `pendingUserNotes`, `pendingScrapedJob`, `onboardedAt`, and `cantoActiveSession`. (`cantoActiveJob` is not cleared by this button; it clears when you reset the workspace, load a saved chapter into Craft, a stored run fails, is missing, or is superseded, or when you close the browser.) Connection settings (`backendUrl`, basic-auth credentials, and Groq API key) stay intact so you can reconnect; clear those fields manually in Settings if you want them gone.
+- **Settings -> "Forget local data"** (hold for 1.5s or press Enter twice): clears `savedResumeText`, `pendingUserNotes`, `pendingScrapedJob`, `onboardedAt`, `cantoActiveSession`, and `cantoActiveJob`. Connection settings (`backendUrl`, basic-auth credentials, and Groq API key) stay intact so you can reconnect; clear those fields manually in Settings if you want them gone.
 - **Settings -> "Delete all server data"** (type `DELETE ALL` to confirm): removes saved application chapters, runs, checkpoints, artifacts, and Proof Vault stories stored on your configured backend server.
 
 ## What is transmitted, and to whom
@@ -34,7 +34,7 @@ Nothing is stored on developer-operated servers by the extension itself. Applica
 - Optional `https://*/*` and `http://*/*`: requested at runtime only when you save a non-local cloud backend URL in Settings. The extension installs without blanket host access.
 
 ## Job board scraping
-The content script checks whether a supported posting is open so it can offer the "Craft in Canto" button, and extracts the visible job title, company, location (when present), description, and URL only when you click the button or trigger capture from the side panel. It does not scrape in the background, collect browsing history, or transmit page content anywhere except your configured backend.
+The content script checks whether a supported posting is open so it can offer the "Craft in Canto" button, and extracts the visible job title, company, location (when present), description, and URL only when you click the button. It does not scrape in the background, collect browsing history, or transmit page content anywhere except your configured backend.
 
 ## Changes to this policy
 If Canto changes what it stores, transmits, or requests in permissions, we will update this policy in the repository and update the "Last updated" date above before publishing a new version.

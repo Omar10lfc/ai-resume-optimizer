@@ -1,4 +1,5 @@
 """Shared 12 synthetic + latest user resume corpus (39 resume x JD pairs) and geometry helper."""
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -368,10 +369,10 @@ def load_corpus_resumes() -> dict[str, str]:
     prof = REPO / "data" / "profile.sqlite3"
     if prof.exists():
         try:
-            con = sqlite3.connect(prof)
-            row = con.execute(
-                "SELECT id, resume_text FROM applications ORDER BY updated_at DESC LIMIT 1"
-            ).fetchone()
+            with contextlib.closing(sqlite3.connect(prof)) as con:
+                row = con.execute(
+                    "SELECT id, resume_text FROM applications ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
             if row and row[1] and len(row[1]) > 300:
                 resumes[f"13_latest_user_app{row[0]}"] = row[1]
                 return resumes
@@ -380,10 +381,10 @@ def load_corpus_resumes() -> dict[str, str]:
     runs = REPO / "data" / "artifacts" / "runs.sqlite3"
     if runs.exists():
         try:
-            con = sqlite3.connect(runs)
-            rows = con.execute(
-                "SELECT session, result_json FROM runs WHERE status='done' ORDER BY updated_at DESC LIMIT 10"
-            ).fetchall()
+            with contextlib.closing(sqlite3.connect(runs)) as con:
+                rows = con.execute(
+                    "SELECT session, result_json FROM runs WHERE status='done' ORDER BY updated_at DESC LIMIT 10"
+                ).fetchall()
             for sess, rj in rows:
                 if not rj:
                     continue

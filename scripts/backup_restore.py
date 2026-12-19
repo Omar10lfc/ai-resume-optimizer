@@ -76,7 +76,7 @@ def backup(out_dir: Path | None) -> int:
             src.close()
             dst.close()
         manifest["stores"][name] = {
-            "backup": str(dest),
+            "backup": dest.name,
             "path": str(path),
             "schema_version": db_schema_version(dest),
         }
@@ -96,16 +96,25 @@ def restore(backup_dir: Path, force: bool) -> int:
     if not manifest_path.exists():
         raise SystemExit(f"No manifest.json in {backup_dir}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    for name, info in sorted(manifest["stores"].items()):
-        src = backup_dir / info["backup"]
-        dest = Path(info["path"])
-        if not src.exists():
-            print(f"  missing in backup (skipped): {src}")
+    current_stores = dict(_stores())
+    items = sorted(manifest["stores"].items())
+    resolved: list[tuple[str, Path, Path]] = []
+    missing: list[str] = []
+    for name, info in items:
+        backup_name = Path(info["backup"]).name
+        src = backup_dir / backup_name
+        if not backup_name or backup_name in (".", "..") or not src.is_file():
+            missing.append(str(src))
             continue
+        resolved.append((name, src, current_stores.get(name, Path(info["path"]))))
+    if missing:
+        raise SystemExit(f"Missing backup file(s): {', '.join(missing)}")
+    for _, _, dest in resolved:
         if dest.exists() and not force:
             raise SystemExit(
                 f"{dest} exists. Stop the app and restore over it, or pass "
                 "--force to overwrite live data.")
+    for name, src, dest in resolved:
         dest.parent.mkdir(parents=True, exist_ok=True)
         for suffix in ("", "-wal", "-shm"):
             stale = Path(str(dest) + suffix)

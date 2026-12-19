@@ -138,3 +138,51 @@ def test_extension_sources_and_docs_rebranded():
     )
     assert "Canto" in build_script
     assert "Job Application Optimizer" not in build_script
+    assert "'favicon.svg'" in build_script or '"favicon.svg"' in build_script
+
+
+def test_linkedin_smoke_checklist_rebranded():
+    smoke = (ROOT / "extension" / "store" / "LINKEDIN_SMOKE.md").read_text(
+        encoding="utf-8"
+    )
+    for expected in (
+        "Canto",
+        "Craft in Canto",
+        "Clipped from",
+        "Resume sheet",
+        "Cover letter",
+        "Interview guide",
+        "Fit & details",
+        "Canto settings",
+        "Backend offline (check URL or run server)",
+    ):
+        assert expected in smoke, expected
+    for forbidden in (
+        "Optimize Resume",
+        "Imported Job Posting",
+        "\u2014",
+        " \u2013 ",
+    ):
+        assert forbidden not in smoke, forbidden
+    assert scan_prohibited_terms(smoke) == []
+
+
+def test_content_script_uses_single_writer_and_no_dead_get_active_job():
+    content_ts = (ROOT / "extension" / "src" / "content.ts").read_text(
+        encoding="utf-8"
+    )
+    assert "GET_ACTIVE_JOB" not in content_ts
+    assert "pendingScrapedJob" not in content_ts
+    assert "injectTimer" in content_ts
+    assert "latestJob" in content_ts
+
+
+def test_privacy_policy_reflects_erasure_and_click_only_capture():
+    privacy = (ROOT / "extension" / "store" / "privacy_policy.md").read_text(
+        encoding="utf-8"
+    )
+    assert "or trigger capture from the side panel" not in privacy
+    assert "cantoActiveJob` is not cleared" not in privacy
+    assert "\u2014" not in privacy
+    assert " \u2013 " not in privacy
+    assert scan_prohibited_terms(privacy) == []

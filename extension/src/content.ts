@@ -15,6 +15,8 @@ const IDLE_BUTTON_HTML = `
 `;
 
 let resetTimer: number | null = null;
+let injectTimer: number | null = null;
+let latestJob: ScrapedJob | null = null;
 let dismissedForUrl: string | null = null;
 
 function ensureStyles() {
@@ -119,7 +121,7 @@ function setFeedbackState(container: HTMLElement, btn: HTMLButtonElement, label:
   }, 2500);
 }
 
-function injectTriggerButton(job: ScrapedJob) {
+function injectTriggerButton() {
   if (document.getElementById(CONTAINER_ID) || !document.body) return;
   ensureStyles();
 
@@ -144,26 +146,29 @@ function injectTriggerButton(job: ScrapedJob) {
   });
 
   btn.addEventListener("click", () => {
-    const freshJob = scrapeCurrentPage() || job;
-
-    // 1. Store in chrome.storage so side panel can read it on mount
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ pendingScrapedJob: freshJob });
+    const freshJob = scrapeCurrentPage() || (latestJob?.url === window.location.href ? latestJob : null);
+    if (!freshJob) {
+      removeTriggerContainer();
+      return;
     }
 
-    // 2. Broadcast to background service worker and open side panel
+    // Broadcast to background service worker (single storage writer) and open side panel
     if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage(
-        { type: "JOB_EXTRACTED", job: freshJob },
-        (response?: { ok?: boolean; opened?: boolean }) => {
-          const runtimeErr = chrome.runtime.lastError;
-          if (!runtimeErr && response?.opened) {
-            setFeedbackState(container, btn, "Opening Canto...", "#14533E");
-          } else {
-            setFeedbackState(container, btn, "Captured. Open Canto side panel", "#14533E");
-          }
-        },
-      );
+      try {
+        chrome.runtime.sendMessage(
+          { type: "JOB_EXTRACTED", job: freshJob },
+          (response?: { ok?: boolean; opened?: boolean }) => {
+            const runtimeErr = chrome.runtime.lastError;
+            if (!runtimeErr && response?.opened) {
+              setFeedbackState(container, btn, "Opening Canto...", "#14533E");
+            } else {
+              setFeedbackState(container, btn, "Captured. Open Canto side panel", "#14533E");
+            }
+          },
+        );
+      } catch {
+        setFeedbackState(container, btn, "Reload page to reconnect Canto", "#14533E");
+      }
     } else {
       setFeedbackState(container, btn, "Captured. Open Canto side panel", "#14533E");
     }
@@ -186,8 +191,10 @@ function checkAndInject() {
 
   const job = scrapeCurrentPage();
   if (job && job.description.length > 200) {
-    injectTriggerButton(job);
+    latestJob = job;
+    injectTriggerButton();
   } else {
+    latestJob = null;
     removeTriggerContainer();
   }
 }
@@ -206,7 +213,15 @@ function scheduleSpaUrlCheck(delayMs = 450) {
     urlPollTimer = null;
     if (window.location.href !== lastUrl) {
       lastUrl = window.location.href;
-      window.setTimeout(checkAndInject, 600);
+      latestJob = null;
+      removeTriggerContainer();
+      if (injectTimer !== null) {
+        window.clearTimeout(injectTimer);
+      }
+      injectTimer = window.setTimeout(() => {
+        injectTimer = null;
+        checkAndInject();
+      }, 600);
     }
   }, delayMs);
 }
@@ -219,14 +234,4 @@ if (document.body) {
     scheduleSpaUrlCheck(450);
   });
   observer.observe(document.body, { childList: true, subtree: true });
-}
-
-// Listen for direct queries from the side panel
-if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-  chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-    if (request.type === "GET_ACTIVE_JOB") {
-      const job = scrapeCurrentPage();
-      sendResponse({ ok: !!job, job });
-    }
-  });
 }

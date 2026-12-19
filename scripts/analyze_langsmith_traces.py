@@ -15,6 +15,7 @@ Usage:
 """
 
 import json
+import os
 import statistics
 import sys
 from collections import defaultdict
@@ -85,23 +86,36 @@ def _fmt_ts(value: str | None) -> str:
     return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def analyze(runs: list[dict]) -> str:
+def _project_label() -> str:
+    meta_file = OUT_DIR / "meta.json"
+    if meta_file.exists():
+        try:
+            name = json.loads(meta_file.read_text(encoding="utf-8")).get("project_name")
+            if name:
+                return str(name)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return os.environ.get("LANGCHAIN_PROJECT", "resume-optimizer")
+
+
+def analyze(runs: list[dict], project_name: str | None = None) -> str:
     traces: dict[str, list[dict]] = defaultdict(list)
     for run in runs:
         traces[run.get("trace_id") or run["id"]].append(run)
 
     starts = [t for r in runs if (t := _parse_ts(r.get("start_time")))]
     span = (max(starts) - min(starts)) if starts else None
-    error_runs = [r for r in runs if (r.get("status") or "").lower() == "ERROR".lower()]
+    error_runs = [r for r in runs if (r.get("status") or "").lower() == "error"]
     llm_runs = [r for r in runs if r.get("run_type") == "LLM"]
     tokens_total = sum(r.get("total_tokens") or 0 for r in llm_runs)
     prompt_total = sum(r.get("prompt_tokens") or 0 for r in llm_runs)
     completion_total = sum(r.get("completion_tokens") or 0 for r in llm_runs)
+    label = project_name or _project_label()
 
     lines = [
         "# LangSmith trace analysis report",
         "",
-        f"**Project:** resume-optimizer"
+        f"**Project:** {label}"
         f"  \n**Span:** {_fmt_ts(runs[0].get('start_time')) if runs else '-'}"
         f" -> {_fmt_ts(max(runs, key=lambda r: r.get('start_time') or '').get('start_time')) if runs else '-'}"
         f"  \n**Wall-clock covered:** {span.total_seconds() / 3600:.1f} h" if span else "",
@@ -125,7 +139,7 @@ def analyze(runs: list[dict]) -> str:
     for name, group in sorted(by_name.items(), key=lambda kv: -len(kv[1])):
         kind = group[0].get("run_type") or "-"
         latencies = [r.get("latency_seconds") or 0.0 for r in group]
-        errors = sum(1 for r in group if r.get("status") == "ERROR")
+        errors = sum(1 for r in group if (r.get("status") or "").lower() == "error")
         lines.append(f"| `{name}` | {kind} | {len(group)} | {errors} | "
                      f"{statistics.median(latencies) or 0:.2f} | "
                      f"{_percentile(latencies, 0.95):.2f} |")
@@ -153,7 +167,7 @@ def analyze(runs: list[dict]) -> str:
     trace_rows = []
     for tid, group in traces.items():
         first = min(group, key=lambda r: r.get("start_time") or "")
-        last_ends = max((_parse_ts(r.get("end_time")) for r in group if r.get("end_time")),
+        last_ends = max((t for r in group if (t := _parse_ts(r.get("end_time"))) is not None),
                         default=None)
         wall = (last_ends - _parse_ts(first.get("start_time"))).total_seconds() \
             if last_ends and _parse_ts(first.get("start_time")) else None

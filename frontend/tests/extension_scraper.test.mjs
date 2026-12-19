@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
+import { createServer } from "vite";
 
 import {
   SITE_RULES,
@@ -169,15 +171,103 @@ test("generic fallback needs a meaningful text block", () => {
   assert.equal(extractGenericJob(), null);
 });
 
-test("generic fallback skips non-matching LinkedIn feed URLs", () => {
+test("known job board non-job URLs return null instead of generic fallback", () => {
+  for (const url of [
+    "https://www.linkedin.com/feed/",
+    "https://www.linkedin.com/messaging/",
+    "https://www.linkedin.com/in/someone/",
+    "https://www.indeed.com/",
+    "https://www.workday.com/",
+  ]) {
+    installDom({
+      url,
+      title: "Job Board",
+      selectors: { article: LONG_TEXT },
+    });
+    assert.equal(scrapeCurrentPage(), null, url);
+  }
+});
+
+test("site rule with upsell-only description returns null and falls through to generic fallback", () => {
   installDom({
-    url: "https://www.linkedin.com/feed/",
-    title: "LinkedIn",
-    selectors: { article: LONG_TEXT },
+    url: "https://www.linkedin.com/jobs/view/123",
+    title: "Fallback Co - Intern",
+    selectors: {
+      ".jobs-description__content":
+        "Job search faster with Premium.\nAccess company insights like strategic priorities.",
+      article: LONG_TEXT,
+    },
   });
   const job = scrapeCurrentPage();
   assert.equal(job.source, "Generic Web Scraper");
-  assert.equal(job.url, "https://www.linkedin.com/feed/");
+  assert.equal(job.description, LONG_TEXT.trim());
+
+  installDom({
+    url: "https://www.linkedin.com/jobs/view/123",
+    title: "Empty Upsell",
+    selectors: {
+      ".jobs-description__content": "Job search faster with Premium.",
+    },
+  });
+  assert.equal(scrapeCurrentPage(), null);
+});
+
+test("whitespace-only company node falls back after trimming", () => {
+  installDom({
+    url: "https://boards.greenhouse.io/acme/jobs/123",
+    selectors: {
+      "h1.app-title": "\n  \t  ",
+      ".company-name": "\n  ",
+      "#content": "Own Python services.",
+    },
+  });
+  const job = scrapeCurrentPage();
+  assert.equal(job.title, "Target Role");
+  assert.equal(job.company, "Company");
+});
+
+test("Ashby handles hyphenated role titles when extracting company", () => {
+  installDom({
+    url: "https://jobs.ashbyhq.com/acme/123",
+    title: "Full-Stack Engineer - Acme",
+    selectors: {
+      h1: "Full-Stack Engineer",
+      "div._description_": "Build web systems.",
+    },
+  });
+  assert.equal(scrapeCurrentPage().company, "Acme");
+
+  installDom({
+    url: "https://jobs.ashbyhq.com/acme/124",
+    title: "Full-Stack Engineer",
+    selectors: {
+      h1: "Full-Stack Engineer",
+      "div._description_": "Build web systems.",
+    },
+  });
+  assert.equal(scrapeCurrentPage().company, "Company");
+});
+
+test("Workday falls back to myworkdayjobs hostname tenant when title lacks a separator", () => {
+  installDom({
+    url: "https://acme.myworkdayjobs.com/en-US/careers/job/123",
+    title: "Full-Stack Engineer",
+    selectors: {
+      '[data-automation-id="jobPostingHeader"]': "Full-Stack Engineer",
+      '[data-automation-id="jobPostingDescription"]': "Build internal platforms.",
+    },
+  });
+  assert.equal(scrapeCurrentPage().company, "acme");
+
+  installDom({
+    url: "https://www.workday.com/en-us/company/careers/job/123",
+    title: "",
+    selectors: {
+      '[data-automation-id="jobPostingHeader"]': "Full-Stack Engineer",
+      '[data-automation-id="jobPostingDescription"]': "Build internal platforms.",
+    },
+  });
+  assert.equal(scrapeCurrentPage().company, "Company");
 });
 
 test("site rules strip promotional footers from scraped descriptions", () => {
@@ -189,4 +279,157 @@ test("site rules strip promotional footers from scraped descriptions", () => {
   });
   const description = scrapeCurrentPage().description;
   assert.equal(description, "Own Python services.");
+});
+
+test("content script clears stale job on SPA navigation and survives invalidated extension context", async () => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+    chrome: globalThis.chrome,
+  };
+
+  let nextTimerId = 1;
+  const timers = new Map();
+  const listeners = new Map();
+  const elementsById = new Map();
+  const sentMessages = [];
+  let currentUrl = "https://www.linkedin.com/jobs/view/111";
+  let currentDesc = LONG_TEXT;
+  let sendMessageThrows = false;
+
+  const makeMockNode = (tag) => {
+    const attrs = new Map();
+    const handlers = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      title: "",
+      textContent: "",
+      innerHTML: "",
+      style: { backgroundColor: "" },
+      isConnected: true,
+      children: [],
+      setAttribute(name, value) {
+        attrs.set(name, String(value));
+      },
+      getAttribute(name) {
+        return attrs.get(name) ?? null;
+      },
+      addEventListener(type, fn) {
+        handlers.set(type, fn);
+      },
+      click() {
+        handlers.get("click")?.();
+      },
+      appendChild(child) {
+        this.children.push(child);
+        if (child.id) elementsById.set(child.id, child);
+        return child;
+      },
+      remove() {
+        this.isConnected = false;
+        if (this.id) elementsById.delete(this.id);
+      },
+    };
+    return node;
+  };
+
+  globalThis.window = {
+    location: {
+      get href() {
+        return currentUrl;
+      },
+    },
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+  };
+  globalThis.document = {
+    title: "Staff Engineer - Acme",
+    head: makeMockNode("head"),
+    body: makeMockNode("body"),
+    documentElement: makeMockNode("html"),
+    createElement: makeMockNode,
+    getElementById: (id) => elementsById.get(id) ?? null,
+    querySelector: (selector) => {
+      if (selector === ".job-details-jobs-unified-top-card__job-title") return el("Staff Engineer");
+      if (selector === ".job-details-jobs-unified-top-card__company-name") return el("Acme");
+      if (selector === ".jobs-description__content" && currentDesc) return el(currentDesc);
+      return null;
+    },
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+  };
+  globalThis.chrome = {
+    runtime: {
+      lastError: null,
+      sendMessage(msg, cb) {
+        if (sendMessageThrows) {
+          throw new Error("Extension context invalidated.");
+        }
+        sentMessages.push(msg);
+        cb?.({ ok: true, opened: true });
+      },
+    },
+  };
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true, fs: { allow: [path.resolve("..")] } },
+    appType: "custom",
+    logLevel: "silent",
+  });
+
+  try {
+    await vite.ssrLoadModule(path.resolve("../extension/src/content.ts"));
+
+    // Run initial checkAndInject timer (1500ms) so the pill injects on Job A.
+    const initialTimer = [...timers.entries()].find(([, t]) => t.ms === 1500);
+    assert.ok(initialTimer, "expected initial checkAndInject timer");
+    timers.delete(initialTimer[0]);
+    initialTimer[1].fn();
+
+    const containerA = elementsById.get("canto-trigger-container");
+    assert.ok(containerA, "expected trigger container to be injected on Job A");
+    const triggerBtnA = containerA.children.find((c) => c.id === "canto-trigger-btn");
+    assert.ok(triggerBtnA);
+
+    // Invalidated extension context on click must not throw and must show reconnect feedback.
+    sendMessageThrows = true;
+    assert.doesNotThrow(() => triggerBtnA.click());
+    assert.match(triggerBtnA.textContent, /reload/i);
+    assert.equal(sentMessages.length, 0);
+
+    // Navigate SPA to Job B where description is gone; URL poll must remove pill immediately
+    // and clicking the detached old button must NOT send Job A's cached latestJob.
+    sendMessageThrows = false;
+    currentUrl = "https://www.linkedin.com/jobs/view/222";
+    currentDesc = "";
+    listeners.get("popstate")?.();
+    const urlPoll = [...timers.entries()].find(([, t]) => t.ms === 100);
+    assert.ok(urlPoll, "expected popstate url poll timer");
+    timers.delete(urlPoll[0]);
+    urlPoll[1].fn();
+
+    assert.equal(elementsById.get("canto-trigger-container"), undefined);
+    triggerBtnA.click();
+    assert.equal(sentMessages.length, 0);
+  } finally {
+    await vite.close();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
 });

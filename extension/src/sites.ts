@@ -27,6 +27,40 @@ function cleanText(text: string | null | undefined): string {
     .trim();
 }
 
+const KNOWN_BOARD_HOSTS = [
+  "linkedin.com",
+  "indeed.com",
+  "greenhouse.io",
+  "lever.co",
+  "workday.com",
+  "myworkdayjobs.com",
+  "ashbyhq.com",
+] as const;
+
+const TITLE_SPLIT_RE = /\s+[-|–@]\s+/;
+
+function isKnownBoardHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return KNOWN_BOARD_HOSTS.some((board) => host === board || host.endsWith(`.${board}`));
+  } catch {
+    return false;
+  }
+}
+
+function splitTitleParts(): string[] {
+  return document.title.split(TITLE_SPLIT_RE).map(cleanText).filter(Boolean);
+}
+
+function extractDescription(elem: Element | null): string | null {
+  // Strip LinkedIn upsell / promotional footers before treating empty text as missing.
+  const description = cleanText(elem?.textContent)
+    .replace(/Job search faster with Premium[\s\S]*/i, "")
+    .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
+    .trim();
+  return description || null;
+}
+
 export const SITE_RULES: SiteRule[] = [
   // 1. LinkedIn
   {
@@ -54,19 +88,13 @@ export const SITE_RULES: SiteRule[] = [
         document.querySelector(".job-details-jobs-unified-top-card__bullet") ||
         document.querySelector(".jobs-unified-top-card__bullet");
 
-      let description = cleanText(descElem?.textContent || "");
+      const description = extractDescription(descElem);
       if (!description) return null;
 
-      // Strip LinkedIn upsell / promotional footers
-      description = description
-        .replace(/Job search faster with Premium[\s\S]*/i, "")
-        .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
-        .trim();
-
       return {
-        title: cleanText(titleElem?.textContent || "Target Role"),
-        company: cleanText(companyElem?.textContent || "Hiring Company"),
-        location: cleanText(locationElem?.textContent || ""),
+        title: cleanText(titleElem?.textContent) || "Target Role",
+        company: cleanText(companyElem?.textContent) || "Hiring Company",
+        location: cleanText(locationElem?.textContent),
         description,
         url: window.location.href,
         source: "LinkedIn",
@@ -93,18 +121,12 @@ export const SITE_RULES: SiteRule[] = [
         document.querySelector(".body") ||
         document.querySelector("#app-body");
 
-      let description = cleanText(descElem?.textContent || "");
+      const description = extractDescription(descElem);
       if (!description) return null;
 
-      // Strip LinkedIn upsell / promotional footers
-      description = description
-        .replace(/Job search faster with Premium[\s\S]*/i, "")
-        .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
-        .trim();
-
       return {
-        title: cleanText(titleElem?.textContent || "Target Role"),
-        company: cleanText(companyElem?.textContent || "Company"),
+        title: cleanText(titleElem?.textContent) || "Target Role",
+        company: cleanText(companyElem?.textContent) || "Company",
         description,
         url: window.location.href,
         source: "Greenhouse",
@@ -122,25 +144,18 @@ export const SITE_RULES: SiteRule[] = [
         document.querySelector("h2");
 
       const companyElem = document.querySelector(".main-header-logo img");
-      const company = companyElem?.getAttribute("alt") || "Company";
 
       const descElem =
         document.querySelector(".posting-page") ||
         document.querySelector(".section-page") ||
         document.querySelector(".content");
 
-      let description = cleanText(descElem?.textContent || "");
+      const description = extractDescription(descElem);
       if (!description) return null;
 
-      // Strip LinkedIn upsell / promotional footers
-      description = description
-        .replace(/Job search faster with Premium[\s\S]*/i, "")
-        .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
-        .trim();
-
       return {
-        title: cleanText(titleElem?.textContent || "Target Role"),
-        company: cleanText(company),
+        title: cleanText(titleElem?.textContent) || "Target Role",
+        company: cleanText(companyElem?.getAttribute("alt")) || "Company",
         description,
         url: window.location.href,
         source: "Lever",
@@ -151,7 +166,7 @@ export const SITE_RULES: SiteRule[] = [
   // 4. Indeed
   {
     name: "Indeed",
-    matches: (url) => url.includes("indeed.com"),
+    matches: (url) => /indeed\.com\/(?:m\/)?(?:viewjob|jobs|rc\/clk|cmp\/[^/]+\/jobs)/i.test(url),
     extract: () => {
       const titleElem =
         document.querySelector("h1.jobsearch-JobInfoHeader-title") ||
@@ -165,18 +180,12 @@ export const SITE_RULES: SiteRule[] = [
         document.querySelector("#jobDescriptionText") ||
         document.querySelector(".jobsearch-jobDescriptionText");
 
-      let description = cleanText(descElem?.textContent || "");
+      const description = extractDescription(descElem);
       if (!description) return null;
 
-      // Strip LinkedIn upsell / promotional footers
-      description = description
-        .replace(/Job search faster with Premium[\s\S]*/i, "")
-        .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
-        .trim();
-
       return {
-        title: cleanText(titleElem?.textContent || "Target Role"),
-        company: cleanText(companyElem?.textContent || "Company"),
+        title: cleanText(titleElem?.textContent) || "Target Role",
+        company: cleanText(companyElem?.textContent) || "Company",
         description,
         url: window.location.href,
         source: "Indeed",
@@ -187,7 +196,7 @@ export const SITE_RULES: SiteRule[] = [
   // 5. Workday
   {
     name: "Workday",
-    matches: (url) => url.includes("workday.com") || url.includes("myworkdayjobs.com"),
+    matches: (url) => url.includes("myworkdayjobs.com") || /workday\.com\/.*jobs?/i.test(url),
     extract: () => {
       const titleElem =
         document.querySelector('[data-automation-id="jobPostingHeader"]') ||
@@ -197,18 +206,22 @@ export const SITE_RULES: SiteRule[] = [
         document.querySelector('[data-automation-id="jobPostingDescription"]') ||
         document.querySelector(".GWTCKEditor-Disabled");
 
-      let description = cleanText(descElem?.textContent || "");
+      const description = extractDescription(descElem);
       if (!description) return null;
 
-      // Strip LinkedIn upsell / promotional footers
-      description = description
-        .replace(/Job search faster with Premium[\s\S]*/i, "")
-        .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
-        .trim();
+      const titleParts = splitTitleParts();
+      let host = "";
+      try {
+        host = new URL(window.location.href).hostname.toLowerCase();
+      } catch {
+        // Invalid URL; fall back to title or default label.
+      }
+      const tenant = host.endsWith(".myworkdayjobs.com") ? host.split(".")[0] : "";
+      const company = (titleParts.length > 1 ? titleParts[0] : tenant || titleParts[0]) || "Company";
 
       return {
-        title: cleanText(titleElem?.textContent || "Target Role"),
-        company: cleanText(document.title.split("-")[0] || "Company"),
+        title: cleanText(titleElem?.textContent) || "Target Role",
+        company,
         description,
         url: window.location.href,
         source: "Workday",
@@ -226,18 +239,15 @@ export const SITE_RULES: SiteRule[] = [
         document.querySelector("div._description_") ||
         document.querySelector("div[class*='description']");
 
-      let description = cleanText(descElem?.textContent || "");
+      const description = extractDescription(descElem);
       if (!description) return null;
 
-      // Strip LinkedIn upsell / promotional footers
-      description = description
-        .replace(/Job search faster with Premium[\s\S]*/i, "")
-        .replace(/Access company insights like strategic priorities[\s\S]*/i, "")
-        .trim();
+      const titleParts = splitTitleParts();
+      const company = (titleParts.length > 1 ? titleParts.at(-1) : "") || "Company";
 
       return {
-        title: cleanText(titleElem?.textContent || "Target Role"),
-        company: cleanText(document.title.split("-")[1] || "Company"),
+        title: cleanText(titleElem?.textContent) || "Target Role",
+        company,
         description,
         url: window.location.href,
         source: "Ashby",
@@ -261,13 +271,13 @@ export function extractGenericJob(): ScrapedJob | null {
 
   for (const candidate of candidates) {
     if (candidate) {
-      const text = cleanText(candidate.textContent || "");
+      const text = cleanText(candidate.textContent);
       // Meaningful job description threshold (at least 300 characters)
       if (text.length > 300) {
         const titleElem = document.querySelector("h1") || document.querySelector("h2");
         return {
-          title: cleanText(titleElem?.textContent || document.title),
-          company: cleanText(document.title.split(/[-|–]/)[0] || "Hiring Company"),
+          title: cleanText(titleElem?.textContent) || cleanText(document.title),
+          company: cleanText(document.title.split(/[-|–]/)[0]) || "Hiring Company",
           description: text,
           url: window.location.href,
           source: "Generic Web Scraper",
@@ -284,11 +294,16 @@ export function extractGenericJob(): ScrapedJob | null {
  */
 export function scrapeCurrentPage(): ScrapedJob | null {
   const currentUrl = window.location.href;
+  let matchedRule = false;
   for (const rule of SITE_RULES) {
     if (rule.matches(currentUrl)) {
+      matchedRule = true;
       const job = rule.extract();
       if (job) return job;
     }
+  }
+  if (!matchedRule && isKnownBoardHost(currentUrl)) {
+    return null;
   }
   return extractGenericJob();
 }

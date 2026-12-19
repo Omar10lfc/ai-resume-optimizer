@@ -13,8 +13,8 @@
 #     data/profile.sqlite3, artifacts/runs.sqlite3, checkpoints/). The
 #     container user is non-root (uid 1000 by default; override with
 #     HOST_UID/HOST_GID or chown ./data to match).
-#   - Health check: GET /api/v1/health (requires auth when APP_AUTH_* is
-#     set - extend the healthcheck with -u user:pass or add a token).
+#   - Health check: GET /api/v1/health (sends Basic Auth automatically when
+#     APP_AUTH_* is set).
 #   - APP_BIND_HOST is exported into the container; server/app.py uses it
 #     for the startup warning when APP_AUTH_* is unset on a non-local bind.
 
@@ -40,7 +40,7 @@ services:
       # is unset and this address is non-local.
       - APP_BIND_HOST=0.0.0.0
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      test: ["CMD", "python", "-c", "import base64, os, urllib.request; req = urllib.request.Request('http://localhost:8000/api/v1/health'); u = os.environ.get('APP_AUTH_USERNAME', ''); p = os.environ.get('APP_AUTH_PASSWORD', ''); u and p and req.add_header('Authorization', 'Basic ' + base64.b64encode(f'{u}:{p}'.encode('utf-8')).decode('ascii')); urllib.request.urlopen(req)"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -23,10 +23,13 @@ no token spend — pure LangSmith API reads).
 import asyncio
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -48,19 +51,6 @@ _SELECTS_FULL = [
 _SELECTS_MID = [f for f in _SELECTS_FULL
                 if f not in ("EVENTS", "FEEDBACK_STATS", "FIRST_TOKEN_TIME")]
 _SELECTS_CORE = [f for f in _SELECTS_MID if f not in ("LATENCY_SECONDS", "TAGS")]
-
-
-def _load_dotenv() -> None:
-    """Sets LANGCHAIN_* / GROQ_* variables from the repo .env (never printed)."""
-    env_file = ROOT / ".env"
-    if not env_file.exists():
-        return
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"'))
 
 
 def _iso(value) -> str | None:
@@ -190,8 +180,9 @@ async def _fetch_all_runs(client, project_id: str) -> list:
     return list(collected.values())
 
 
-def main(project_name: str) -> None:
-    _load_dotenv()
+def main(project_name: str | None = None) -> None:
+    load_dotenv(ROOT / ".env")
+    project_name = project_name or os.environ.get("LANGCHAIN_PROJECT") or "resume-optimizer"
     if not os.environ.get("LANGCHAIN_API_KEY"):
         raise SystemExit("LANGCHAIN_API_KEY not set (env or .env) - cannot export.")
 
@@ -207,9 +198,10 @@ def main(project_name: str) -> None:
             project = client.read_project(project_name=project_name)
         if project is None:
             raise SystemExit(f"Project '{project_name}' not found on LangSmith.")
-        return await _fetch_all_runs(client, str(project.id))
+        project_id = str(project.id)
+        return await _fetch_all_runs(client, project_id), project_id
 
-    raw_runs = asyncio.run(_async_main())
+    raw_runs, project_id = asyncio.run(_async_main())
     records = [run_to_record(run) for run in raw_runs]
     records.sort(key=lambda r: (r["start_time"] or "", r["dotted_order"] or ""))
 
@@ -227,16 +219,16 @@ def main(project_name: str) -> None:
         tid = tree["run"]["trace_id"] or tree["run"]["id"]
         short = str(tid)[:8]
         date = (tree["run"]["start_time"] or "")[:10]
-        outline = (tree["run"]["name"] or "run").replace(" ", "-")
+        outline = re.sub(r"[^A-Za-z0-9._-]+", "-", tree["run"]["name"] or "run").strip(".-") or "trace"
         path = traces_dir / f"trace-{short}-{date}-{outline}.json"
         path.write_text(json.dumps(tree, ensure_ascii=False, indent=2, default=str),
                         encoding="utf-8")
 
-    named_errors = [r for r in records if r["status"] == "ERROR"]
+    named_errors = [r for r in records if (r.get("status") or "").lower() == "error"]
     meta = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "project_name": project_name,
-        "project_id": None,
+        "project_id": project_id,
         "runs": len(records),
         "traces": len(trees),
         "llm_runs": sum(1 for r in records if r["run_type"] == "LLM"),
@@ -257,4 +249,4 @@ def main(project_name: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else PROJECT_NAME_DEFAULT)
+    main(sys.argv[1] if len(sys.argv) > 1 else None)

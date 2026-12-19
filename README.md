@@ -1,6 +1,6 @@
-# AI Resume Optimizer Agent
+# Canto
 
-A sophisticated **Agentic AI Workflow** that optimizes resumes for specific job descriptions using a multi-stage pipeline with self-correction capabilities. Built with LangGraph for orchestration and GPT-OSS 120B via Groq for high-quality, low-cost inference — with automatic model fallback for reliability. `LLM_PROVIDER` selects the chat-model family: Groq (default), OpenAI, Anthropic, or any OpenAI-compatible endpoint (`LLM_BASE_URL`: local Ollama/LM Studio, OpenRouter, ...) as a drop-in provider alternative.
+A LangGraph-based resume, cover letter, and interview prep workspace with a React 19 + Vite frontend, a FastAPI SSE backend, and a Chrome MV3 side panel extension. Built on GPT-OSS 120B via Groq by default, with automatic model fallback within the active provider. `LLM_PROVIDER` selects the chat-model family: Groq (default), OpenAI, Anthropic, or any OpenAI-compatible endpoint (`LLM_BASE_URL`: local Ollama, LM Studio, or OpenRouter).
 
 ![Architecture Diagram](agent_diagram.png)
 
@@ -30,7 +30,7 @@ A sophisticated **Agentic AI Workflow** that optimizes resumes for specific job 
 | **Orchestration** | [LangGraph](https://langchain-ai.github.io/langgraph/) — Cyclic State Graph with conditional edges |
 | **LLM** | `openai/gpt-oss-120b` via [Groq API](https://console.groq.com/) (default `LLM_PROVIDER=groq`) — with automatic fallback to `gpt-oss-20b` and `qwen/qwen3.8-27b`; `LLM_PROVIDER=openai` / `anthropic` select those SDKs natively (`gpt-4.1` / `claude-sonnet-4-5` tier defaults); `LLM_PROVIDER=openai-compatible` + `LLM_BASE_URL` points at any OpenAI-wire endpoint (local Ollama/LM Studio work key-free) |
 | **Fast LLM** | fallback-tier model of the configured provider (Groq: `openai/gpt-oss-20b`) — used for cover letter & interview prep (speed-optimized, latency reduced ~30-50%) |
-| **Interface** | React 19 + Vite SPA (Tailwind v4, Phosphor icons) over a FastAPI SSE API - legacy Gradio UI still in `app.py` |
+| **Interface** | React 19 + Vite SPA (Tailwind v4, Phosphor icons) over a FastAPI SSE API, plus a Chrome MV3 side panel extension |
 | **Data Processing** | `PyPDF` + `python-docx` (document parsing) + hardened `urllib` fetching (domain allowlist, public-IP check, bounded redirects & size) for URL scraping |
 | **Validation** | Pydantic — Structured LLM output for reliable scoring |
 | **PDF/DOCX Engine** | Resume rendered via **LaTeX** (`pdflatex` → PDF, `pandoc` → DOCX) from a bundled Jake Gutierrez template; cover letter uses `xhtml2pdf` — graceful fallback to HTML→PDF when pdflatex is absent |
@@ -160,18 +160,6 @@ cd frontend && npm install && npm run build:extension
 
 Load unpacked in Chrome from `extension/` (or `extension/dist/`) via `chrome://extensions` with Developer mode enabled. Details in [extension/README.md](extension/README.md).
 
-**Legacy - Gradio UI** (still fully wired, superseded by the frontend):
-
-```bash
-python app.py
-```
-
-The app will open at `http://127.0.0.1:7860`. If LangSmith is configured, you'll see:
-```
-[LangSmith] Tracing enabled — project: resume-optimizer
-[Models] Primary: openai/gpt-oss-120b | Fast: openai/gpt-oss-20b | Emergency: llama-3.1-8b-instant
-```
-
 ### 4. Use the App
 
 1. **Paste a Job Description** (text or URL)
@@ -218,21 +206,9 @@ Where the app stores things (all under `data/`, which is gitignored):
 
 ---
 
-## ☁️ Deploy to Hugging Face Spaces
+## Deploy with Docker or a single container
 
-> These steps deploy the **legacy Gradio `app.py`** (the Space currently serves it). The FastAPI + frontend path targets a single-container deploy (uvicorn serving the built frontend) — tracked in the roadmap.
-
-1. Create a new **Gradio** Space on [huggingface.co/new-space](https://huggingface.co/new-space)
-2. Push your code to the Space repository
-3. Add your API keys as **Secrets** (Settings → Repository Secrets):
-   - `GROQ_API_KEY`
-   - `LANGCHAIN_TRACING_V2` = `true`
-   - `LANGCHAIN_ENDPOINT` = `https://api.smith.langchain.com`
-   - `LANGCHAIN_API_KEY`
-   - `LANGCHAIN_PROJECT` = `resume-optimizer`
-4. The Space will auto-build and deploy
-
-> **Note:** You do NOT need a Hugging Face token for this — Secrets work like environment variables inside the Space.
+Canto ships as a single container (`Dockerfile` builds `frontend/dist` with Node 22 and serves both the SPA and FastAPI API via uvicorn). For cloud hosts that accept a Dockerfile, deploy this repo directly with `GROQ_API_KEY` set and `APP_AUTH_USERNAME`/`APP_AUTH_PASSWORD` configured for public exposure. The legacy Gradio `app.py` entrypoint has been removed.
 
 ---
 
@@ -303,8 +279,8 @@ In a test run, the agent handled a "Junior" resume applying for a Data Scientist
 | **Smart Truncation** | Text is truncated at word boundaries instead of mid-word, improving prompt quality |
 | **Error Recovery** | Structured output failures gracefully flag and proceed instead of crashing or retrying pointlessly |
 | **Selective Fallbacks** | Model failover triggers only on transient errors (rate limits, outages); auth errors fail fast instead of burning doomed calls |
-| **Queue System** | `demo.queue(max_size=5)` prevents concurrent request overload on Groq's free tier |
-| **Pipeline Concurrency Stays At One** | `server/app.py::_RUN_LOCK` serializes pipeline runs today, and the BYO-key holder in `agent/llms._ACTIVE_GROQ_KEY` is process-global; until the lock accepts per-request keys, keep uvicorn/Gunicorn workers at 1 so that serialization guarantee still holds |
+| **Queue System** | `server/app.py` caps pending pipeline waiters at `_QUEUE_MAX = 5` to prevent concurrent overload on Groq's free tier |
+| **Pipeline Concurrency Stays At One** | `server/app.py::_RUN_LOCK` serializes pipeline runs, and per-request BYO key context runs inside `agent/llm_gateway.py`; keep uvicorn/Gunicorn workers at 1 so that serialization guarantee still holds |
 | **Per-Request Output Dirs** | Each run writes PDFs to its own UUID folder under the temp root — no cross-user file collisions |
 | **Streaming Status Updates** | `agent_app.stream(stream_mode="updates")` surfaces per-node progress to the UI — no polling, no WebSocket overhead |
 | **Checkpoint-Based Sessions** | Documents loaded once per session (loader → scanner → interrupt); resumes don't re-parse the PDF on every Step 2 run |
@@ -315,18 +291,17 @@ In a test run, the agent handled a "Junior" resume applying for a Data Scientist
 ## Project Structure
 
 ```
-├── app.py                    # Legacy Gradio web interface (superseded by the frontend below)
-├── server/                   # FastAPI layer - the app's API server (SSE pipeline for any client)
-│   ├── app.py                #   /api/v1/step1 | step2 (SSE), /api/v1/health, /api/v1/applications (BB1 history), run-artifact regeneration (PB2), artifact downloads, auth, queue
-│   ├── runners.py            #   Framework-agnostic two-step runners (Gradio-faithful queue/interrupt semantics)
-│   ├── run_store.py          #   MR3 durable runs ledger (SQLite, 24h retention, reattach + recovery)
-│   └── profile_store.py      #   BB1 persistent application history (SQLite, pair-deduped, auto-recorded)
-├── frontend/                 # React 19 + Vite SPA (Tailwind v4, Phosphor) - streaming timeline, results tabs
+├── server/                   # FastAPI API server (SSE pipeline + static SPA serving)
+│   ├── app.py                #   /api/v1/step1 | step2 (SSE), /api/v1/health, /api/v1/applications, proof items, artifact downloads, auth, queue
+│   ├── runners.py            #   Framework-agnostic two-step runners (queue and interrupt semantics)
+│   └── workspace_store.py    #   SQLite persistence for runs ledger, idempotency keys, application history, and Proof Vault
+├── frontend/                 # React 19 + Vite SPA (Tailwind v4, Phosphor) and extension build script
+├── extension/                # Chrome MV3 side panel extension (content script, background worker, store docs)
 ├── agent/                    # Core agent package
 │   ├── __init__.py           #   Public API exports
 │   ├── config.py             #   Environment setup, model constants, output dirs, retention cleanup
 │   ├── tracing.py            #   LangSmith PII redaction & TRACE_CALLBACKS
-│   ├── llms.py               #   LLM factory functions + 3 pre-configured instances (strict/creative/fast)
+│   ├── llm_gateway.py        #   Provider dispatch, LLM factories, health checks, and fallback ladder
 │   ├── state.py              #   AgentState, ReviewOutput, SemanticVerdict, SYSTEM_GUARDRAIL
 │   ├── helpers.py            #   safe_print, truncate, ASCII/PDF cleaning, hallucination filter
 │   ├── ats.py                #   Full ATS engine (keyword extraction, stemming, tiers, scoring, _job_brief)
@@ -1320,33 +1295,33 @@ The second half of the production-readiness fix closes the gap the reviewer sani
 
 ## Production Architecture & Reliability
 
-To ensure robust 24/7 cloud deployments (Hugging Face Spaces, Docker containers, multi-worker clusters), the pipeline includes key production hardening measures:
+For self-hosted Docker or single-container deployments, the pipeline includes the following reliability controls:
 
 ### 1. Automated CI/CD Testing (`.github/workflows/ci.yml`)
-* **Why it's needed:** Multi-agent workflows with PDF compiling and ATS regex parsers are vulnerable to silent regressions during model swaps or dependency updates.
-* **Impact:** Every `push` and `pull_request` to `main` automatically runs the full 191-test suite on `ubuntu-latest` (Python **3.11 and 3.12** matrix) with LaTeX compilers pre-installed, gated by `pytest-cov` at a **84% coverage floor** (measured at 85% for `agent` + `app` + `server`) — extraction or pipeline regressions fail in CI before they ever reach traces.
+* **Why it's needed:** Multi-agent workflows with PDF compilation, ATS regex parsers, a React SPA, and a Chrome extension are prone to silent regressions during refactors or dependency updates.
+* **Impact:** Every `push` and `pull_request` to `main` runs the Python suite on `ubuntu-latest` (Python **3.11 and 3.12**) with TeX Live and Chrome Stable installed, gated by `pytest-cov` at an **84% coverage floor** across `agent` and `server`. A parallel `frontend` job runs on Node 22: `npm ci`, `npm run lint`, `npm run build`, `npm run typecheck:extension`, `node --experimental-strip-types --test tests/*.test.mjs`, `npm run build:extension`, and the Latin-only 2-file `.woff2` check across both `dist/assets` and `extension/dist/assets`.
 
 ### 2. Continuous Background Disk Cleaner (`start_background_cleanup`)
-* **Why it's needed:** In continuous production environments, per-request output directories (`tempfile/resume_optimizer_output/<uuid>`) quietly accumulate PDFs, `.tex` source files, and temporary artifacts. Startup-only cleanups leave disks vulnerable to running out of space during weeks of continuous uptime.
-* **Impact:** A lightweight background daemon thread runs every 6 hours (configurable via `CLEANUP_INTERVAL_SECONDS`) to purge request directories older than the retention window (`OUTPUT_RETENTION_HOURS = 24`), completely eliminating storage leaks without blocking request handlers or needing external cron services.
+* **Why it's needed:** Over long uptimes, per-request output directories (`data/artifacts/<uuid>`) and uploads accumulate PDFs, `.tex` source files, and temporary artifacts. Startup-only cleanups do not bound disk growth on continuously running processes.
+* **Impact:** A background daemon thread runs every 6 hours (configurable via `CLEANUP_INTERVAL_SECONDS`) to purge request directories older than the retention window (`OUTPUT_RETENTION_HOURS = 24`) without blocking request handlers or needing external cron jobs.
 
-### 3. Pluggable Checkpoint Persistence (`_create_checkpointer`)
-* **Why it's needed:** The Human-in-the-Loop breakpoint parks between Step 1 (scan) and Step 2 (resume). In horizontal, multi-worker setups (e.g. Gunicorn/Uvicorn with multiple processes), Worker 1 might execute the scan, but Worker 2 receives the resume call. In-memory checkpoints fail across processes or during container restarts.
-* **Impact:** Supports pluggable SQLite persistence (`CHECKPOINTER_DB_PATH="checkpoints.sqlite"`) so session state survives server restarts and worker handoffs, while cleanly falling back to zero-config `MemorySaver()` for development and tests.
+### 3. Durable Checkpoint Persistence (`_create_checkpointer`)
+* **Why it's needed:** The human-in-the-loop breakpoint parks between Step 1 (scan) and Step 2 (resume). In-memory checkpoints lose parked step state across server restarts.
+* **Impact:** `CHECKPOINTER_DB_PATH` defaults on at `data/checkpoints/checkpoints.sqlite3` so session state survives restarts. Set `CHECKPOINTER_DB_PATH=off` (or `none`/`memory`) to restore the in-memory `MemorySaver()` (used in tests).
 
 ### 4. Concurrency Guardrails & Isolation
-* **Why it's needed:** Multiple users optimizing resumes concurrently can exhaust API quotas or collide on file system writes.
-* **Impact:** 
-  - `demo.queue(max_size=5, default_concurrency_limit=1)` serializes LLM pipelines to protect against Groq rate limits.
-  - Per-request UUID isolation guarantees that LaTeX compiles in temporary directories never collide or leak between users.
-  - 3-tier model fallback (`PRIMARY_MODEL` $\rightarrow$ `FALLBACK_MODEL` $\rightarrow$ `EMERGENCY_MODEL`) protects against transient Groq provider outages.
+* **Why it's needed:** Concurrent pipeline runs can exhaust provider quotas or collide on file writes.
+* **Impact:**
+  - `server/app.py` serializes runs with `_RUN_LOCK` and bounds waiting requests at `_QUEUE_MAX = 5` to protect provider rate limits.
+  - Per-request UUID directories under `data/artifacts/` isolate LaTeX and HTML compiles across runs.
+  - A 3-tier model fallback ladder (`PRIMARY_MODEL` -> `FALLBACK_MODEL` -> `EMERGENCY_MODEL`) covers transient provider outages within the configured vendor.
 
 ### Next Steps (Roadmap)
- 
-1. **Interactive Resume Diff & Comparison View**: Side-by-side viewer in the web UI highlighting added technical skills and rewritten bullet points, alongside before/after ATS score comparison.
+
+1. **Interactive Resume Diff & Comparison View** *(SHIPPED in `DiffView.tsx`)*: Side-by-side viewer in the web UI highlighting added technical skills and rewritten bullets alongside before/after ATS score comparison.
 2. **Advanced ATS Diagnostics & Google XYZ Bullet Impact Scorer**: Categorized hard vs. soft skill breakdown and Google XYZ formula audit (`Accomplished [X] as measured by [Y] by doing [Z]`) with active verb recommendations.
-3. **Multi-Provider LLM & Local Model Support** *(SHIPPED — MR5 `LLM_BASE_URL`, round 15 `LLM_PROVIDER`)*: `LLM_PROVIDER=groq | openai | anthropic | openai-compatible` dispatches through `init_chat_model` with per-provider tier defaults, key-field/timeout-field wiring, health endpoints/headers/consoles, and retryables — the 3-tier fallback ladder stays within one vendor; `LLM_BASE_URL` + `openai-compatible` remains the key-free local Ollama/LM Studio path (the PII-on-device posture). See the "Session - Nov 15 2026" section.
-4. **Multi-language support**: per-language stopwords/stemmers (Snowball covers ~15 languages) + prompt language parameter.
+3. **Multi-Provider LLM & Local Model Support** *(SHIPPED via `LLM_BASE_URL` and `LLM_PROVIDER`)*: `LLM_PROVIDER=groq | openai | anthropic | openai-compatible` dispatches through `init_chat_model` with per-provider tier defaults, key-field and timeout wiring, health checks, and retryables. The 3-tier fallback ladder stays within one vendor; `LLM_BASE_URL` with `openai-compatible` supports local Ollama or LM Studio servers without an API key.
+4. **Multi-language support**: Per-language stopwords and stemmers (Snowball covers ~15 languages) plus a prompt language parameter.
 
 ---
 

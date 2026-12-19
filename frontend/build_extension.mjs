@@ -92,7 +92,7 @@ if (existsSync(iconsSrc)) {
 
 // 6. Mirror compiled files to extension root so selecting either 'extension' or 'extension/dist' succeeds
 const extensionRoot = path.resolve(rootDir, 'extension');
-const filesToMirror = ['background.js', 'content.js', 'sidepanel.html', 'index.html'];
+const filesToMirror = ['background.js', 'content.js', 'sidepanel.html', 'index.html', 'favicon.svg'];
 for (const f of filesToMirror) {
   const src = path.join(outDir, f);
   if (existsSync(src)) {
