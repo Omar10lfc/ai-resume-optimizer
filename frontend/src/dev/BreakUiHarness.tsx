@@ -52,7 +52,11 @@ function readInitialUrlState(): {
   return { mode, space, dir, settingsOpen };
 }
 
-function writeUrlParam(key: "data" | "space", value: string, defaultValue: string) {
+function writeUrlParam(
+  key: "data" | "space" | "settings",
+  value: string,
+  defaultValue: string,
+) {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
   if (value === defaultValue) {
@@ -120,9 +124,9 @@ const FixtureView: React.FC<{
   space: WorkspaceSpace;
   onSelectSpace: (space: WorkspaceSpace) => void;
   dir: "rtl" | undefined;
-  initialSettingsOpen: boolean;
-}> = ({ mode, fixture, space, onSelectSpace, dir, initialSettingsOpen }) => {
-  const [settingsOpen, setSettingsOpen] = useState<boolean>(initialSettingsOpen);
+  settingsOpen: boolean;
+  onSetSettingsOpen: (open: boolean) => void;
+}> = ({ mode, fixture, space, onSelectSpace, dir, settingsOpen, onSetSettingsOpen }) => {
   const [jobMode, setJobMode] = useState<"text" | "url">(fixture.jobMode);
   const [jobText, setJobText] = useState<string>(fixture.jobText);
   const [jobUrl, setJobUrl] = useState<string>(fixture.jobUrl);
@@ -508,7 +512,7 @@ const FixtureView: React.FC<{
         activeSpace={space}
         onSelectSpace={onSelectSpace}
         onReset={space === "craft" ? noop : undefined}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => onSetSettingsOpen(true)}
         isProcessing={false}
         journeyCount={activeChapterCount}
         vaultCount={vaultCount}
@@ -610,7 +614,7 @@ const FixtureView: React.FC<{
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
       <SettingsModal
         isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => onSetSettingsOpen(false)}
         onSettingsSaved={noop}
       />
     </div>
@@ -621,6 +625,7 @@ export const BreakUiHarness: React.FC = () => {
   const [initial] = useState(readInitialUrlState);
   const [mode, setMode] = useState<BreakMode>(initial.mode);
   const [space, setSpace] = useState<WorkspaceSpace>(initial.space);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(initial.settingsOpen);
 
   const selectMode = (next: BreakMode) => {
     setMode(next);
@@ -630,6 +635,11 @@ export const BreakUiHarness: React.FC = () => {
   const selectSpace = useCallback((next: WorkspaceSpace) => {
     setSpace(next);
     writeUrlParam("space", next, "craft");
+  }, []);
+
+  const selectSettingsOpen = useCallback((next: boolean) => {
+    setSettingsOpen(next);
+    writeUrlParam("settings", next ? "1" : "0", "0");
   }, []);
 
   return (
@@ -644,7 +654,8 @@ export const BreakUiHarness: React.FC = () => {
           space={space}
           onSelectSpace={selectSpace}
           dir={initial.dir}
-          initialSettingsOpen={initial.settingsOpen}
+          settingsOpen={settingsOpen}
+          onSetSettingsOpen={selectSettingsOpen}
         />
       )}
 

@@ -138,7 +138,6 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
             strokeDasharray={`${arc} ${C - arc}`}
             /* rotate dash start from 3 o'clock to 12 o'clock; matches polarToPoint */
             transform="rotate(-90 50 50)"
-            className="transition-[stroke-dasharray] duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
           />
         </svg>
         {/* threshold notch at 80 (the server's pass mark) */}

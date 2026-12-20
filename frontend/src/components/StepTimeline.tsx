@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { CheckCircle, CircleNotch, Circle, WarningCircle, Clock } from "@phosphor-icons/react";
 import type { PipelineStage } from "../types";
 
@@ -58,44 +58,58 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
   lastEventAt,
   failedNode,
 }) => {
-  const [now, setNow] = useState(() => Date.now());
   const [idleExpanded, setIdleExpanded] = useState(false);
   const [doneExpanded, setDoneExpanded] = useState(false);
-  const runStartRef = useRef<number | null>(null);
-  const [runStart, setRunStart] = useState<number | null>(null);
-  const [lastDuration, setLastDuration] = useState<number | null>(null);
-
-  // Timer window: from run start to done/failure — resets when the stage changes.
-  useEffect(() => {
-    if (stage === "step1_running" || stage === "step2_running") {
-      if (runStartRef.current === null) {
-        runStartRef.current = Date.now();
-        setRunStart(runStartRef.current);
-      }
-      const t = setInterval(() => setNow(Date.now()), 1000);
-      return () => clearInterval(t);
-    }
-    // leaving the running phase: freeze the total so the done view can show it
-    if (runStartRef.current !== null) {
-      setLastDuration(Date.now() - runStartRef.current);
-    }
-    runStartRef.current = null;
-    setRunStart(null);
-  }, [stage]);
-
   const isRunning = stage === "step1_running" || stage === "step2_running";
+  const [timer, setTimer] = useState<{
+    now: number;
+    runStart: number | null;
+    lastDuration: number | null;
+  }>(() => ({
+    now: Date.now(),
+    runStart: null,
+    lastDuration: null,
+  }));
+
+  // Timer window: from run start to done/failure, resetting when isRunning changes.
+  useEffect(() => {
+    if (!isRunning) return;
+    const startedAt = Date.now();
+    let active = true;
+    const tick = () => {
+      if (!active) return;
+      setTimer((prev) => ({
+        now: Date.now(),
+        runStart: prev.runStart ?? startedAt,
+        lastDuration: prev.lastDuration,
+      }));
+    };
+    const initId = setTimeout(tick, 0);
+    const intervalId = setInterval(tick, 1000);
+    return () => {
+      active = false;
+      clearTimeout(initId);
+      clearInterval(intervalId);
+      const finishedAt = Date.now();
+      setTimer((prev) => ({
+        now: finishedAt,
+        runStart: null,
+        lastDuration: Math.max(0, finishedAt - (prev.runStart ?? startedAt)),
+      }));
+    };
+  }, [isRunning]);
+
   const elapsed = isRunning
-    ? runStart !== null
-      ? now - runStart
+    ? timer.runStart !== null
+      ? Math.max(0, timer.now - timer.runStart)
       : 0
     : null;
-
-  const stale =
-    stage === "step1_running" || stage === "step2_running"
-      ? lastEventAt !== null && now - lastEventAt > STALE_MS
-      : false;
+  const lastDuration = timer.lastDuration;
+  const stale = isRunning
+    ? lastEventAt !== null && timer.now - lastEventAt > STALE_MS
+    : false;
   // `stale` is checked after the running-phase gate; when a run finishes the
-  // banner disappears with it — never a stale nag on a done screen.
+  // banner disappears with it, never leaving a stale nag on a done screen.
 
   // Progress is derived from the node arrival log (server truth), NOT from
   // prose-sniffing status messages. The LAST arrival is the running node;

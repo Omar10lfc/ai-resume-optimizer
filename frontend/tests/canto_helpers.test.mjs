@@ -2210,6 +2210,7 @@ test("ScoreGauge, Markdown, PrivacyTermsPage, and Header enforce runtime guards 
     assert.doesNotMatch(missingScoreHtml, /(?<!\d)0 percent/);
     assert.ok(missingScoreHtml.includes("presentation quality unavailable"));
     assert.match(missingScoreHtml, /color:var\(--info\)[^>]*>--<\/span>/);
+    assert.equal(missingScoreHtml.includes("transition-[stroke-dasharray]"), false);
 
     const mdMod = await vite.ssrLoadModule("/src/components/Markdown.tsx");
     const mdHtml = renderToStaticMarkup(
@@ -2326,6 +2327,8 @@ test("StepTimeline and DiffView avoid font-mono, em dashes, and prohibited prose
     assertCleanProse(diffHtml, "DiffView SSR");
 
     const timelineSrc = fs.readFileSync(path.resolve("src/components/StepTimeline.tsx"), "utf-8");
+    assert.equal(timelineSrc.includes("runStartRef"), false);
+    assert.equal(timelineSrc.includes("setRunStart("), false);
     const diffSrc = fs.readFileSync(path.resolve("src/components/DiffView.tsx"), "utf-8");
     assert.equal(timelineSrc.includes("font-mono"), false);
     assert.equal(diffSrc.includes("font-mono"), false);
@@ -2398,7 +2401,9 @@ test("breakFixtures demo/huge and BreakUiHarness satisfy typography, tabpanel, s
   assert.ok(harnessSrc.includes("aria-labelledby={`space-tab-${space}`}"));
   assert.ok(harnessSrc.includes('import { SettingsModal } from "../components/SettingsModal";'));
   assert.ok(harnessSrc.includes('params.get("settings") === "1"'));
-  assert.ok(harnessSrc.includes("onOpenSettings={() => setSettingsOpen(true)}"));
+  assert.ok(harnessSrc.includes('writeUrlParam("settings"'));
+  assert.ok(harnessSrc.includes("onOpenSettings={() => onSetSettingsOpen(true)}"));
+  assert.ok(harnessSrc.includes("onClose={() => onSetSettingsOpen(false)}"));
   assert.ok(harnessSrc.includes("<SettingsModal"));
   assert.ok(harnessSrc.includes("onSettingsSaved={noop}"));
   assert.ok(harnessSrc.includes("onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}"));
