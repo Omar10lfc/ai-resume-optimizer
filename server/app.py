@@ -301,13 +301,13 @@ def _build_license_status(
         if license_key_override is not None
         else (_client_license_key(request) or "")
     )
-    if key and (force_validate or cfg.required):
+    if key:
         check = validate_polar_license_key(key, config=cfg)
         return {
             "required": cfg.required,
             "environment": cfg.environment,
             "organization_id": cfg.organization_id,
-            "unlocked": check.valid,
+            "unlocked": check.valid if (force_validate or cfg.required) else True,
             "status": check.status,
             "message": check.message,
             "display_key": check.display_key,
@@ -354,16 +354,18 @@ def _build_license_status(
     }
 
 
-def _enforce_step2_license(request: Request) -> Callable[[], None] | None:
-    """Gate Step 2 compute when POLAR_LICENSE_REQUIRED is enabled."""
+def _enforce_step2_license(
+    request: Request,
+) -> tuple[Callable[[], None] | None, Callable[[], None] | None]:
+    """Gate Step 2 compute with atomic trial reservations when license enforcement is on."""
     cfg = load_polar_config()
     if not cfg.required:
-        return None
+        return None, None
     key = _client_license_key(request)
     if key:
         check = validate_polar_license_key(key, config=cfg)
         if check.valid:
-            return None
+            return None, None
         if check.status == "upstream_error":
             raise APIHTTPException(
                 HTTP_503_SERVICE_UNAVAILABLE,
@@ -379,8 +381,11 @@ def _enforce_step2_license(request: Request) -> Callable[[], None] | None:
         )
     trial_id = _client_trial_id(request)
     tracker = default_trial_tracker()
-    if tracker.remaining(trial_id, cfg.trial_runs_limit) > 0:
-        return lambda: tracker.record_run(trial_id)
+    if tracker.reserve(trial_id, cfg.trial_runs_limit):
+        return (
+            lambda: tracker.commit_reservation(trial_id),
+            lambda: tracker.release_reservation(trial_id),
+        )
     raise APIHTTPException(
         HTTP_402_PAYMENT_REQUIRED,
         "Your free trial runs are used. Enter a Polar license key in Settings or get a lifetime license.",
@@ -470,6 +475,7 @@ def _wrapped_pipeline(
     terminal_event: str | None = None,
     stream_state: dict[str, Any] | None = None,
     on_terminal: Callable[[], None] | None = None,
+    on_release: Callable[[], None] | None = None,
 ):
     """Queues one pipeline run, updates optional idempotency record, and cleans temp uploads.
 
@@ -536,6 +542,8 @@ def _wrapped_pipeline(
         if stream_state is not None:
             with stream_state["lock"]:
                 stream_state["cleaned"] = True
+        if on_release is not None and not terminal_notified:
+            on_release()
         if idempotency_key and store is not None and not terminal_recorded:
             store.mark_idempotency_unknown(
                 idempotency_key,
@@ -554,6 +562,7 @@ def _pipeline_streaming_response(
     idempotency_key: str | None,
     terminal_event: str,
     on_terminal: Callable[[], None] | None = None,
+    on_release: Callable[[], None] | None = None,
 ) -> StreamingResponse:
     stream_lock = threading.Lock()
     stream_state: dict[str, Any] = {"cleaned": False, "lock": stream_lock}
@@ -563,6 +572,8 @@ def _pipeline_streaming_response(
             if stream_state["cleaned"]:
                 return
             stream_state["cleaned"] = True
+        if on_release is not None:
+            on_release()
         if idempotency_key:
             default_workspace_store().mark_idempotency_unknown(
                 idempotency_key,
@@ -578,6 +589,7 @@ def _pipeline_streaming_response(
             terminal_event=terminal_event,
             stream_state=stream_state,
             on_terminal=on_terminal,
+            on_release=on_release,
         ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
@@ -889,7 +901,6 @@ def create_app() -> FastAPI:
         idem_claimed = False
         try:
             session = _safeguard_session(session)
-            on_trial_consumed = _enforce_step2_license(request)
             if idem_key:
                 req_hash = _hash_step_request(
                     "step1",
@@ -975,6 +986,9 @@ def create_app() -> FastAPI:
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
         idem_claimed = False
+        on_trial_consumed: Callable[[], None] | None = None
+        on_trial_released: Callable[[], None] | None = None
+        license_rejected = False
         try:
             # Item 8: HTTP-edge cap on the step-2 notes text.
             if len(notes or "") > agent_config.MAX_NOTES_CHARS:
@@ -1011,7 +1025,6 @@ def create_app() -> FastAPI:
                     code="VALIDATION_ERROR",
                 )
             session = _safeguard_session(session)
-            on_trial_consumed = _enforce_step2_license(request)
             if idem_key:
                 step2_hash_fields: dict[str, Any] = {
                     "job_description": job_description,
@@ -1038,6 +1051,11 @@ def create_app() -> FastAPI:
                 if replay is not None:
                     return replay
                 idem_claimed = True
+            try:
+                on_trial_consumed, on_trial_released = _enforce_step2_license(request)
+            except APIHTTPException:
+                license_rejected = True
+                raise
             step2_params = inspect.signature(runners.stream_step2).parameters
             accepts_varkw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in step2_params.values()
@@ -1058,10 +1076,15 @@ def create_app() -> FastAPI:
                                        resume_theme=resume_theme,
                                        **stream_kwargs)
         except BaseException:
+            if on_trial_released is not None:
+                on_trial_released()
             if idem_claimed and idem_key:
-                default_workspace_store().fail_idempotency_key(
-                    idem_key, "Request setup failed."
-                )
+                if license_rejected:
+                    default_workspace_store().release_idempotency_key(idem_key)
+                else:
+                    default_workspace_store().fail_idempotency_key(
+                        idem_key, "Request setup failed."
+                    )
             _cleanup_paths(temp)
             raise
         return _pipeline_streaming_response(
@@ -1070,6 +1093,7 @@ def create_app() -> FastAPI:
             idempotency_key=idem_key,
             terminal_event="result",
             on_terminal=on_trial_consumed,
+            on_release=on_trial_released,
         )
 
     @app.get("/api/v1/artifacts/{session}/{kind}")

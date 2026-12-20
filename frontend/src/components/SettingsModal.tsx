@@ -100,16 +100,22 @@ const SettingsDialog: FC<{
   const firstInputRef = useRef<HTMLInputElement>(null);
   const pointerInteractionRef = useRef(false);
   const unmountedRef = useRef(false);
+  const licenseKeyRef = useRef("");
 
   const saveTimerRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const eraseDoneTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    licenseKeyRef.current = settings.licenseKey;
+  }, [settings.licenseKey]);
+
+  useEffect(() => {
     let active = true;
     void getSettings().then((loaded) => {
       if (!active) return;
       setSettings(loaded);
+      licenseKeyRef.current = loaded.licenseKey;
       void fetchLicenseStatus(loaded).then((status) => {
         if (active && status) setLicenseStatus(status);
       });
@@ -164,13 +170,13 @@ const SettingsDialog: FC<{
     setLicenseError(null);
     try {
       const status = await validateLicenseKey(trimmed, settings);
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || licenseKeyRef.current.trim() !== trimmed) return;
       setLicenseStatus(status);
       if (status.unlocked && status.status === "granted") {
-        await saveSettings({ ...settings, licenseKey: trimmed });
+        await saveSettings({ licenseKey: trimmed });
       }
     } catch (err) {
-      if (!unmountedRef.current) {
+      if (!unmountedRef.current && licenseKeyRef.current.trim() === trimmed) {
         setLicenseError(err instanceof Error ? err.message : "Could not verify license key.");
       }
     } finally {
@@ -417,12 +423,12 @@ const SettingsDialog: FC<{
                   {licenseBusy ? "Checking..." : "Verify key"}
                 </button>
               </div>
+              {licenseError && (
+                <p role="alert" className="text-xs text-danger leading-relaxed">
+                  {licenseError}
+                </p>
+              )}
               <div aria-live="polite" className="space-y-1.5">
-                {licenseError && (
-                  <p role="alert" className="text-xs text-danger leading-relaxed">
-                    {licenseError}
-                  </p>
-                )}
                 {!licenseError && licenseStatus && (licenseStatus.required || licenseStatus.status !== "not_required") && (
                   <p
                     className={`text-xs leading-relaxed tabular-nums ${
@@ -449,6 +455,7 @@ const SettingsDialog: FC<{
                     className="text-accent font-medium underline underline-offset-2 min-h-6 inline-flex items-center"
                   >
                     Get a lifetime license
+                    <span className="sr-only"> (opens in a new tab)</span>
                   </a>
                 )}
               </div>

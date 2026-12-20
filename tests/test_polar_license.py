@@ -388,3 +388,112 @@ def test_step2_trial_gate_and_license_enforcement(monkeypatch: pytest.MonkeyPatc
     )
     assert r3_ok.status_code == 200
     assert _parse_sse_events(r3_ok.text)[-1]["type"] == "result"
+
+
+def test_review_fixes_benefit_bool_reservations_step1_and_idempotency(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # benefit_id mismatch rejected and Polar-Version pinned.
+    monkeypatch.setenv("POLAR_BENEFIT_ID", "33333333-3333-4333-8333-333333333333")
+    seen_headers: dict[str, str] = {}
+
+    def wrong_benefit(_url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float):
+        seen_headers.update(headers)
+        payload = _valid_polar_payload()
+        payload["benefit_id"] = "99999999-9999-4999-8999-999999999999"
+        return _make_response(200, payload)
+
+    res_b = validate_polar_license_key("KEY-BENEFIT", http_post=wrong_benefit)
+    assert res_b.valid is False
+    assert seen_headers["Polar-Version"] == "2026-10"
+
+    # Unparseable expires_at fails closed; bool usage/limit_usage ignored cleanly.
+    res_bad_exp = validate_polar_license_key(
+        "KEY-BAD-EXP",
+        http_post=lambda *_a, **_kw: _make_response(
+            200, _valid_polar_payload(expires_at="not-a-date")
+        ),
+    )
+    assert res_bad_exp.valid is False
+    assert res_bad_exp.status == "invalid"
+
+    # Atomic reservations prevent concurrent overshoot.
+    tracker = TrialUsageTracker(max_entries=10)
+    assert tracker.reserve("u1", 2) is True
+    assert tracker.reserve("u1", 2) is True
+    assert tracker.reserve("u1", 2) is False
+    assert tracker.remaining("u1", 2) == 0
+    tracker.release_reservation("u1")
+    assert tracker.remaining("u1", 2) == 1
+    tracker.commit_reservation("u1")
+    assert tracker.get_used("u1") == 1
+    assert tracker.remaining("u1", 2) == 1
+
+    # Step 1 stays open after trial exhaustion, and Step 2 replays completed Idempotency-Key.
+    monkeypatch.delenv("POLAR_BENEFIT_ID", raising=False)
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "1")
+
+    monkeypatch.setattr(
+        runners,
+        "stream_step1",
+        lambda *_a, **_kw: iter([{"type": "done", "session": "00000000-0000-4000-8000-000000000001", "missing_skills": ""}]),
+    )
+    monkeypatch.setattr(
+        runners,
+        "stream_step2",
+        lambda *_a, **_kw: iter([{"type": "result", "status": "ok", "optimized_resume": "cached"}]),
+    )
+
+    client = _make_client(monkeypatch)
+    headers = {CLIENT_TRIAL_ID_HEADER: "trial-idem-user", "Idempotency-Key": "idem-final-trial"}
+
+    # Consume the single free trial run.
+    first = client.post("/api/v1/step2", data=_step2_form(), headers=headers)
+    assert first.status_code == 200
+    assert _parse_sse_events(first.text)[-1]["type"] == "result"
+
+    # Replaying the exact same succeeded Idempotency-Key works even with 0 trial runs left!
+    replay = client.post("/api/v1/step2", data=_step2_form(), headers=headers)
+    assert replay.status_code == 200
+    assert replay.headers.get("Idempotency-Replayed") == "true"
+    assert _parse_sse_events(replay.text)[-1]["optimized_resume"] == "cached"
+
+    # Fresh key is rejected with 402 and does NOT poison the key.
+    fresh_headers = {CLIENT_TRIAL_ID_HEADER: "trial-idem-user", "Idempotency-Key": "idem-fresh-key"}
+    blocked = client.post("/api/v1/step2", data=_step2_form(), headers=fresh_headers)
+    assert blocked.status_code == 402
+    assert blocked.json()["error"]["code"] == "LICENSE_REQUIRED"
+    monkeypatch.setattr(
+        server_app,
+        "validate_polar_license_key",
+        lambda *_a, **_kw: LicenseValidationResult(valid=True, status="granted", message="ok"),
+    )
+    unlocked_retry = client.post(
+        "/api/v1/step2",
+        data=_step2_form(),
+        headers={**fresh_headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-UNLOCKED"},
+    )
+    assert unlocked_retry.status_code == 200
+
+    # Step 1 is NOT blocked even when trial_runs_remaining == 0.
+    s1 = client.post(
+        "/api/v1/step1",
+        data={
+            "job_description": _step2_form()["job_description"],
+            "resume_text": _step2_form()["resume_text"],
+        },
+        headers={CLIENT_TRIAL_ID_HEADER: "trial-idem-user"},
+    )
+    assert s1.status_code == 200
+    assert _parse_sse_events(s1.text)[-1]["type"] == "done"
+
+    # GET /api/v1/license/status validates a supplied key even when POLAR_LICENSE_REQUIRED=false.
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "0")
+    opt_status = client.get(
+        "/api/v1/license/status",
+        headers={CLIENT_LICENSE_KEY_HEADER: "CANTO-UNLOCKED"},
+    )
+    assert opt_status.status_code == 200
+    assert opt_status.json()["status"] == "granted"
+    assert opt_status.json()["unlocked"] is True

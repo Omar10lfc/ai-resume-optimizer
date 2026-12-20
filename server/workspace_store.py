@@ -795,6 +795,17 @@ class WorkspaceStore:
     def mark_idempotency_unknown(self, key: str, error_message: str) -> None:
         self._update_idempotency_state(key, "unknown", error_message=error_message)
 
+    def release_idempotency_key(self, key: str) -> None:
+        """Delete an in-progress claim abandoned before pipeline execution started."""
+
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "DELETE FROM idempotency_keys WHERE key = ? AND state = 'in_progress'",
+                (key,),
+            )
+
+        self._runs_write_tx(_op, label="[Idempotency] release", fatal=False)
+
     # ------------------------------------------------------------------
     # Persistent application history & submitted-materials archive
     # ------------------------------------------------------------------

@@ -820,13 +820,19 @@ export async function validateLicenseKey(
     throw new ApiError(400, "INVALID_INPUT", "Enter a Polar license key to verify it.");
   }
   const { baseUrl, headers } = await getRequestConfig(settingsOverride);
+  delete headers["X-Canto-License-Key"];
   const res = await fetch(`${baseUrl}/api/v1/license/validate`, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ license_key: trimmed }),
   });
   if (!res.ok) throw await parseApiError(res);
-  const data: unknown = await res.json();
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected license response.");
+  }
   if (!isRecord(data) || typeof data.unlocked !== "boolean") {
     throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected license response.");
   }

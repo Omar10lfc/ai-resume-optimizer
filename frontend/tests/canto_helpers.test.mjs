@@ -2472,7 +2472,8 @@ test("Polar license error classification, API headers, and SettingsModal control
     });
     assert.equal(status.unlocked, true);
     assert.equal(captured[0].url, "http://127.0.0.1:8000/api/v1/license/validate");
-    assert.equal(captured[0].headers["X-Canto-License-Key"], "CANTO-TEST-KEY");
+    assert.equal(captured[0].headers["X-Canto-License-Key"], undefined);
+    assert.deepEqual(JSON.parse(captured[0].body), { license_key: "CANTO-TEST-KEY" });
     const statusGet = await apiMod.fetchLicenseStatus({
       backendUrl: "http://127.0.0.1:8000",
       appAuthUser: "",
@@ -2482,6 +2483,7 @@ test("Polar license error classification, API headers, and SettingsModal control
     });
     assert.equal(statusGet?.display_key, "CANTO-****-OK");
     assert.equal(captured[1].url, "http://127.0.0.1:8000/api/v1/license/status");
+    assert.equal(captured[1].headers["X-Canto-License-Key"], "CANTO-TEST-KEY");
   } finally {
     globalThis.fetch = prevFetch;
   }
@@ -2489,6 +2491,9 @@ test("Polar license error classification, API headers, and SettingsModal control
   const settingsSrc = fs.readFileSync(path.resolve("src/components/SettingsModal.tsx"), "utf-8");
   assert.ok(settingsSrc.includes("Canto license key (optional)"));
   assert.ok(settingsSrc.includes("Verify key"));
+  assert.ok(settingsSrc.includes("saveSettings({ licenseKey: trimmed })"));
+  assert.ok(settingsSrc.includes("licenseKeyRef.current.trim() !== trimmed"));
+  assert.ok(settingsSrc.includes("(opens in a new tab)"));
   assert.ok(settingsSrc.includes("/^https:\\/\\//i.test(licenseStatus.checkout_url)"));
   assert.ok(settingsSrc.includes("Get a lifetime license"));
   assert.equal(settingsSrc.includes("\u2014"), false);

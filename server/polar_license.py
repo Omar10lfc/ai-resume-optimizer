@@ -75,11 +75,18 @@ def _sanitize_checkout_url(raw: str) -> str | None:
     candidate = (raw or "").strip()
     if not candidate or len(candidate) > 512:
         return None
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        return None
     try:
         parsed = urlparse(candidate)
     except ValueError:
         return None
-    if parsed.scheme.lower() != "https" or not parsed.netloc:
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         return None
     return candidate
 
@@ -236,7 +243,7 @@ def validate_polar_license_key(
         )
 
     cache_key = _hash_digest(
-        (cfg.environment, cfg.organization_id, cfg.benefit_id or "", trimmed)
+        (cfg.environment, cfg.organization_id.lower(), (cfg.benefit_id or "").lower(), trimmed)
     )
     if cfg.cache_ttl_seconds > 0:
         cached = _LICENSE_CACHE.get(cache_key)
@@ -244,7 +251,10 @@ def validate_polar_license_key(
             return cached
 
     base_url = POLAR_API_BASES[cfg.environment]
-    headers: dict[str, str] = {"Content-Type": "application/json"}
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Polar-Version": "2026-10",
+    }
     if cfg.access_token:
         url = f"{base_url}/v1/license-keys/validate"
         headers["Authorization"] = f"Bearer {cfg.access_token}"
@@ -321,7 +331,8 @@ def validate_polar_license_key(
             message="Polar returned an invalid response payload.",
         )
 
-    if data.get("organization_id") != cfg.organization_id:
+    resp_org = str(data.get("organization_id") or "").strip().lower()
+    if resp_org != cfg.organization_id.strip().lower():
         result = LicenseValidationResult(
             valid=False,
             status="invalid",
@@ -329,6 +340,17 @@ def validate_polar_license_key(
         )
         _LICENSE_CACHE.set(cache_key, result, cfg.cache_ttl_seconds)
         return result
+
+    if cfg.benefit_id:
+        resp_benefit = str(data.get("benefit_id") or "").strip().lower()
+        if resp_benefit != cfg.benefit_id.strip().lower():
+            result = LicenseValidationResult(
+                valid=False,
+                status="invalid",
+                message="This license key is not valid for this Canto license benefit.",
+            )
+            _LICENSE_CACHE.set(cache_key, result, cfg.cache_ttl_seconds)
+            return result
 
     status_value = str(data.get("status") or "").strip().lower()
     if status_value != "granted":
@@ -341,9 +363,18 @@ def validate_polar_license_key(
         return result
 
     raw_expires = data.get("expires_at")
-    expires_dt = _parse_iso_utc(raw_expires)
     expires_str = raw_expires if isinstance(raw_expires, str) else None
-    if expires_dt is not None and expires_dt <= datetime.now(timezone.utc):
+    expires_dt = _parse_iso_utc(raw_expires)
+    if raw_expires is not None and expires_dt is None:
+        result = LicenseValidationResult(
+            valid=False,
+            status="invalid",
+            message="This license key expiry could not be verified.",
+        )
+        _LICENSE_CACHE.set(cache_key, result, cfg.cache_ttl_seconds)
+        return result
+    now_utc = datetime.now(timezone.utc)
+    if expires_dt is not None and expires_dt <= now_utc:
         result = LicenseValidationResult(
             valid=False,
             status="expired",
@@ -357,7 +388,9 @@ def validate_polar_license_key(
     limit_usage = data.get("limit_usage")
     if (
         isinstance(limit_usage, int)
+        and not isinstance(limit_usage, bool)
         and isinstance(usage, int)
+        and not isinstance(usage, bool)
         and limit_usage >= 0
         and usage >= limit_usage
     ):
@@ -382,21 +415,31 @@ def validate_polar_license_key(
         display_key=display_key,
         expires_at=expires_str,
     )
-    _LICENSE_CACHE.set(cache_key, result, cfg.cache_ttl_seconds)
+    effective_ttl = cfg.cache_ttl_seconds
+    if expires_dt is not None and effective_ttl > 0:
+        seconds_left = int((expires_dt - now_utc).total_seconds())
+        effective_ttl = max(0, min(effective_ttl, seconds_left))
+    _LICENSE_CACHE.set(cache_key, result, effective_ttl)
     return result
 
 
 class TrialUsageTracker:
-    """Thread-safe bounded in-memory free-trial counter keyed by SHA-256 digest."""
+    """Thread-safe bounded in-memory free-trial counter with atomic reservations."""
 
     def __init__(self, max_entries: int = _MAX_TRIAL_ENTRIES) -> None:
         self._max_entries = max(1, max_entries)
         self._lock = threading.Lock()
         self._counts: OrderedDict[str, int] = OrderedDict()
+        self._inflight: dict[str, int] = {}
 
     def _key(self, client_id: str) -> str:
         normalized = (client_id or "anonymous").strip()[:_MAX_CLIENT_ID_LEN] or "anonymous"
         return _hash_digest(("canto-trial-v1", normalized))
+
+    def _evict_locked(self) -> None:
+        while len(self._counts) > self._max_entries:
+            oldest_key, _ = self._counts.popitem(last=False)
+            self._inflight.pop(oldest_key, None)
 
     def get_used(self, client_id: str) -> int:
         key = self._key(client_id)
@@ -405,7 +448,52 @@ class TrialUsageTracker:
 
     def remaining(self, client_id: str, limit: int) -> int:
         safe_limit = max(0, limit)
-        return max(0, safe_limit - self.get_used(client_id))
+        key = self._key(client_id)
+        with self._lock:
+            committed = self._counts.get(key, 0)
+            reserved = self._inflight.get(key, 0)
+            return max(0, safe_limit - (committed + reserved))
+
+    def reserve(self, client_id: str, limit: int) -> bool:
+        """Atomically reserve one trial slot if ``used + inflight < limit``."""
+        safe_limit = max(0, limit)
+        key = self._key(client_id)
+        with self._lock:
+            committed = self._counts.get(key, 0)
+            reserved = self._inflight.get(key, 0)
+            if committed + reserved >= safe_limit:
+                return False
+            if key not in self._counts:
+                self._counts[key] = 0
+            self._counts.move_to_end(key)
+            self._inflight[key] = reserved + 1
+            self._evict_locked()
+            return True
+
+    def commit_reservation(self, client_id: str) -> int:
+        """Promote one in-flight reservation into a completed trial run."""
+        key = self._key(client_id)
+        with self._lock:
+            reserved = self._inflight.get(key, 0)
+            if reserved > 1:
+                self._inflight[key] = reserved - 1
+            elif reserved == 1:
+                self._inflight.pop(key, None)
+            next_count = self._counts.get(key, 0) + 1
+            self._counts[key] = next_count
+            self._counts.move_to_end(key)
+            self._evict_locked()
+            return next_count
+
+    def release_reservation(self, client_id: str) -> None:
+        """Release one in-flight reservation without consuming a trial run."""
+        key = self._key(client_id)
+        with self._lock:
+            reserved = self._inflight.get(key, 0)
+            if reserved > 1:
+                self._inflight[key] = reserved - 1
+            else:
+                self._inflight.pop(key, None)
 
     def record_run(self, client_id: str) -> int:
         key = self._key(client_id)
@@ -413,13 +501,13 @@ class TrialUsageTracker:
             next_count = self._counts.get(key, 0) + 1
             self._counts[key] = next_count
             self._counts.move_to_end(key)
-            while len(self._counts) > self._max_entries:
-                self._counts.popitem(last=False)
+            self._evict_locked()
             return next_count
 
     def reset(self) -> None:
         with self._lock:
             self._counts.clear()
+            self._inflight.clear()
 
 
 _DEFAULT_TRIAL_TRACKER = TrialUsageTracker()
