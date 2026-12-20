@@ -366,6 +366,20 @@ def _extract_results(final_state: dict) -> dict:
     }
 
 
+def _resolve_company_values(application_id: int | None) -> str:
+    """Read optional user-saved company values for an application (non-fatal)."""
+    if not application_id:
+        return ""
+    try:
+        app = default_workspace_store().get_application(int(application_id))
+    except Exception as exc:
+        print(f"[Profile] company values lookup skipped (non-fatal): {exc}")
+        return ""
+    if not isinstance(app, dict):
+        return ""
+    return str(app.get("company_values") or "").strip()[:1500]
+
+
 def _resolve_vault_sources(vault_item_ids: list[int] | None) -> list[dict]:
     """Resolve Proof Vault items referenced by Step 2 into lightweight provenance."""
     if not vault_item_ids:
@@ -573,6 +587,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             # as_node is immune to the inference; the notes keys come AFTER
             # the spread so they win over the reset's empty strings.
             page_override = {"target_pages": int(target_pages)} if target_pages in (1, 2) else {}
+            chapter_values = _resolve_company_values(application_id)
             if rewound:
                 agent_app.update_state(config, {
                     **recovery_reset_state(),
@@ -582,6 +597,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     # deliberately NOT in recovery reset (an invocation
                     # input, so a rewind keeps the user's choice).
                     "resume_theme": theme,
+                    "company_values": chapter_values,
                     **page_override,
                 }, as_node="scanner")
             else:
@@ -589,6 +605,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     "human_notes": evidence_lines,
                     "missing_skills": gap_lines,
                     "resume_theme": theme,
+                    "company_values": chapter_values,
                     **page_override,
                 })
             _trace_notes_injection(session, evidence_lines, gap_lines)

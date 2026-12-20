@@ -3,7 +3,7 @@ import { MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/rea
 import { createVaultItem, deleteVaultItem, fetchVaultItems, updateVaultItem } from "../api";
 import { formatInt, formatTimestamp, isValidTimestamp, plural } from "../lib/format";
 import { dedupeSkillsList } from "../lib/gaps";
-import type { ProofItem } from "../types";
+import type { ProofItem, StoryLens } from "../types";
 import { InlineAlert } from "./InlineAlert";
 
 export interface VaultViewProps {
@@ -16,6 +16,7 @@ interface StoryPayload {
   title: string;
   story: string;
   skills: string[];
+  story_lens: StoryLens;
 }
 
 interface VaultStoryFormProps {
@@ -23,6 +24,7 @@ interface VaultStoryFormProps {
   initialTitle?: string;
   initialStory?: string;
   initialSkillsText?: string;
+  initialStoryLens?: StoryLens;
   draftSkillBadge?: string;
   titleInputRef?: RefObject<HTMLInputElement | null>;
   onCancel: () => void;
@@ -34,8 +36,61 @@ type PendingFocus =
   | { kind: "edit-trigger" | "arm-cancel" | "delete-trigger"; id: number };
 
 const TITLE_MAX = 120;
-const STORY_MAX = 1500;
+const STORY_MAX = 4000;
 const SKILL_TAG_MAX = 20;
+
+const STORY_LENS_OPTIONS: ReadonlyArray<{ id: StoryLens; label: string }> = [
+  { id: "", label: "General" },
+  { id: "success", label: "Success" },
+  { id: "failure", label: "Failure" },
+  { id: "leadership", label: "Leadership" },
+];
+
+const STORY_LENS_LABELS: Record<Exclude<StoryLens, "">, string> = {
+  success: "Success",
+  failure: "Failure",
+  leadership: "Leadership",
+};
+
+const STORY_PROMPTS: ReadonlyArray<{ key: string; label: string; placeholder: string }> = [
+  { key: "goal", label: "Goal", placeholder: "What problem or target mattered most?" },
+  { key: "collaborators", label: "Collaborators", placeholder: "Who did you work with across teams?" },
+  { key: "technical", label: "Technical work", placeholder: "What did you build, test, or change?" },
+  { key: "hurdles", label: "Main hurdles", placeholder: "Up to 3 real obstacles you hit" },
+  { key: "disagreements", label: "Disagreements", placeholder: "Any pushback and how you resolved it" },
+  { key: "decisions", label: "Decisions", placeholder: "Key calls you owned and why" },
+  { key: "tradeoffs", label: "Trade-offs", placeholder: "What you chose to skip or defer" },
+  { key: "outcome", label: "Outcome", placeholder: "Real metric, result, or team impact" },
+];
+
+function parsePromptLinesFromStory(story: string): { lead: string; values: Record<string, string> } {
+  const byLabel = new Map<string, string>();
+  for (const prompt of STORY_PROMPTS) {
+    byLabel.set(prompt.label.toLowerCase(), prompt.key);
+  }
+  const values: Record<string, string> = {};
+  const leadLines: string[] = [];
+  for (const rawLine of (story || "").split(/\r?\n/)) {
+    const match = /^\s*([^:]{2,24}):\s*(.+)$/.exec(rawLine);
+    const key = match ? byLabel.get(match[1].trim().toLowerCase()) : undefined;
+    if (key && match) {
+      values[key] = match[2].trim();
+    } else {
+      leadLines.push(rawLine);
+    }
+  }
+  return { lead: leadLines.join("\n").trim(), values };
+}
+
+function composeStoryFromPrompts(lead: string, values: Record<string, string>): string {
+  const promptLines = STORY_PROMPTS.map((prompt) => {
+    const val = (values[prompt.key] ?? "").trim();
+    return val ? `${prompt.label}: ${val}` : "";
+  }).filter(Boolean);
+  if (promptLines.length === 0) return lead.trim().slice(0, STORY_MAX);
+  const parts = lead.trim() ? [lead.trim(), ...promptLines] : promptLines;
+  return parts.join("\n").slice(0, STORY_MAX);
+}
 
 function collectVaultSkills(items: ReadonlyArray<ProofItem>, existing: ReadonlyArray<string> = []): string[] {
   const byKey = new Map<string, string>();
@@ -83,6 +138,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   initialTitle = "",
   initialStory = "",
   initialSkillsText = "",
+  initialStoryLens = "",
   draftSkillBadge = "",
   titleInputRef,
   onCancel,
@@ -96,6 +152,11 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   const [title, setTitle] = useState(initialTitle);
   const [story, setStory] = useState(initialStory);
   const [skillsText, setSkillsText] = useState(initialSkillsText);
+  const [storyLens, setStoryLens] = useState<StoryLens>(initialStoryLens);
+  const [promptsOpen, setPromptsOpen] = useState(false);
+  const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>(
+    () => parsePromptLinesFromStory(initialStory).values,
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invalidField, setInvalidField] = useState<"title" | "story" | null>(null);
@@ -103,12 +164,34 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   const rawSkillEntries = skillsText.split(",").map((entry) => entry.trim()).filter(Boolean);
   const uniqueSkillCount = new Set(rawSkillEntries.map((s) => s.slice(0, TITLE_MAX).toLowerCase())).size;
   const parsedSkills = dedupeSkillsList(rawSkillEntries);
+  const filledPromptCount = STORY_PROMPTS.filter((p) => Boolean((promptDrafts[p.key] ?? "").trim())).length;
 
   const clearFieldError = (field: "title" | "story") => {
     if (invalidField === field) {
       setInvalidField(null);
       setError(null);
     }
+  };
+
+  const handleTogglePrompts = () => {
+    setPromptsOpen((open) => {
+      const next = !open;
+      if (next) {
+        setPromptDrafts((prev) => {
+          const parsed = parsePromptLinesFromStory(story).values;
+          return Object.keys(parsed).length > 0 ? { ...prev, ...parsed } : prev;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleApplyPrompts = () => {
+    const { lead } = parsePromptLinesFromStory(story);
+    const composed = composeStoryFromPrompts(lead, promptDrafts);
+    if (!composed) return;
+    setStory(composed);
+    clearFieldError("story");
   };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -134,7 +217,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
     setInvalidField(null);
     setSaving(true);
     try {
-      await onSubmit({ title: cleanTitle, story: cleanStory, skills: parsedSkills });
+      await onSubmit({ title: cleanTitle, story: cleanStory, skills: parsedSkills, story_lens: storyLens });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save this story.");
       setSaving(false);
@@ -210,6 +293,77 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
           aria-invalid={invalidField === "story" || undefined}
           className="input leading-relaxed"
         />
+      </div>
+
+      <div className="space-y-2">
+        <span className="field-label mb-0 block">Story focus (optional, for interviews)</span>
+        <div role="group" aria-label="Story focus" className="flex flex-wrap items-center gap-1.5">
+          {STORY_LENS_OPTIONS.map((opt) => (
+            <SkillFilterButton
+              key={opt.id || "general"}
+              label={opt.label}
+              selected={storyLens === opt.id}
+              compact
+              onClick={() => setStoryLens(opt.id)}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div className="rounded-md2 border border-line bg-inset p-3 space-y-3">
+        <button
+          type="button"
+          aria-expanded={promptsOpen}
+          aria-controls={`${baseId}-prompts`}
+          onClick={handleTogglePrompts}
+          className="w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-medium text-ink cursor-pointer"
+        >
+          <span>Deepen for interviews (8 prompts)</span>
+          <span className="text-ink-3 tabular-nums">
+            {filledPromptCount > 0 ? `${filledPromptCount}/8 filled` : promptsOpen ? "Hide" : "Optional"}
+          </span>
+        </button>
+        {promptsOpen && (
+          <div id={`${baseId}-prompts`} className="space-y-3 pt-1 border-t border-line">
+            <p className="text-[13px] text-ink-2 leading-relaxed">
+              Unpack one deep project once so it answers behavioural questions across different roles.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {STORY_PROMPTS.map((prompt) => (
+                <div key={prompt.key} className="space-y-1">
+                  <label htmlFor={`${baseId}-prompt-${prompt.key}`} className="text-[13px] font-medium text-ink-2">
+                    {prompt.label}
+                  </label>
+                  <input
+                    id={`${baseId}-prompt-${prompt.key}`}
+                    type="text"
+                    disabled={saving}
+                    value={promptDrafts[prompt.key] ?? ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPromptDrafts((prev) => ({ ...prev, [prompt.key]: val }));
+                    }}
+                    placeholder={prompt.placeholder}
+                    className="input"
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={saving || filledPromptCount === 0}
+                onClick={handleApplyPrompts}
+                className="btn btn-secondary btn-sm min-h-9"
+              >
+                Apply prompts to story
+              </button>
+              <span className="text-[13px] text-ink-3">
+                Updates the story text above (keeps any leading notes).
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="space-y-1.5">
@@ -628,6 +782,34 @@ export const VaultView: FC<VaultViewProps> = ({
         </section>
       )}
 
+      {!isInitialLoad && !hasActiveFilter && !listState.error && listState.items.length > 0 && (() => {
+        const covered = {
+          success: listState.items.some((it) => it.story_lens === "success"),
+          failure: listState.items.some((it) => it.story_lens === "failure"),
+          leadership: listState.items.some((it) => it.story_lens === "leadership"),
+        };
+        const count = Number(covered.success) + Number(covered.failure) + Number(covered.leadership);
+        return (
+          <section
+            aria-label="Interview story backbone coverage"
+            className="panel px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-medium text-ink">Interview backbone</span>
+              {(["success", "failure", "leadership"] as const).map((lens) => (
+                <span
+                  key={lens}
+                  className={covered[lens] ? "text-ok font-medium" : "text-ink-3"}
+                >
+                  {STORY_LENS_LABELS[lens]}: {covered[lens] ? "ready" : "add one"}
+                </span>
+              ))}
+            </div>
+            <span className="text-ink-3 tabular-nums">{count}/3 covered</span>
+          </section>
+        );
+      })()}
+
       {listState.error && (
         <InlineAlert
           message={listState.error}
@@ -700,6 +882,7 @@ export const VaultView: FC<VaultViewProps> = ({
                       initialTitle={item.title}
                       initialStory={item.story}
                       initialSkillsText={skills.join(", ")}
+                      initialStoryLens={item.story_lens ?? ""}
                       titleInputRef={editTitleRef}
                       onCancel={() => {
                         pendingFocusRef.current = { kind: "edit-trigger", id: item.id };
@@ -710,9 +893,16 @@ export const VaultView: FC<VaultViewProps> = ({
                   ) : (
                     <div className="space-y-3">
                       <div className="space-y-1.5">
-                        <h2 className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]">
-                          {item.title}
-                        </h2>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h2 className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]">
+                            {item.title}
+                          </h2>
+                          {item.story_lens && (
+                            <span className="px-2 py-0.5 rounded-sm2 bg-gold-tint border border-gold/25 text-[13px] font-medium text-gold shrink-0">
+                              {STORY_LENS_LABELS[item.story_lens]}
+                            </span>
+                          )}
+                        </div>
                         <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
                           {item.story}
                         </p>

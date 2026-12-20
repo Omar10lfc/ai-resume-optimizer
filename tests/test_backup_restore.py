@@ -52,7 +52,7 @@ def test_versioned_migration_table_in_stores(tmp_path, monkeypatch):
     checkpointer = graphs._create_checkpointer()
     assert getattr(checkpointer, "conn", None) is not None
     checkpointer.conn.close()
-    for p, expected_version in ((profile, 2), (runs, 2), (ckpt, 1)):
+    for p, expected_version in ((profile, 3), (runs, 2), (ckpt, 1)):
         assert db_schema_version(p) == expected_version, p
         conn = sqlite3.connect(str(p))
         try:
@@ -100,7 +100,7 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     assert set(manifest["stores"]) >= {"profile", "runs"}
     assert (backup_dir / "profile.sqlite3").exists()
     assert (backup_dir / "runs.sqlite3").exists()
-    assert manifest["stores"]["profile"]["schema_version"] == 2
+    assert manifest["stores"]["profile"]["schema_version"] == 3
     # Wipe the live files (the reads above recreated profile, as the app
     # would, so --force below overwrites it).
     profile.unlink(missing_ok=True)
@@ -121,7 +121,7 @@ def test_backup_restore_roundtrip(tmp_path, monkeypatch):
     assert restored_proof[0]["title"] == "API latency cut"
     assert restored_proof[0]["skills"] == ["Redis", "Python"]
     assert store.get_run("sess-bk1") is not None
-    assert db_schema_version(profile) == 2
+    assert db_schema_version(profile) == 3
     assert db_schema_version(runs) == 2
 
 

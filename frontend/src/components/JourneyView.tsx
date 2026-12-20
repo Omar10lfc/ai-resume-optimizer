@@ -1218,7 +1218,33 @@ export const JourneyView: FC<JourneyViewProps> = ({
         </section>
       </div>
 
-      <InterviewPocketModal app={pocketApp} onClose={() => setPocketApp(null)} />
+      <InterviewPocketModal
+        app={pocketApp}
+        onClose={() => setPocketApp(null)}
+        onApplicationUpdated={(updated) => {
+          setAppsState((prev) => ({
+            ...prev,
+            apps: prev.apps.map((item) =>
+              item.id === updated.id
+                ? { ...item, company_values: updated.company_values, updated_at: updated.updated_at }
+                : item,
+            ),
+          }));
+          const cached = detailCacheRef.current.get(updated.id);
+          if (cached) {
+            detailCacheRef.current.set(updated.id, {
+              ...cached,
+              company_values: updated.company_values,
+              updated_at: updated.updated_at,
+            });
+          }
+          setPocketApp((cur) =>
+            cur && cur.id === updated.id
+              ? { ...cur, company_values: updated.company_values, updated_at: updated.updated_at }
+              : cur,
+          );
+        }}
+      />
     </>
   );
 };

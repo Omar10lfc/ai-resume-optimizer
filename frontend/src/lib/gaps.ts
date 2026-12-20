@@ -223,7 +223,7 @@ export function deriveDefaultVaultDraft(
     ),
     ...cleanLines,
   ].filter(Boolean);
-  const story = storyParts.join("\n").slice(0, 1500).trim();
+  const story = storyParts.join("\n").slice(0, 4000).trim();
   if (!story) return null;
 
   let title = "";
@@ -249,7 +249,7 @@ export function resolveVaultDraftAction(
 ): VaultDraftAction {
   if (!draft) return { action: "none" };
   const title = (draft.title || "").trim().slice(0, 120);
-  const story = (draft.story || "").trim().slice(0, 1500);
+  const story = (draft.story || "").trim().slice(0, 4000);
   if (!title || !story) return { action: "none" };
 
   const skills = dedupeSkillsList(draft.skills ?? []);

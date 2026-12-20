@@ -5,11 +5,14 @@ from ..state import AgentState, SYSTEM_GUARDRAIL, _untrusted
 from ..llm_gateway import default_gateway
 from ..ats import _job_brief
 from ..helpers import _safe_print, _strip_code_fences
+from ..prose_guard import build_prose_retry_instruction, scan_prohibited_terms
 from langchain_core.messages import HumanMessage, SystemMessage
 
 # Bump when the interview-prep prompt changes materially.
 # @2: adds Section 6 Bullet Talking Points and spoken human voice rules.
-INTERVIEW_PREP_PROMPT_VERSION = "interview-prep@2"
+# @3: adds Vault story & company values inputs, R-STAR-L Reflection/Link back,
+#     Section 7 "Why This Company & Role?" answers, and one-shot prose retry.
+INTERVIEW_PREP_PROMPT_VERSION = "interview-prep@3"
 
 _TALKING_POINTS_HEADING_RE = re.compile(
     r"^\s*#{2,3}\s+Bullet Talking Points\b.*$",
@@ -58,42 +61,59 @@ def parse_bullet_talking_points(markdown: str | None) -> list[dict[str, str]]:
 
 
 def _build_interview_prep_prompt(state: AgentState) -> str:
-    """Builds the interview prep prompt covering Sections 1-6 in Markdown."""
+    """Builds the interview prep prompt covering Sections 1-7 in Markdown."""
+    human_notes = str(state.get("human_notes") or "").strip()[:3500]
+    company_values = str(state.get("company_values") or "").strip()[:1500]
+    context_block = (
+        f"\n    {_untrusted('USER CONTEXT & PROOF VAULT STORIES', human_notes)}\n"
+        if human_notes else ""
+    )
+    values_block = (
+        f"\n    {_untrusted('COMPANY VALUES & CULTURE PRINCIPLES (user-provided)', company_values)}\n"
+        if company_values else ""
+    )
     return f"""
     You are a senior hiring manager preparing interview prep for this candidate.
 
     {_untrusted('ROLE BRIEF (from job description)', _job_brief(state['job_text']))}
 
-    {_untrusted('CANDIDATE RESUME', state['optimized_resume'])}
+    {_untrusted('CANDIDATE RESUME', state['optimized_resume'])}{context_block}{values_block}
     Skills that were identified as gaps: {state.get('missing_skills', 'None identified')}
 
     SECTION 1 - ## Top 7 Likely Interview Questions (numbered list, exactly 7).
     The questions should:
     1. Target the specific GAPS between the resume and job requirements
     2. Test whether the candidate truly has the experience they claim
-    3. Include a mix of:
-       - Technical questions (about tools/skills listed)
-       - Behavioral questions ("Tell me about a time when...")
-       - Situational questions ("How would you handle...")
+    3. Balance "How" questions (how the candidate approaches work, resolves
+       disagreements, makes trade-offs, explains technical work) with "Why"
+       questions (why this role/team, career transitions, fit with team priorities)
     4. For each question, add a brief hint in parentheses about what the interviewer
        is really looking for
 
-    SECTION 2 - ## Preparation Tips with exactly 3 bullet points.
+    SECTION 2 - ## Preparation Tips with exactly 3 bullet points covering live
+    room habits: rephrasing each question aloud before answering, citing one
+    real number in every result, and linking naturally to one company value or
+    team need per answer (never listing several at once).
 
-    SECTION 3 - ## STAR Story Bank: convert the 3 strongest resume bullets into
-    3 STAR stories, each formatted as:
+    SECTION 3 - ## STAR Story Bank: build 3 rich stories from the strongest
+    resume bullets and USER CONTEXT & PROOF VAULT STORIES (when provided, keep
+    real details about hurdles, disagreements, decisions, and trade-offs). Aim
+    for a success, a setback or hard trade-off, and teamwork or leadership
+    where evidence exists. Format each strictly as:
     **Story: <short name>** - Use for: <competencies it proves>
-    - S: [one-sentence situation flowing from that bullet's real context]
+    - S: [one-sentence situation flowing from real evidence]
     - T: [the candidate's specific responsibility]
-    - A: [2-3 concrete actions the resume actually shows]
-    - R: [the real quantified result from the resume - NEVER invent metrics]
+    - A: [2-3 concrete actions the evidence actually shows]
+    - R: [the real quantified result - NEVER invent metrics]
+    - Reflection: [one grounded sentence on what was learned or what to adjust next time]
+    - Link back: [one natural closing sentence tying this result to ONE explicit value from COMPANY VALUES if provided, or ONE explicit problem or working-style cue in ROLE BRIEF - NEVER invent unstated company values]
     Keep each story to ~90 seconds of speaking time. Every fact must come from
     the resume or the user's own notes - never fabricate.
 
     SECTION 4 - ## "Tell Me About Yourself" Pitch: a 60-90 second first-person
     pitch tailored to THIS role: current professional identity + the 2
     highest-relevance achievements (with their real metrics) + why this role
-    is the right next step. Reuse only resume facts.
+    is the right next step. Reuse only resume and user-note facts.
 
     SECTION 5 - ## Questions to Ask the Interviewer: 3 thoughtful questions
     (e.g. success expectations at 30/60/90 days, the team's biggest current
@@ -105,12 +125,22 @@ def _build_interview_prep_prompt(state: AgentState) -> str:
     ready-to-speak interview answer for each, formatted strictly as:
     - **<short bullet excerpt>**: <20-second conversational first-person spoken answer using only real facts from the resume>
 
+    SECTION 7 - ## "Why This Company & Role?" Answers: 2 concise spoken answers
+    focused on what the candidate brings this team (not generic praise). Ground
+    each strictly in resume facts, USER CONTEXT, and explicit ROLE BRIEF or
+    provided COMPANY VALUES (never invent unstated company values), formatted
+    strictly as:
+    - **Why this company & role?**: <30-45 second core anchored in real work plus a natural Link back to what you bring this team>
+    - **Why should we hire you for this team?**: <30-45 second answer connecting your strongest verified evidence to the team's top stated need>
+
     SPOKEN HUMAN VOICE: write natural spoken first-person language the
     candidate would say aloud in an interview. Use short direct sentences and
     concrete details with exact numbers, tools, titles, and dates from the
-    resume. Avoid AI buzzwords ("spearheaded", "leveraged", "synergistic",
-    "delve", "tapestry"), em-dash chains, staged "not just X, but Y" framing,
-    and moralizing closers. Never fabricate tools or numbers.
+    resume or user notes. Avoid AI buzzwords ("spearheaded", "leveraged",
+    "synergistic", "delve", "tapestry", "passionate", "resonates deeply",
+    "testament to", "thrilled", "uniquely positioned"), em-dash chains,
+    staged "not just X, but Y" framing, and moralizing closers. Never
+    fabricate tools, company values, or numbers.
 
     Format all sections in MARKDOWN. Do NOT wrap your output in code fences
     (no ``` blocks).
@@ -130,7 +160,39 @@ def interview_prep_node(state: AgentState):
         ],
         label="interview-prep",
     )
+    text = _strip_code_fences(response.text)
+    exempt_texts = [
+        str(state.get("resume_text") or ""),
+        str(state.get("job_text") or ""),
+        str(state.get("human_notes") or ""),
+        str(state.get("company_values") or ""),
+    ]
+    first_hits = scan_prohibited_terms(text, exempt_texts=exempt_texts)
+    remaining_hits = first_hits
+    if first_hits:
+        retry_prompt = f"{prompt}\n\n{build_prose_retry_instruction(first_hits)}"
+        try:
+            retry_resp = default_gateway().invoke_text(
+                "interview_prep",
+                [
+                    SystemMessage(content=SYSTEM_GUARDRAIL),
+                    HumanMessage(content=retry_prompt),
+                ],
+                label="interview-prep-prose-retry",
+            )
+            retry_text = _strip_code_fences(retry_resp.text)
+            retry_hits = scan_prohibited_terms(retry_text, exempt_texts=exempt_texts)
+            if bool(retry_text.strip()) and len(retry_hits) < len(first_hits):
+                text = retry_text
+                remaining_hits = retry_hits
+        except Exception as exc:
+            _safe_print(
+                f"   [interview-prep] prose guard retry unavailable ({exc}) - "
+                "keeping initial draft")
     _safe_print(f"   Generated interview prep content")
 
-    return {"interview_questions": _strip_code_fences(response.text),
-            "prompt_versions": {"interview-prep": INTERVIEW_PREP_PROMPT_VERSION}}
+    out = {"interview_questions": text,
+           "prompt_versions": {"interview-prep": INTERVIEW_PREP_PROMPT_VERSION}}
+    if remaining_hits:
+        out["prose_guard_hits"] = [{"stage": "interview_prep", "terms": remaining_hits}]
+    return out

@@ -12,6 +12,7 @@ import type {
   ProofItem,
   RunStatusSnapshot,
   Step1DonePayload,
+  StoryLens,
   VaultMatchHit,
 } from "./types.ts";
 
@@ -693,10 +694,10 @@ export async function createApplicationBookmark(payload: {
   };
 }
 
-/** Update an application's chapter stage and/or personal note. */
+/** Update an application's chapter stage, personal note, and/or company values. */
 export async function updateApplication(
   id: number,
-  patch: { status?: ChapterStage | "active" | "rejected"; note?: string },
+  patch: { status?: ChapterStage | "active" | "rejected"; note?: string; company_values?: string },
 ): Promise<ApplicationSummary> {
   assertPositiveId(id, "Application");
   const { status, data } = await requestJson(`/api/v1/applications/${id}`, {
@@ -747,6 +748,7 @@ export async function createVaultItem(payload: {
   title: string;
   story: string;
   skills: string[];
+  story_lens?: StoryLens;
   source_app_id?: number | null;
 }): Promise<ProofItem> {
   const { status, data } = await requestJson("/api/v1/vault", {
@@ -759,7 +761,7 @@ export async function createVaultItem(payload: {
 /** Partially update an existing Proof Vault story. */
 export async function updateVaultItem(
   id: number,
-  patch: Partial<{ title: string; story: string; skills: string[]; source_app_id: number | null }>,
+  patch: Partial<{ title: string; story: string; skills: string[]; story_lens: StoryLens; source_app_id: number | null }>,
 ): Promise<ProofItem> {
   assertPositiveId(id, "Proof item");
   const { status, data } = await requestJson(`/api/v1/vault/${id}`, {

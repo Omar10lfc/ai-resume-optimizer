@@ -59,6 +59,8 @@ ApplicationStatusFilter = Literal[
     "rejected",
 ]
 
+StoryLens = Literal["", "success", "failure", "leadership"]
+
 
 class APIErrorDetail(BaseModel):
     """Machine-readable error object carried inside every JSON error response."""
@@ -215,6 +217,7 @@ class ApplicationSummaryResponse(BaseModel):
     title: str
     status: str
     note: str = ""
+    company_values: str = ""
     applied_at: float | None = None
     created_at: float
     updated_at: float
@@ -262,6 +265,7 @@ class ApplicationDetailResponse(BaseModel):
     title: str
     status: str
     note: str = ""
+    company_values: str = ""
     applied_at: float | None = None
     job_text: str
     resume_text: str
@@ -288,10 +292,11 @@ class CreateApplicationRequest(BaseModel):
 
 
 class UpdateApplicationRequest(BaseModel):
-    """Partial application stage and/or personal note update."""
+    """Partial application stage, personal note, and/or company values update."""
 
     status: ApplicationStatusFilter | None = None
     note: str | None = Field(default=None, max_length=1000)
+    company_values: str | None = Field(default=None, max_length=1500)
 
 
 class DeleteApplicationResponse(BaseModel):
@@ -372,6 +377,7 @@ class ProofItemCreateRequest(BaseModel):
     title: str
     story: str
     skills: list[str] = Field(default_factory=list, max_length=20)
+    story_lens: StoryLens = ""
     source_app_id: int | None = Field(default=None, ge=1, le=_MAX_SQLITE_INT)
 
     @field_validator("title")
@@ -382,7 +388,7 @@ class ProofItemCreateRequest(BaseModel):
     @field_validator("story")
     @classmethod
     def _validate_story(cls, value: str) -> str:
-        return _validate_trimmed_text(value, "story", max_length=1500)
+        return _validate_trimmed_text(value, "story", max_length=4000)
 
     @field_validator("skills")
     @classmethod
@@ -396,6 +402,7 @@ class ProofItemUpdateRequest(BaseModel):
     title: str | None = None
     story: str | None = None
     skills: list[str] | None = Field(default=None, max_length=20)
+    story_lens: StoryLens | None = None
     source_app_id: int | None = Field(default=None, ge=1, le=_MAX_SQLITE_INT)
 
     @field_validator("title")
@@ -410,7 +417,7 @@ class ProofItemUpdateRequest(BaseModel):
     def _validate_story(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _validate_trimmed_text(value, "story", max_length=1500)
+        return _validate_trimmed_text(value, "story", max_length=4000)
 
     @field_validator("skills")
     @classmethod
@@ -427,6 +434,7 @@ class ProofItemResponse(BaseModel):
     title: str
     story: str
     skills: list[str] = Field(default_factory=list)
+    story_lens: StoryLens = ""
     source_app_id: int | None = None
     created_at: float
     updated_at: float

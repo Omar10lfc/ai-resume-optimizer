@@ -394,7 +394,8 @@ def test_vault_crud_dedup_and_match_endpoints(isolated_env, tmp_path):
         {"title": "   ", "story": "Valid story", "skills": []},
         {"title": "t" * 121, "story": "Valid story", "skills": []},
         {"title": "Valid title", "story": "   ", "skills": []},
-        {"title": "Valid title", "story": "s" * 1501, "skills": []},
+        {"title": "Valid title", "story": "s" * 4001, "skills": []},
+        {"title": "Valid title", "story": "Valid story", "skills": [], "story_lens": "invalid"},
         {"title": "Valid title", "story": "Valid story", "skills": [f"s{i}" for i in range(21)]},
         {"title": "Valid title", "story": "Valid story", "skills": ["k" * 121]},
         {"title": "Valid title", "story": "Valid story", "skills": [], "source_app_id": 0},
@@ -707,3 +708,45 @@ def test_path_ids_reject_above_sqlite_int64(isolated_env):
     r_del_vault = client.delete(f"/api/v1/vault/{overflow_id}")
     assert r_del_vault.status_code == 422
     assert r_del_vault.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_vault_4000_story_lens_and_application_company_values(isolated_env):
+    client = isolated_env["client"]
+    app_row = client.post("/api/v1/applications", json={"job_text": JD}).json()
+    ok_values = "v" * 1500
+    r_val_ok = client.patch(
+        f"/api/v1/applications/{app_row['id']}",
+        json={"company_values": ok_values},
+    )
+    assert r_val_ok.status_code == 200
+    assert r_val_ok.json()["company_values"] == ok_values
+    assert client.get(f"/api/v1/applications/{app_row['id']}").json()["company_values"] == ok_values
+
+    r_val_too_long = client.patch(
+        f"/api/v1/applications/{app_row['id']}",
+        json={"company_values": "v" * 1501},
+    )
+    assert r_val_too_long.status_code == 422
+    assert r_val_too_long.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    r_story_ok = client.post(
+        "/api/v1/vault",
+        json={
+            "title": "Long behavioural story",
+            "story": "s" * 4000,
+            "skills": ["Python"],
+            "story_lens": "success",
+            "source_app_id": app_row["id"],
+        },
+    )
+    assert r_story_ok.status_code == 201
+    created = r_story_ok.json()
+    assert len(created["story"]) == 4000
+    assert created["story_lens"] == "success"
+
+    r_patch_lens = client.patch(
+        f"/api/v1/vault/{created['id']}",
+        json={"story_lens": "failure"},
+    )
+    assert r_patch_lens.status_code == 200
+    assert r_patch_lens.json()["story_lens"] == "failure"

@@ -81,9 +81,10 @@ ALLOWED_APPLICATION_STATUSES = frozenset({
     "rejected",
 })
 APPLIED_STAGE_STATUSES = frozenset({"applied", "interviewing", "offer"})
+ALLOWED_STORY_LENSES = frozenset({"", "success", "failure", "leadership"})
 
 _APPLICATION_SUMMARY_SELECT = """
-    SELECT a.id, a.title, a.status, a.note, a.applied_at,
+    SELECT a.id, a.title, a.status, a.note, a.company_values, a.applied_at,
            a.created_at, a.updated_at,
            COUNT(r.id)       AS attempts,
            MAX(r.score)      AS best_score,
@@ -102,6 +103,7 @@ CREATE TABLE IF NOT EXISTS applications (
     resume_text TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'tailored',
     note        TEXT NOT NULL DEFAULT '',
+    company_values TEXT NOT NULL DEFAULT '',
     applied_at  REAL,
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
@@ -129,6 +131,7 @@ CREATE TABLE IF NOT EXISTS proof_items (
     title         TEXT NOT NULL,
     story         TEXT NOT NULL,
     skills_json   TEXT NOT NULL DEFAULT '[]',
+    story_lens    TEXT NOT NULL DEFAULT '',
     source_app_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
     created_at    REAL NOT NULL,
     updated_at    REAL NOT NULL
@@ -171,12 +174,13 @@ def connect_sqlite(
 
 
 def _migrate_applications(conn: sqlite3.Connection) -> None:
-    """Idempotently add archive, note, and applied_at columns onto legacy databases."""
+    """Idempotently add archive, note, company_values, and applied_at columns onto legacy databases."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)")}
     migrations = (
         ("cover_letter_text", "TEXT NOT NULL DEFAULT ''"),
         ("artifact_paths", "TEXT NOT NULL DEFAULT '[]'"),
         ("note", "TEXT NOT NULL DEFAULT ''"),
+        ("company_values", "TEXT NOT NULL DEFAULT ''"),
         ("applied_at", "REAL"),
     )
     for name, col_def in migrations:
@@ -184,6 +188,19 @@ def _migrate_applications(conn: sqlite3.Connection) -> None:
             continue
         try:
             conn.execute(f"ALTER TABLE applications ADD COLUMN {name} {col_def}")
+        except sqlite3.Error:
+            pass
+
+
+def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently upgrade legacy profile databases to schema v3."""
+    _migrate_applications(conn)
+    proof_columns = {row[1] for row in conn.execute("PRAGMA table_info(proof_items)")}
+    if "story_lens" not in proof_columns:
+        try:
+            conn.execute(
+                "ALTER TABLE proof_items ADD COLUMN story_lens TEXT NOT NULL DEFAULT ''"
+            )
         except sqlite3.Error:
             pass
 
@@ -246,6 +263,7 @@ def _proof_row_to_dict(row: sqlite3.Row) -> dict:
         "title": str(row["title"]),
         "story": str(row["story"]),
         "skills": _parse_skills_json(row["skills_json"]),
+        "story_lens": str(row["story_lens"] or "") if "story_lens" in row.keys() else "",
         "source_app_id": row["source_app_id"],
         "created_at": float(row["created_at"]),
         "updated_at": float(row["updated_at"]),
@@ -466,8 +484,8 @@ class WorkspaceStore:
         return connect_sqlite(
             self._profile_db_path(),
             _PROFILE_SCHEMA.split(";"),
-            schema_version=2,
-            migrate_fn=_migrate_applications,
+            schema_version=3,
+            migrate_fn=_migrate_profile_schema,
             foreign_keys=True,
         )
 
@@ -859,8 +877,9 @@ class WorkspaceStore:
         *,
         status: str | None = None,
         note: str | None = None,
+        company_values: str | None = None,
     ) -> dict | None:
-        """Update an application's stage and/or personal note, stamping ``applied_at`` once."""
+        """Update an application's stage, personal note, and/or company values."""
         if status is not None and status not in ALLOWED_APPLICATION_STATUSES:
             raise ValueError(f"Unsupported application status: {status}")
         if not self._is_profile_enabled():
@@ -883,6 +902,9 @@ class WorkspaceStore:
             if note is not None:
                 sets.append("note = ?")
                 params.append(note)
+            if company_values is not None:
+                sets.append("company_values = ?")
+                params.append(company_values)
             params.append(app_id)
             conn.execute(
                 f"UPDATE applications SET {', '.join(sets)} WHERE id = ?",
@@ -900,21 +922,21 @@ class WorkspaceStore:
         """Resolve application row by explicit id, exact pair, or saved JD stub."""
         if application_id is not None:
             row = conn.execute(
-                "SELECT id, jd_hash, resume_hash, title, status, note"
+                "SELECT id, jd_hash, resume_hash, title, status, note, company_values"
                 " FROM applications WHERE id = ?",
                 (int(application_id),),
             ).fetchone()
             if row is not None:
                 return row
         row = conn.execute(
-            "SELECT id, jd_hash, resume_hash, title, status, note"
+            "SELECT id, jd_hash, resume_hash, title, status, note, company_values"
             " FROM applications WHERE jd_hash = ? AND resume_hash = ?",
             (jd_hash, resume_hash),
         ).fetchone()
         if row is not None:
             return row
         return conn.execute(
-            "SELECT id, jd_hash, resume_hash, title, status, note"
+            "SELECT id, jd_hash, resume_hash, title, status, note, company_values"
             " FROM applications"
             " WHERE jd_hash = ? AND resume_hash = '' AND status = 'saved'"
             " ORDER BY updated_at DESC, id DESC LIMIT 1",
@@ -989,14 +1011,20 @@ class WorkspaceStore:
                     app_id = int(cur.lastrowid)
                 else:
                     collision = conn.execute(
-                        "SELECT id, note FROM applications"
+                        "SELECT id, note, company_values FROM applications"
                         " WHERE jd_hash = ? AND resume_hash = ? AND id != ?",
                         (jd_hash, resume_hash, target["id"]),
                     ).fetchone()
                     if collision is not None:
                         app_id = int(collision["id"])
-                        extra_set = "note = COALESCE(NULLIF(note, ''), ?),"
-                        extra_params: tuple = (target["note"] or "",)
+                        extra_set = (
+                            "note = COALESCE(NULLIF(note, ''), ?),"
+                            " company_values = COALESCE(NULLIF(company_values, ''), ?),"
+                        )
+                        extra_params: tuple = (
+                            target["note"] or "",
+                            target["company_values"] or "",
+                        )
                     else:
                         app_id = int(target["id"])
                         extra_set = "jd_hash = ?, resume_hash = ?, job_text = ?, resume_text = ?,"
@@ -1372,6 +1400,7 @@ class WorkspaceStore:
         story: str,
         skills: list[str],
         *,
+        story_lens: str = "",
         source_app_id: int | None = None,
     ) -> dict:
         """Create a Proof Vault item, deduping exact stripped ``(title, story)`` pairs."""
@@ -1383,6 +1412,9 @@ class WorkspaceStore:
             raise ValueError("Proof item title cannot be empty.")
         if not clean_story:
             raise ValueError("Proof item story cannot be empty.")
+        clean_lens = (story_lens or "").strip().lower()
+        if clean_lens not in ALLOWED_STORY_LENSES:
+            raise ValueError(f"Unsupported story_lens: {story_lens}")
         clean_skills = _normalize_skills(skills)
         now = time.time()
         with self._profile_write_tx() as conn:
@@ -1398,13 +1430,14 @@ class WorkspaceStore:
             if existing is not None:
                 return _proof_row_to_dict(existing)
             cur = conn.execute(
-                "INSERT INTO proof_items(title, story, skills_json,"
+                "INSERT INTO proof_items(title, story, skills_json, story_lens,"
                 " source_app_id, created_at, updated_at)"
-                " VALUES(?,?,?,?,?,?)",
+                " VALUES(?,?,?,?,?,?,?)",
                 (
                     clean_title,
                     clean_story,
                     json.dumps(clean_skills, ensure_ascii=False),
+                    clean_lens,
                     source_app_id,
                     now,
                     now,
@@ -1422,6 +1455,7 @@ class WorkspaceStore:
         title: str | None = None,
         story: str | None = None,
         skills: list[str] | None = None,
+        story_lens: str | None = None,
         source_app_id: int | None = None,
     ) -> dict | None:
         """Partially update a Proof Vault item; returns ``None`` if not found."""
@@ -1435,6 +1469,11 @@ class WorkspaceStore:
             clean_story = story.strip()
             if not clean_story:
                 raise ValueError("Proof item story cannot be empty.")
+        clean_lens: str | None = None
+        if story_lens is not None:
+            clean_lens = story_lens.strip().lower()
+            if clean_lens not in ALLOWED_STORY_LENSES:
+                raise ValueError(f"Unsupported story_lens: {story_lens}")
         clean_skills = _normalize_skills(skills) if skills is not None else None
         if not self._is_profile_enabled():
             return None
@@ -1460,6 +1499,9 @@ class WorkspaceStore:
             if clean_skills is not None:
                 sets.append("skills_json = ?")
                 params.append(json.dumps(clean_skills, ensure_ascii=False))
+            if clean_lens is not None:
+                sets.append("story_lens = ?")
+                params.append(clean_lens)
             if source_app_id is not None:
                 sets.append("source_app_id = ?")
                 params.append(source_app_id)

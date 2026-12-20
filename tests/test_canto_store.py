@@ -105,7 +105,7 @@ def test_legacy_v1_profile_migration_and_status_aliasing(tmp_path):
     store.connect_profile().close()
     store.connect_profile().close()
 
-    assert db_schema_version(profile_path) == 2
+    assert db_schema_version(profile_path) == 3
 
     saved_row, created = store.save_application_bookmark(
         "Staff SRE\nKubernetes and Go", note="Check team culture"
@@ -822,3 +822,49 @@ def test_graph_checkpoint_delete_checkpoints_wal_without_unlinking(tmp_path, mon
 
     assert unlinked == []
     assert executed.count("PRAGMA wal_checkpoint(TRUNCATE)") == 2
+
+
+def test_story_lens_company_values_and_v3_stub_merge(tmp_path):
+    """Profile schema v3 adds applications.company_values and proof_items.story_lens,
+    validates story_lens, and preserves company_values on stub-collision merge."""
+    store = _make_store(tmp_path)
+    store.connect_profile().close()
+    assert db_schema_version(tmp_path / "profile.sqlite3") == 3
+
+    proof = store.create_proof_item(
+        "Cut forecast error",
+        "Goal: Improve short-shelf-life forecast.\nOutcome: 33% relative error drop.",
+        ["Forecasting"],
+        story_lens="failure",
+    )
+    assert proof["story_lens"] == "failure"
+    updated_proof = store.update_proof_item(proof["id"], story_lens="leadership")
+    assert updated_proof is not None and updated_proof["story_lens"] == "leadership"
+    with pytest.raises(ValueError, match="story_lens"):
+        store.create_proof_item("Bad lens", "Some real story", [], story_lens="myth")
+
+    jd = "Senior Data Scientist\nBuild production demand forecasts."
+    resume = "Jane Doe\nData scientist building forecasting pipelines."
+    survivor, _ = store.record_application_attempt(
+        jd, resume, "sess-existing", {"score": 80, "ats_percentage": 70, "llm_quality_score": 85}
+    )
+    stub, created = store.save_application_bookmark(f"{jd} (saved)", note="Keep me")
+    assert created is True
+    assert stub["id"] != survivor
+    updated_stub = store.update_application(
+        stub["id"], company_values="Ownership, customer focus"
+    )
+    assert updated_stub is not None and updated_stub["company_values"] == "Ownership, customer focus"
+
+    merged_id, _ = store.record_application_attempt(
+        jd,
+        resume,
+        "sess-merge",
+        {"score": 88, "ats_percentage": 78, "llm_quality_score": 90},
+        application_id=stub["id"],
+    )
+    assert merged_id == survivor
+    detail = store.get_application(survivor)
+    assert detail is not None
+    assert detail["note"] == "Keep me"
+    assert detail["company_values"] == "Ownership, customer focus"

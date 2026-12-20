@@ -7,12 +7,13 @@ import {
   type FC,
 } from "react";
 import { Check, Copy, WarningCircle, X } from "@phosphor-icons/react";
+import { updateApplication } from "../api";
 import {
   parseStarStoryBank,
   stripInlineFormatting,
   type StarStory,
 } from "../lib/authorship";
-import { clampPercent, formatTimestamp, isValidTimestamp } from "../lib/format";
+import { clampPercent, formatInt, formatTimestamp, isValidTimestamp } from "../lib/format";
 import { useFocusTrap } from "../lib/useFocusTrap";
 import { useModalClose } from "../lib/useModalClose";
 import type { ApplicationDetail, BulletTalkingPoint } from "../types";
@@ -20,14 +21,23 @@ import type { ApplicationDetail, BulletTalkingPoint } from "../types";
 export interface InterviewPocketModalProps {
   app: ApplicationDetail | null;
   onClose: () => void;
+  onApplicationUpdated?: (updated: { id: number; company_values?: string; updated_at: number }) => void;
+}
+
+interface WhyAnswerItem {
+  question: string;
+  answer: string;
 }
 
 interface PocketContent {
   pitch: string;
   stories: StarStory[];
   talkingPoints: BulletTalkingPoint[];
+  whyAnswers: WhyAnswerItem[];
   plainNotes: string[];
 }
+
+const COMPANY_VALUES_MAX = 1500;
 
 function extractSectionBody(
   text: string,
@@ -112,12 +122,40 @@ function parseTalkingPointsSection(text: string): BulletTalkingPoint[] {
   return items;
 }
 
+function parseWhyAnswersSection(text: string): WhyAnswerItem[] {
+  if (!text || !text.trim()) return [];
+  const { body } = extractSectionBody(
+    text,
+    /^\s*#{2,3}\s+["\u201c']?Why This Company\s*(?:&|and)\s*Role\??["\u201d']?(?:\s+Answers)?(.*)$/im,
+  );
+  if (!body) return [];
+
+  const items: WhyAnswerItem[] = [];
+  const colonInsideBold = /^\s*[-*]\s+\*\*(.+?):\*\*\s+(.+)$/;
+  const outsideDelim = /^\s*[-*]\s+\*\*(.+?)\*\*\s*(?::|\u2014|\u2013|-)\s*(.+)$/;
+
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^#{3,6}\s+/.test(line)) continue;
+    const match = colonInsideBold.exec(line) || outsideDelim.exec(line);
+    if (!match) continue;
+    const question = stripInlineFormatting(match[1]);
+    const answer = stripInlineFormatting(match[2]);
+    if (!question || !answer) continue;
+    items.push({ question, answer });
+    if (items.length >= 6) break;
+  }
+
+  return items;
+}
+
 function buildPocketContent(
   interviewText: string,
   structuredTalkingPoints?: BulletTalkingPoint[],
 ): PocketContent {
   const pitch = parsePitchSection(interviewText);
   const stories = parseStarStoryBank(interviewText);
+  const whyAnswers = parseWhyAnswersSection(interviewText);
 
   const normalizedStructured = (structuredTalkingPoints ?? [])
     .map((tp) => ({
@@ -133,21 +171,42 @@ function buildPocketContent(
       : parseTalkingPointsSection(interviewText);
 
   let plainNotes: string[] = [];
-  if (!pitch && stories.length === 0 && talkingPoints.length === 0 && interviewText.trim()) {
+  if (
+    !pitch &&
+    stories.length === 0 &&
+    talkingPoints.length === 0 &&
+    whyAnswers.length === 0 &&
+    interviewText.trim()
+  ) {
     plainNotes = interviewText
       .split(/\r?\n/)
       .map((line) => stripInlineFormatting(line.replace(/^\s*#{1,6}\s+/, "")))
       .filter(Boolean);
   }
 
-  return { pitch, stories, talkingPoints, plainNotes };
+  return { pitch, stories, talkingPoints, whyAnswers, plainNotes };
 }
 
-function formatCopyPayload(roleTitle: string, content: PocketContent): string {
+function formatCopyPayload(
+  roleTitle: string,
+  content: PocketContent,
+  companyValues = "",
+): string {
   const sections: string[] = [roleTitle];
+
+  if (companyValues.trim()) {
+    sections.push(`Company values & culture notes\n${companyValues.trim()}`);
+  }
 
   if (content.pitch) {
     sections.push(`60-90s Tell me about yourself pitch\n${content.pitch}`);
+  }
+
+  if (content.whyAnswers.length > 0) {
+    const whyText = content.whyAnswers
+      .map((item) => `- ${item.question}: ${item.answer}`)
+      .join("\n");
+    sections.push(`Why this company & role?\n${whyText}`);
   }
 
   if (content.stories.length > 0) {
@@ -158,6 +217,8 @@ function formatCopyPayload(roleTitle: string, content: PocketContent): string {
         if (story.task) lines.push(`T: ${story.task}`);
         if (story.action) lines.push(`A: ${story.action}`);
         if (story.result) lines.push(`R: ${story.result}`);
+        if (story.reflection) lines.push(`Reflection: ${story.reflection}`);
+        if (story.linkBack) lines.push(`Link back: ${story.linkBack}`);
         for (const extra of story.extraNotes) lines.push(extra);
         return lines.join("\n");
       })
@@ -179,18 +240,37 @@ function formatCopyPayload(roleTitle: string, content: PocketContent): string {
   return sections.join("\n\n");
 }
 
-export const InterviewPocketModal: FC<InterviewPocketModalProps> = ({ app, onClose }) => {
+export const InterviewPocketModal: FC<InterviewPocketModalProps> = ({
+  app,
+  onClose,
+  onApplicationUpdated,
+}) => {
   if (app === null) return null;
-  return <InterviewPocketDialog key={app.id} app={app} onClose={onClose} />;
+  return (
+    <InterviewPocketDialog
+      key={app.id}
+      app={app}
+      onClose={onClose}
+      onApplicationUpdated={onApplicationUpdated}
+    />
+  );
 };
 
 const InterviewPocketDialog: FC<{
   app: ApplicationDetail;
   onClose: () => void;
-}> = ({ app, onClose }) => {
+  onApplicationUpdated?: (updated: { id: number; company_values?: string; updated_at: number }) => void;
+}> = ({ app, onClose, onApplicationUpdated }) => {
   const titleId = useId();
+  const valuesId = useId();
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [valuesOpen, setValuesOpen] = useState(Boolean((app.company_values ?? "").trim()));
+  const [draftValues, setDraftValues] = useState(app.company_values ?? "");
+  const [savedValues, setSavedValues] = useState(app.company_values ?? "");
+  const [savingValues, setSavingValues] = useState(false);
+  const [valuesError, setValuesError] = useState<string | null>(null);
+  const [valuesSavedMsg, setValuesSavedMsg] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -224,10 +304,42 @@ const InterviewPocketDialog: FC<{
 
   const hasContent = Boolean(
     content.pitch ||
+      content.whyAnswers.length > 0 ||
       content.stories.length > 0 ||
       content.talkingPoints.length > 0 ||
       content.plainNotes.length > 0,
   );
+
+  const valuesDirty = draftValues.trim() !== savedValues.trim();
+
+  const handleSaveValues = async () => {
+    if (savingValues) return;
+    setSavingValues(true);
+    setValuesError(null);
+    setValuesSavedMsg(null);
+    const cleaned = draftValues.trim().slice(0, COMPANY_VALUES_MAX);
+    try {
+      const updated = await updateApplication(app.id, { company_values: cleaned });
+      if (unmountedRef.current) return;
+      const committed = updated.company_values ?? cleaned;
+      setDraftValues(committed);
+      setSavedValues(committed);
+      setValuesSavedMsg("Saved. Re-craft this chapter to update value link-backs.");
+      onApplicationUpdated?.({
+        id: updated.id,
+        company_values: committed,
+        updated_at: updated.updated_at,
+      });
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setValuesError(err instanceof Error ? err.message : "Could not save company values.");
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setSavingValues(false);
+      }
+    }
+  };
 
   const runScore = clampPercent(latestRun?.score);
   const runTimestamp =
@@ -241,7 +353,7 @@ const InterviewPocketDialog: FC<{
       return;
     }
     try {
-      await navigator.clipboard.writeText(formatCopyPayload(roleTitle, content));
+      await navigator.clipboard.writeText(formatCopyPayload(roleTitle, content, savedValues));
       if (unmountedRef.current) return;
       setCopied(true);
       if (copyTimerRef.current !== null) {
@@ -307,6 +419,74 @@ const InterviewPocketDialog: FC<{
         </header>
 
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-5 space-y-6">
+          <p className="rounded-md2 bg-inset border border-line px-3.5 py-2.5 text-[13px] text-ink-2 leading-relaxed max-w-[65ch]">
+            In the room: rephrase the question aloud first, anchor every result in a real number, and tie back to one company value.
+          </p>
+
+          <section className="rounded-md2 border border-line bg-inset p-3.5 space-y-2.5">
+            <button
+              type="button"
+              aria-expanded={valuesOpen}
+              aria-controls={`${valuesId}-panel`}
+              onClick={() => setValuesOpen((open) => !open)}
+              className="w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-semibold text-ink cursor-pointer"
+            >
+              <span>Company values &amp; culture notes</span>
+              <span className="text-ink-3 font-normal">
+                {savedValues.trim() ? "Saved" : valuesOpen ? "Hide" : "Optional"}
+              </span>
+            </button>
+            {valuesOpen && (
+              <div id={`${valuesId}-panel`} className="space-y-2.5 pt-2 border-t border-line">
+                <div className="flex items-baseline justify-between gap-2">
+                  <label htmlFor={valuesId} className="text-[13px] text-ink-2">
+                    Paste this company&apos;s published values or team principles
+                  </label>
+                  <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
+                    {formatInt(draftValues.length)} / {formatInt(COMPANY_VALUES_MAX)}
+                  </span>
+                </div>
+                <textarea
+                  id={valuesId}
+                  rows={3}
+                  maxLength={COMPANY_VALUES_MAX}
+                  disabled={savingValues}
+                  value={draftValues}
+                  onChange={(e) => {
+                    setDraftValues(e.target.value);
+                    if (valuesSavedMsg) setValuesSavedMsg(null);
+                    if (valuesError) setValuesError(null);
+                  }}
+                  placeholder="e.g., Ownership, customer focus, low ego, bias to ship small"
+                  className="input leading-relaxed"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingValues || !valuesDirty}
+                    onClick={() => void handleSaveValues()}
+                    className="btn btn-secondary btn-sm min-h-9"
+                  >
+                    {savingValues ? "Saving..." : "Save values"}
+                  </button>
+                  <span className="text-[13px] text-ink-3">
+                    Saved values carry into link-backs when you re-craft this chapter.
+                  </span>
+                </div>
+                {valuesError && (
+                  <p role="alert" className="text-[13px] text-danger">
+                    {valuesError}
+                  </p>
+                )}
+                {valuesSavedMsg && (
+                  <p role="status" className="text-[13px] text-ok">
+                    {valuesSavedMsg}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
           {!hasContent ? (
             <div className="py-6 space-y-2 max-w-[65ch]">
               <p className="text-[15px] font-semibold text-ink">
@@ -333,8 +513,34 @@ const InterviewPocketDialog: FC<{
                 </section>
               )}
 
+              {content.whyAnswers.length > 0 && (
+                <section className={content.pitch ? "pt-5 border-t border-line space-y-3" : "space-y-3"}>
+                  <h3 className="text-[13px] font-semibold text-accent">
+                    Why this company &amp; role?
+                  </h3>
+                  <ul className="divide-y divide-line">
+                    {content.whyAnswers.map((item, idx) => (
+                      <li key={`why-${idx}`} className="py-3 first:pt-0 last:pb-0 space-y-1 max-w-[65ch]">
+                        <p className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">
+                          {item.question}
+                        </p>
+                        <p className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+                          {item.answer}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
               {content.stories.length > 0 && (
-                <section className={content.pitch ? "pt-5 border-t border-line space-y-4" : "space-y-4"}>
+                <section
+                  className={
+                    content.pitch || content.whyAnswers.length > 0
+                      ? "pt-5 border-t border-line space-y-4"
+                      : "space-y-4"
+                  }
+                >
                   <h3 className="text-[13px] font-semibold text-ink-2">
                     STAR story bank
                   </h3>
@@ -354,24 +560,30 @@ const InterviewPocketDialog: FC<{
                         <dl className="space-y-1.5 text-[13px] leading-relaxed">
                           {(
                             [
-                              ["S", story.situation, false],
-                              ["T", story.task, false],
-                              ["A", story.action, false],
-                              ["R", story.result, true],
+                              ["S", story.situation, "neutral"],
+                              ["T", story.task, "neutral"],
+                              ["A", story.action, "neutral"],
+                              ["R", story.result, "ok"],
+                              ["Reflection", story.reflection, "neutral"],
+                              ["Link back", story.linkBack, "accent"],
                             ] as const
-                          ).map(([label, value, highlight]) =>
+                          ).map(([label, value, tone]) =>
                             value ? (
                               <div key={label} className="flex gap-2">
                                 <dt
                                   className={`font-semibold shrink-0 ${
-                                    highlight ? "text-ok" : "text-ink-2"
+                                    tone === "ok"
+                                      ? "text-ok"
+                                      : tone === "accent"
+                                        ? "text-accent"
+                                        : "text-ink-2"
                                   }`}
                                 >
                                   {label}
                                 </dt>
                                 <dd
                                   className={`${
-                                    highlight ? "text-ink" : "text-ink-2"
+                                    tone === "ok" || tone === "accent" ? "text-ink" : "text-ink-2"
                                   } [overflow-wrap:anywhere]`}
                                 >
                                   {value}
@@ -394,7 +606,7 @@ const InterviewPocketDialog: FC<{
               {content.talkingPoints.length > 0 && (
                 <section
                   className={
-                    content.pitch || content.stories.length > 0
+                    content.pitch || content.whyAnswers.length > 0 || content.stories.length > 0
                       ? "pt-5 border-t border-line space-y-3"
                       : "space-y-3"
                   }

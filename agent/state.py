@@ -180,6 +180,9 @@ class AgentState(TypedDict):
     # so it survives crash-rewind naturally (no reset entry needed).
     # Empty = pipeline default (config.RESUME_THEME env knob, else classic).
     resume_theme: NotRequired[str]
+    # Optional user-supplied company values / culture principles for
+    # behavioural interview link-backs (never fabricated by the model).
+    company_values: NotRequired[str]
     # Round 14 preview surface: the ADOPTED page html persisted beside the
     # PDF by the HTML export path (the preview IS the printed document -
     # the Dossier's render architecture). Empty for the LaTeX/xhtml2pdf
@@ -237,6 +240,7 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     StateFieldSpec("job_description", "input", "", in_initial=True),
     StateFieldSpec("original_resume", "input", "", in_initial=True),
     StateFieldSpec("resume_theme", "input", "", result_key="resume_theme"),
+    StateFieldSpec("company_values", "input", ""),
     StateFieldSpec(
         "target_pages", "input", 0,
         result_key="target_pages", result_default=1, result_coerce=int,

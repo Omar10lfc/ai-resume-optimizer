@@ -1209,11 +1209,14 @@ def create_app() -> FastAPI:
         payload: UpdateApplicationRequest,
         app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
     ) -> dict:
-        """Update an application's stage and/or personal note."""
+        """Update an application's stage, personal note, and/or company values."""
         store = default_workspace_store()
         _require_profile_enabled(store)
         row = store.update_application(
-            app_id, status=payload.status, note=payload.note
+            app_id,
+            status=payload.status,
+            note=payload.note,
+            company_values=payload.company_values,
         )
         if row is None:
             raise APIHTTPException(
@@ -1258,6 +1261,7 @@ def create_app() -> FastAPI:
                 payload.title,
                 payload.story,
                 payload.skills,
+                story_lens=payload.story_lens,
                 source_app_id=payload.source_app_id,
             )
         except LookupError:
@@ -1288,6 +1292,7 @@ def create_app() -> FastAPI:
                 title=payload.title,
                 story=payload.story,
                 skills=payload.skills,
+                story_lens=payload.story_lens,
                 source_app_id=payload.source_app_id,
             )
         except LookupError:

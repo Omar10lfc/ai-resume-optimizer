@@ -240,12 +240,14 @@ export interface StarStory {
   task: string;
   action: string;
   result: string;
+  reflection: string;
+  linkBack: string;
   extraNotes: string[];
   bodyText: string;
   summary: string;
 }
 
-type StarFieldKey = "useFor" | "situation" | "task" | "action" | "result";
+type StarFieldKey = "useFor" | "situation" | "task" | "action" | "result" | "reflection" | "linkBack";
 
 const STAR_FIELD_PATTERNS: ReadonlyArray<readonly [StarFieldKey, RegExp]> = [
   ["useFor", /^(?:[-*]\s*)?(?:\*\*Use for:?\*\*\s*(?::|-|\u2013|\u2014)?|Use for:)\s*(.+)$/i],
@@ -253,6 +255,8 @@ const STAR_FIELD_PATTERNS: ReadonlyArray<readonly [StarFieldKey, RegExp]> = [
   ["task", /^(?:[-*]\s*)?(?:\*\*(?:T|Task):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:T|Task):)\s*(.+)$/i],
   ["action", /^(?:[-*]\s*)?(?:\*\*(?:A|Action):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:A|Action):)\s*(.+)$/i],
   ["result", /^(?:[-*]\s*)?(?:\*\*(?:R|Result):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:R|Result):)\s*(.+)$/i],
+  ["reflection", /^(?:[-*]\s*)?(?:\*\*Reflection:?\*\*\s*(?::|-|\u2013|\u2014)?|Reflection:)\s*(.+)$/i],
+  ["linkBack", /^(?:[-*]\s*)?(?:\*\*(?:Link\s*back|Link|L):?\*\*\s*(?::|-|\u2013|\u2014)?|(?:Link\s*back|Link|L):)\s*(.+)$/i],
 ];
 
 /** Parse the STAR Story Bank section from interview-prep Markdown. */
@@ -274,10 +278,18 @@ export function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
       current.task ||
       current.action ||
       current.result ||
+      current.reflection ||
+      current.linkBack ||
       current.extraNotes.length > 0
     ) {
       const summaryParts = [current.situation, current.action, current.result].filter(Boolean);
-      const fallbackParts = [current.task, current.useFor, ...current.extraNotes].filter(Boolean);
+      const fallbackParts = [
+        current.task,
+        current.useFor,
+        current.reflection,
+        current.linkBack,
+        ...current.extraNotes,
+      ].filter(Boolean);
       const summary = (summaryParts.length > 0 ? summaryParts : fallbackParts).join(" ");
       const bodyText = [
         current.title,
@@ -286,6 +298,8 @@ export function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
         current.task,
         current.action,
         current.result,
+        current.reflection,
+        current.linkBack,
         ...current.extraNotes,
       ]
         .filter(Boolean)
@@ -330,6 +344,8 @@ export function parseStarStoryBank(interviewMarkdown: string): StarStory[] {
         task: "",
         action: "",
         result: "",
+        reflection: "",
+        linkBack: "",
         extraNotes: [],
       };
       continue;

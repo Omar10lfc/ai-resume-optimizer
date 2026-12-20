@@ -1789,7 +1789,7 @@ test("VaultView SSR renders living proof workspace and opens pre-tagged composer
     assert.ok(defaultHtml.includes('type="search"'));
     assert.ok(defaultHtml.includes("Add a real story"));
     assert.ok(defaultHtml.includes('aria-busy="true"'));
-    assert.equal(/maxlength="1500"/i.test(defaultHtml), false);
+    assert.equal(/maxlength="4000"/i.test(defaultHtml), false);
     assert.equal(defaultHtml.includes("\u2014"), false);
     assert.equal(defaultHtml.includes(" \u2013 "), false);
     assert.equal(defaultHtml.includes("font-mono"), false);
@@ -1798,13 +1798,15 @@ test("VaultView SSR renders living proof workspace and opens pre-tagged composer
     const blankDraftHtml = renderToStaticMarkup(
       React.createElement(mod.VaultView, { initialDraftSkill: "   " }),
     );
-    assert.equal(/maxlength="1500"/i.test(blankDraftHtml), false);
+    assert.equal(/maxlength="4000"/i.test(blankDraftHtml), false);
 
     const draftHtml = renderToStaticMarkup(
       React.createElement(mod.VaultView, { initialDraftSkill: "  Kubernetes  " }),
     );
     assert.match(draftHtml, /maxlength="120"/i);
-    assert.match(draftHtml, /maxlength="1500"/i);
+    assert.match(draftHtml, /maxlength="4000"/i);
+    assert.ok(draftHtml.includes("Story focus (optional, for interviews)"));
+    assert.ok(draftHtml.includes("Deepen for interviews (8 prompts)"));
     assert.match(draftHtml, /value="Kubernetes"/);
     assert.ok(draftHtml.includes("Save story"));
     assert.ok(draftHtml.includes("Cancel"));
@@ -2497,4 +2499,105 @@ test("Polar license error classification, API headers, and SettingsModal control
   assert.ok(settingsSrc.includes("/^https:\\/\\//i.test(licenseStatus.checkout_url)"));
   assert.ok(settingsSrc.includes("Get a lifetime license"));
   assert.equal(settingsSrc.includes("\u2014"), false);
+});
+
+test("parseStarStoryBank extracts R-STAR-L Reflection/Link back and preserves legacy stories", () => {
+  const md = [
+    "## STAR Story Bank",
+    "**Story: Shadow deployment** - Use for: Ownership",
+    "- S: No SWE support was available for deployment.",
+    "- T: Ship the new forecasting pipeline safely.",
+    "- A: Built a shadow test comparing old and new outputs.",
+    "- R: Improved forecast accuracy by 33%.",
+    "- Reflection: Next time I would document alerting thresholds earlier.",
+    "- Link back: That reflects your ownership principle when timelines are tight.",
+    "",
+    "**Story: Legacy story** - Use for: Debugging",
+    "- S: Payments stalled overnight.",
+    "- R: Restored queue in 20 minutes.",
+  ].join("\n");
+
+  const stories = authorshipModule.parseStarStoryBank(md);
+  assert.equal(stories.length, 2);
+  assert.equal(stories[0].reflection, "Next time I would document alerting thresholds earlier.");
+  assert.equal(stories[0].linkBack, "That reflects your ownership principle when timelines are tight.");
+  assert.equal(stories[1].reflection, "");
+  assert.equal(stories[1].linkBack, "");
+});
+
+test("InterviewPocketModal SSR renders R-STAR-L rows, Why answers, habit cue, and company values", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/InterviewPocketModal.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(mod.InterviewPocketModal, {
+        app: {
+          id: 42,
+          title: "Senior Backend Engineer",
+          status: "interviewing",
+          company_values: "Ownership, customer focus",
+          job_text: "Build reliable Python APIs.",
+          resume_text: "Built FastAPI services.",
+          created_at: 1700000000,
+          updated_at: 1700000100,
+          runs: [
+            {
+              id: 7,
+              session: "11111111-1111-1111-1111-111111111111",
+              score: 88,
+              ats_percentage: 82,
+              llm_score: 90,
+              review_failed: 0,
+              created_at: 1700000050,
+              result: {
+                session: "11111111-1111-1111-1111-111111111111",
+                optimized_resume: "Built FastAPI services.",
+                cover_letter: "Dear Hiring Manager,",
+                ats_result: "Strong fit.",
+                feedback: "Crisp.",
+                ats_percentage: 82,
+                score: 88,
+                score_class: "good",
+                weights: { ats: 0.6, llm: 0.4 },
+                artifacts: [],
+                status: "ok",
+                interview_questions: [
+                  "## STAR Story Bank",
+                  "**Story: API latency fix** - Use for: Ownership",
+                  "- S: Checkout APIs slowed during peak traffic.",
+                  "- T: Cut tail latency before the next release.",
+                  "- A: Added covering indexes and removed duplicate joins.",
+                  "- R: Cut p95 latency by 42%.",
+                  "- Reflection: I would add query-plan checks to CI earlier.",
+                  "- Link back: Fixing root causes fits your ownership value.",
+                  "",
+                  '## "Why This Company & Role?" Answers',
+                  "- **Why this company & role?**: I enjoy turning slow backend paths into steady services, and I want to bring that focus to your core API team.",
+                ].join("\n"),
+              },
+            },
+          ],
+        },
+        onClose: () => {},
+      }),
+    );
+    assert.ok(html.includes("rephrase the question aloud first"));
+    assert.ok(html.includes("Company values &amp; culture notes"));
+    assert.ok(html.includes("Ownership, customer focus"));
+    assert.ok(html.includes("Why this company &amp; role?"));
+    assert.ok(html.includes("Reflection"));
+    assert.ok(html.includes("I would add query-plan checks to CI earlier."));
+    assert.ok(html.includes("Link back"));
+    assert.ok(html.includes("Fixing root causes fits your ownership value."));
+    assert.equal(html.includes("\u2014"), false);
+    assert.equal(html.includes(" \u2013 "), false);
+    assertCleanProse(html, "InterviewPocketModal R-STAR-L SSR");
+  } finally {
+    await vite.close();
+  }
 });

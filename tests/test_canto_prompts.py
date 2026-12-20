@@ -15,7 +15,7 @@ def test_prompt_version_stamps_bumped():
     assert IMPROVER_PROMPT_VERSION == "improver@5"
     assert POLISHER_TARGET_VERSION == "polisher-target@3"
     assert COVER_LETTER_PROMPT_VERSION == "cover-letter@3"
-    assert INTERVIEW_PREP_PROMPT_VERSION == "interview-prep@2"
+    assert INTERVIEW_PREP_PROMPT_VERSION == "interview-prep@3"
 
 
 def test_anti_slop_and_humanizer_rules_present_in_improver_and_polisher_prompts():
@@ -175,10 +175,22 @@ def test_anti_slop_rules_present_in_cover_letter_and_interview_prep_prompts():
     assert "40%" in repaired
     assert repair_dash_hits == []
 
-    ip_prompt = _build_interview_prep_prompt(state)
+    ip_prompt = _build_interview_prep_prompt(
+        {
+            **state,
+            "human_notes": "Vault story: Disagreement with tech lead resolved via shadow test.",
+            "company_values": "Ownership, customer focus",
+        }
+    )
     ip_low = ip_prompt.lower()
     assert "## Preparation Tips" in ip_prompt
     assert "SECTION 6" in ip_prompt and "## Bullet Talking Points" in ip_prompt
+    assert "SECTION 7" in ip_prompt and '## "Why This Company & Role?" Answers' in ip_prompt
+    assert "Reflection:" in ip_prompt and "Link back:" in ip_prompt
+    assert "USER CONTEXT & PROOF VAULT STORIES" in ip_prompt
+    assert "Disagreement with tech lead resolved via shadow test." in ip_prompt
+    assert "COMPANY VALUES & CULTURE PRINCIPLES" in ip_prompt
+    assert "Ownership, customer focus" in ip_prompt
     assert "5" in ip_prompt and "20-second" in ip_low
     assert "SPOKEN HUMAN VOICE" in ip_prompt
     assert "\u2014" not in ip_prompt
@@ -265,3 +277,34 @@ def test_parse_bullet_talking_points_edge_cases():
         {"bullet_excerpt": "Cut query latency", "talking_point": "We added covering indexes."},
         {"bullet_excerpt": "Built retries", "talking_point": "Added exponential backoff."},
     ]
+
+
+def test_interview_prep_node_prose_guard_retries_once_and_records_hits():
+    from agent.nodes.interview_prep import interview_prep_node
+
+    calls: list[str] = []
+
+    class RetryingInterviewLLM:
+        def invoke(self, messages):
+            calls.append(str(messages[-1].content))
+            if len(calls) == 1:
+                return AIMessage(content="I spearheaded a robust platform migration and resonated deeply.")
+            return AIMessage(content="I led a database migration that cut read latency by 30% using robust caching.")
+
+    state = {
+        "job_text": "Backend Engineer",
+        "optimized_resume": "# Jane\n- Built Python APIs cutting read latency by 30%.",
+        "resume_text": "# Jane\n- Built Python APIs cutting read latency by 30%.",
+        "human_notes": "",
+        "company_values": "",
+        "missing_skills": "",
+    }
+    with use_gateway(LLMGateway(adapter=FakeProviderAdapter(interview_prep=RetryingInterviewLLM()))):
+        out = interview_prep_node(state)
+
+    assert len(calls) == 2
+    assert "PROSE QUALITY REVISION REQUIRED" in calls[1]
+    assert "spearheaded" in calls[1].lower()
+    assert out["prompt_versions"] == {"interview-prep": "interview-prep@3"}
+    assert "cut read latency by 30%" in out["interview_questions"]
+    assert out["prose_guard_hits"] == [{"stage": "interview_prep", "terms": ["robust"]}]

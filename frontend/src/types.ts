@@ -285,6 +285,7 @@ export interface ApplicationSummary {
   title: string;
   status: string;
   note?: string;
+  company_values?: string;
   applied_at?: number | null;
   created_at: number;
   updated_at: number;
@@ -311,6 +312,7 @@ export interface ApplicationDetail {
   title: string;
   status: string;
   note?: string;
+  company_values?: string;
   applied_at?: number | null;
   created_at: number;
   updated_at: number;
@@ -323,6 +325,8 @@ export interface ApplicationDetail {
   artifact_paths?: Artifact[];
   runs: ApplicationRun[];
 }
+
+export type StoryLens = "" | "success" | "failure" | "leadership";
 
 export type WorkspaceSpace = "craft" | "journey" | "vault";
 
@@ -339,6 +343,7 @@ export interface ProofItem {
   title: string;
   story: string;
   skills: string[];
+  story_lens?: StoryLens;
   source_app_id: number | null;
   created_at: number;
   updated_at: number;
