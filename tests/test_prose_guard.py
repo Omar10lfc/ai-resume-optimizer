@@ -632,3 +632,32 @@ def test_cover_letter_tracks_dashes_across_tool_removal_and_repair():
     assert len(repair_calls) == 2
     assert out_b["cover_letter_unevidenced_tools"] == ["Kubernetes"]
     assert out_b["prose_guard_hits"] == [{"stage": "cover_letter", "terms": [EM_DASH_LABEL]}]
+
+
+def test_cover_letter_flags_surviving_dash_in_partially_trimmed_paragraph():
+    k8s_job = BASE_JOB + "Experience with Kubernetes required.\n"
+    surviving = (
+        "I built FastAPI services at Acme Corp\u2014cutting p95 latency by 25% "
+        "across Python pipelines, REST endpoints, and internal reporting tools."
+    )
+    assert len(surviving) >= 120
+    draft = (
+        "Dear Hiring Manager,\n\n"
+        f"I deployed Kubernetes \u2013 scaling clusters daily. {surviving}\n\n"
+        "Sincerely,\nAlex"
+    )
+    labels: list[str] = []
+
+    class StaticDraftFast:
+        def invoke(self, messages):
+            return AIMessage(content=draft)
+
+    gw = LLMGateway(adapter=FakeProviderAdapter(fast=StaticDraftFast()))
+    orig_text = gw.invoke_text
+    gw.invoke_text = lambda *a, **kw: (labels.append(kw.get("label", "")), orig_text(*a, **kw))[1]  # type: ignore[method-assign]
+    with use_gateway(gw):
+        out = cover_letter_node(_cover_state(job_text=k8s_job))
+    assert labels == ["cover-letter", "cover-letter-prose-retry"]
+    assert out["cover_letter_unevidenced_tools"] == ["Kubernetes"]
+    assert out["prose_guard_hits"] == [{"stage": "cover_letter", "terms": [EM_DASH_LABEL]}]
+    assert "Kubernetes" not in out["cover_letter"]

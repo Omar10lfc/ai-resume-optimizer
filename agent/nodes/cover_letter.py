@@ -9,7 +9,7 @@ from ..helpers import (_safe_print, _safe_truncate, _strip_code_fences,
 from ..prose_guard import (EM_DASH_LABEL, SPACED_EN_DASH_LABEL,
                            build_prose_retry_instruction, scan_prohibited_terms)
 from ..resume_integrity import find_unevidenced_metric_claims
-from ..tool_claims import build_denied_tools, remove_sentences_naming_tools
+from ..tool_claims import _SENTENCE_SPLIT, build_denied_tools, remove_sentences_naming_tools
 from langchain_core.messages import HumanMessage, SystemMessage
 
 # Bump when the cover-letter prompt changes materially.
@@ -102,36 +102,54 @@ def _repair_cover_paragraphs(
     return "\n\n".join(repaired_out), repair_dash_hits
 
 
-def _raw_dash_hits_from_untouched(
+def _surviving_raw_sentences(raw_p: str, final_p: str) -> list[str]:
+    return [
+        sent for sent in _SENTENCE_SPLIT.split(raw_p)
+        if (tamed_sent := _tame_unicode_bullets(sent).strip()) and tamed_sent in final_p
+    ]
+
+
+def _raw_dash_hits_from_surviving(
     raw_unnormalized: str,
     raw_letter: str,
     final_letter: str,
     exempt_texts: Sequence[str],
 ) -> list[str]:
-    """Scan only untouched paragraphs' raw text for em/spaced en dashes."""
+    """Scan untouched paragraphs and surviving sentences of trimmed paragraphs for em/spaced en dashes."""
     raw_paras = [p.strip() for p in raw_unnormalized.split("\n\n") if p.strip()]
     tamed_paras = [p.strip() for p in raw_letter.split("\n\n") if p.strip()]
     final_paras = [p.strip() for p in final_letter.split("\n\n") if p.strip()]
     if len(raw_paras) != len(tamed_paras):
         return []
     pairs = list(zip(tamed_paras, raw_paras))
+    surviving_raw: list[str] = []
     if len(final_paras) == len(pairs):
-        untouched_raw = [
-            raw_p for final_p, (tamed_p, raw_p) in zip(final_paras, pairs)
-            if final_p == tamed_p
-        ]
+        for final_p, (tamed_p, raw_p) in zip(final_paras, pairs):
+            if final_p == tamed_p:
+                surviving_raw.append(raw_p)
+            else:
+                surviving_raw.extend(_surviving_raw_sentences(raw_p, final_p))
     else:
         cursor = 0
-        untouched_raw = []
         for final_p in final_paras:
+            matched = False
             for idx in range(cursor, len(pairs)):
                 if final_p == pairs[idx][0]:
-                    untouched_raw.append(pairs[idx][1])
+                    surviving_raw.append(pairs[idx][1])
+                    cursor = idx + 1
+                    matched = True
+                    break
+            if matched:
+                continue
+            for idx in range(cursor, len(pairs)):
+                sents = _surviving_raw_sentences(pairs[idx][1], final_p)
+                if sents:
+                    surviving_raw.extend(sents)
                     cursor = idx + 1
                     break
     hits: list[str] = []
-    for raw_p in untouched_raw:
-        for hit in scan_prohibited_terms(raw_p, exempt_texts=exempt_texts):
+    for raw_chunk in surviving_raw:
+        for hit in scan_prohibited_terms(raw_chunk, exempt_texts=exempt_texts):
             if hit in (EM_DASH_LABEL, SPACED_EN_DASH_LABEL) and hit not in hits:
                 hits.append(hit)
     return hits
@@ -271,7 +289,7 @@ def cover_letter_node(state: AgentState):
                     f"removed {len(removals)} sentence(s)")
         letter, repair_dash_hits = _repair_cover_paragraphs(
             raw_letter, letter, denied, evidence, exempt_texts=exempt_texts)
-        dash_hits = _raw_dash_hits_from_untouched(
+        dash_hits = _raw_dash_hits_from_surviving(
             raw_unnormalized, raw_letter, letter, exempt_texts)
         for hit in repair_dash_hits:
             if hit not in dash_hits:
