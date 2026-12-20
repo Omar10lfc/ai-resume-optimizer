@@ -2408,3 +2408,17 @@ test("breakFixtures demo/huge and BreakUiHarness satisfy typography, tabpanel, s
   assert.ok(harnessSrc.includes("onSettingsSaved={noop}"));
   assert.ok(harnessSrc.includes("onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}"));
 });
+
+test("Task 16 live Edge fixes keep wrapping, 200% zoom header, and >=24px targets", () => {
+  const resultsSrc = fs.readFileSync(path.resolve("src/components/ResultsDashboard.tsx"), "utf-8");
+  assert.ok(resultsSrc.includes('className="canto-h1 [overflow-wrap:anywhere]"'));
+  const authorshipSrc = fs.readFileSync(path.resolve("src/components/AuthorshipSheet.tsx"), "utf-8");
+  assert.match(authorshipSrc, /border-b border-line \[overflow-wrap:anywhere\]/);
+  const headerSrc = fs.readFileSync(path.resolve("src/components/Header.tsx"), "utf-8");
+  assert.ok(headerSrc.includes("flex flex-wrap md:flex-nowrap"));
+  assert.equal(headerSrc.includes("sm:flex-nowrap"), false);
+  const reviewSrc = fs.readFileSync(path.resolve("src/components/HumanReviewModal.tsx"), "utf-8");
+  assert.ok(reviewSrc.includes("flex-1 min-w-6 min-h-7 text-left text-xs"));
+  assert.ok(reviewSrc.includes("flex items-center gap-2 min-h-6 py-0.5 text-xs font-medium text-ink"));
+  assert.ok(reviewSrc.includes("flex items-start gap-1.5 min-h-6 py-0.5 text-2xs text-warn"));
+});

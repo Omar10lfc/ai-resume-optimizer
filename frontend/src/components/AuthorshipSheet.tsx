@@ -282,7 +282,7 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                   return (
                     <h2
                       key={`h-${blockIdx}`}
-                      className="text-[22px] font-semibold tracking-tight leading-tight text-ink pt-1 pb-2 border-b border-line"
+                      className="text-[22px] font-semibold tracking-tight leading-tight text-ink pt-1 pb-2 border-b border-line [overflow-wrap:anywhere]"
                     >
                       {renderInlineContent(block.text, `h1-${blockIdx}`)}
                     </h2>
@@ -292,7 +292,7 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                   return (
                     <h3
                       key={`h-${blockIdx}`}
-                      className="text-[18px] font-semibold tracking-tight leading-snug text-ink pt-3 pb-1 border-b border-line"
+                      className="text-[18px] font-semibold tracking-tight leading-snug text-ink pt-3 pb-1 border-b border-line [overflow-wrap:anywhere]"
                     >
                       {renderInlineContent(block.text, `h2-${blockIdx}`)}
                     </h3>
@@ -301,7 +301,7 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                 return (
                   <h4
                     key={`h-${blockIdx}`}
-                    className="text-[16px] font-semibold leading-snug text-ink pt-2"
+                    className="text-[16px] font-semibold leading-snug text-ink pt-2 [overflow-wrap:anywhere]"
                   >
                     {renderInlineContent(block.text, `h3-${blockIdx}`)}
                   </h4>

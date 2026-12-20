@@ -215,15 +215,15 @@ export const Header: FC<HeaderProps> = ({
 
   return (
     <header className="w-full border-b border-line bg-surface/85 backdrop-blur-md sticky top-0 z-40">
-      <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 min-h-14 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
+      <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 min-h-14 py-2 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 md:gap-3">
         {/* Brand lockup */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0 order-1 sm:flex-1">
+        <div className="flex items-center gap-2 min-w-0 shrink-0 order-1 md:flex-1">
           <CantoMark size={24} />
           <span className="canto-wordmark">Canto</span>
         </div>
 
         {/* 3-segment workspace navigation */}
-        <div className="w-full sm:w-auto sm:min-w-[276px] order-3 sm:order-2">
+        <div className="w-full md:w-auto md:min-w-[276px] order-3 md:order-2">
           <div
             role="tablist"
             aria-label="Workspace spaces"
@@ -274,7 +274,7 @@ export const Header: FC<HeaderProps> = ({
         </div>
 
         {/* Utility controls: theme popover, settings, optional reset */}
-        <div className="flex items-center justify-end gap-1.5 shrink-0 order-2 sm:order-3 sm:flex-1">
+        <div className="flex items-center justify-end gap-1.5 shrink-0 order-2 md:order-3 md:flex-1">
           <div className="relative">
             <button
               ref={themeTriggerRef}

@@ -636,7 +636,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
                               setEditingId(chip.id);
                               setEditingValue(chip.label);
                             }}
-                            className="flex-1 min-w-0 min-h-7 text-left text-xs text-ink px-1 py-1 leading-normal line-clamp-2 [overflow-wrap:anywhere] cursor-pointer"
+                            className="flex-1 min-w-6 min-h-7 text-left text-xs text-ink px-1 py-1 leading-normal line-clamp-2 [overflow-wrap:anywhere] cursor-pointer"
                             title={
                               triage?.reason
                                 ? `${chip.label}: ${triage.reason}`
@@ -864,7 +864,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
                       </button>
                     </div>
                     {line.requiresTruthConfirmation && (
-                      <label className="flex items-start gap-1.5 text-2xs text-warn font-medium cursor-pointer select-none pl-1">
+                      <label className="flex items-start gap-1.5 min-h-6 py-0.5 text-2xs text-warn font-medium cursor-pointer select-none pl-1">
                         <input
                           type="checkbox"
                           className="mt-0.5 shrink-0 accent-[var(--accent)]"
@@ -896,7 +896,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
       {/* Save new story to Proof Vault */}
       {defaultDraft && (
         <div className="mt-4 p-3 rounded-md2 bg-inset border border-line space-y-3">
-          <label className="flex items-center gap-2 text-xs font-medium text-ink cursor-pointer select-none">
+          <label className="flex items-center gap-2 min-h-6 py-0.5 text-xs font-medium text-ink cursor-pointer select-none">
             <input
               type="checkbox"
               className="shrink-0 accent-[var(--accent)]"

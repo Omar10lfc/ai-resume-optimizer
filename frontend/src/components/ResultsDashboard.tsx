@@ -483,7 +483,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       {/* 1. Calm Readiness Header */}
       <header className="space-y-4">
         <div className="space-y-1.5">
-          <h1 className="canto-h1">{resolvedRoleTitle}</h1>
+          <h1 className="canto-h1 [overflow-wrap:anywhere]">{resolvedRoleTitle}</h1>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck weight="regular" className="w-4 h-4 text-ok shrink-0" aria-hidden="true" />
