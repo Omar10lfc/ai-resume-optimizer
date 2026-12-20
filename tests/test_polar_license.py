@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import agent.config
 from server import app as server_app
 from server import runners
 from server.polar_license import (
@@ -23,10 +25,15 @@ from server.polar_license import (
     reset_trial_tracker,
     validate_polar_license_key,
 )
+from server.workspace_store import (
+    NullCheckpointDeleter,
+    WorkspaceStore,
+    use_workspace_store,
+)
 
 
 @pytest.fixture(autouse=True)
-def _reset_polar_state(monkeypatch: pytest.MonkeyPatch):
+def _reset_polar_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clear_license_cache()
     reset_trial_tracker()
     for var in (
@@ -40,7 +47,16 @@ def _reset_polar_state(monkeypatch: pytest.MonkeyPatch):
         "POLAR_LICENSE_CACHE_TTL_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
-    yield
+    monkeypatch.setattr(agent.config, "OUTPUT_ROOT", tmp_path / "artifacts")
+    store = WorkspaceStore(
+        profile_db_path=tmp_path / "profile.sqlite3",
+        runs_db_path=tmp_path / "runs.sqlite3",
+        profile_enabled=True,
+        output_root=tmp_path / "artifacts",
+        checkpoint_deleter=NullCheckpointDeleter(),
+    )
+    with use_workspace_store(store):
+        yield
     clear_license_cache()
     reset_trial_tracker()
 
