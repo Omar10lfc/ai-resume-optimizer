@@ -13,7 +13,12 @@ chrome.runtime.onInstalled.addListener(() => {
 
   // Set default settings if not already present
   chrome.storage.local.get(["backendUrl"], (data) => {
-    if (!data.backendUrl) {
+    const readErr = chrome.runtime.lastError;
+    if (readErr) {
+      console.warn("[Background] Failed to read default settings:", readErr.message);
+      return;
+    }
+    if (!data?.backendUrl) {
       chrome.storage.local.set({
         backendUrl: "http://localhost:8000",
       });
@@ -38,38 +43,59 @@ chrome.action?.onClicked?.addListener((tab) => {
 
 // Relay messages between content script and side panel
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === "JOB_EXTRACTED" && message.job) {
-    // Open side panel immediately on the incoming message turn so Chrome
-    // preserves the user-gesture context from the page button click.
-    let opened = false;
-    const openPromise =
-      sender.tab?.id && chrome.sidePanel?.open
-        ? chrome.sidePanel
-            .open({ tabId: sender.tab.id })
-            .then(() => {
-              opened = true;
-            })
-            .catch((err) => {
-              console.warn("[Background] Could not open side panel programmatically:", err);
-            })
-        : Promise.resolve();
+  if (sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return;
+  if (!message || typeof message !== "object") return;
+  const payload = message as { type?: unknown; job?: unknown };
+  if (
+    payload.type !== "JOB_EXTRACTED" ||
+    typeof payload.job !== "object" ||
+    payload.job === null ||
+    Array.isArray(payload.job) ||
+    typeof (payload.job as { description?: unknown }).description !== "string"
+  ) {
+    return;
+  }
+  const job = payload.job;
 
-    // 1. Cache the most recently scraped job
-    chrome.storage.local.set({ pendingScrapedJob: message.job }, () => {
-      // 2. Notify any already-open side panel
-      chrome.runtime.sendMessage({
-        type: "JOB_DETECTED",
-        job: message.job,
-      }).catch(() => {
-        // Ignored if side panel is not yet open
-      });
+  // Open side panel immediately on the incoming message turn so Chrome
+  // preserves the user-gesture context from the page button click.
+  let opened = false;
+  const openPromise =
+    sender.tab?.id && chrome.sidePanel?.open
+      ? chrome.sidePanel
+          .open({ tabId: sender.tab.id })
+          .then(() => {
+            opened = true;
+          })
+          .catch((err) => {
+            console.warn("[Background] Could not open side panel programmatically:", err);
+          })
+      : Promise.resolve();
 
+  // 1. Cache the most recently scraped job
+  chrome.storage.local.set({ pendingScrapedJob: job }, () => {
+    const storageErr = chrome.runtime.lastError;
+    if (storageErr) {
+      console.warn("[Background] Failed to persist scraped job:", storageErr.message);
       void openPromise.then(() => {
-        sendResponse({ ok: true, opened });
+        sendResponse({ ok: false, opened });
       });
+      return;
+    }
+
+    // 2. Notify any already-open side panel
+    chrome.runtime.sendMessage({
+      type: "JOB_DETECTED",
+      job,
+    }).catch(() => {
+      // Ignored if side panel is not yet open
     });
 
-    return true;
-  }
+    void openPromise.then(() => {
+      sendResponse({ ok: true, opened });
+    });
+  });
+
+  return true;
 });
 

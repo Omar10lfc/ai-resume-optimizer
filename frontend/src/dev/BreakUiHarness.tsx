@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import App from "../App";
 import { createApplicationBookmark } from "../api";
 import { Header } from "../components/Header";
@@ -8,6 +8,7 @@ import { HumanReviewModal } from "../components/HumanReviewModal";
 import { ResultsDashboard } from "../components/ResultsDashboard";
 import { JourneyView } from "../components/JourneyView";
 import { VaultView } from "../components/VaultView";
+import { SettingsModal } from "../components/SettingsModal";
 import { ToastStack } from "../components/ToastStack";
 import type { Toast, ToastTone } from "../lib/useToasts";
 import type {
@@ -34,9 +35,10 @@ function readInitialUrlState(): {
   mode: BreakMode;
   space: WorkspaceSpace;
   dir: "rtl" | undefined;
+  settingsOpen: boolean;
 } {
   if (typeof window === "undefined") {
-    return { mode: "live", space: "craft", dir: undefined };
+    return { mode: "live", space: "craft", dir: undefined, settingsOpen: false };
   }
   const params = new URLSearchParams(window.location.search);
   const rawMode = params.get("data") ?? "live";
@@ -46,7 +48,8 @@ function readInitialUrlState(): {
     ? (rawSpace as WorkspaceSpace)
     : "craft";
   const dir = params.get("dir") === "rtl" ? "rtl" : undefined;
-  return { mode, space, dir };
+  const settingsOpen = params.get("settings") === "1";
+  return { mode, space, dir, settingsOpen };
 }
 
 function writeUrlParam(key: "data" | "space", value: string, defaultValue: string) {
@@ -117,7 +120,9 @@ const FixtureView: React.FC<{
   space: WorkspaceSpace;
   onSelectSpace: (space: WorkspaceSpace) => void;
   dir: "rtl" | undefined;
-}> = ({ mode, fixture, space, onSelectSpace, dir }) => {
+  initialSettingsOpen: boolean;
+}> = ({ mode, fixture, space, onSelectSpace, dir, initialSettingsOpen }) => {
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(initialSettingsOpen);
   const [jobMode, setJobMode] = useState<"text" | "url">(fixture.jobMode);
   const [jobText, setJobText] = useState<string>(fixture.jobText);
   const [jobUrl, setJobUrl] = useState<string>(fixture.jobUrl);
@@ -151,7 +156,7 @@ const FixtureView: React.FC<{
   );
   const nextToastIdRef = useRef<number>(10000);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const origFetch = window.fetch.bind(window);
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = urlOfFetchInput(input);
@@ -503,13 +508,18 @@ const FixtureView: React.FC<{
         activeSpace={space}
         onSelectSpace={onSelectSpace}
         onReset={space === "craft" ? noop : undefined}
-        onOpenSettings={noop}
+        onOpenSettings={() => setSettingsOpen(true)}
         isProcessing={false}
         journeyCount={activeChapterCount}
         vaultCount={vaultCount}
       />
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 pt-5 pb-20">
+        <section
+          id="workspace-tabpanel"
+          role="tabpanel"
+          aria-labelledby={`space-tab-${space}`}
+        >
         {space === "craft" && (
           <>
             <StepTimeline
@@ -581,6 +591,7 @@ const FixtureView: React.FC<{
               onSelectSpace("vault");
             }}
             onNotify={pushToast}
+            onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}
             refreshToken={journeyRefreshToken}
           />
         )}
@@ -593,9 +604,15 @@ const FixtureView: React.FC<{
             onVaultChanged={() => setJourneyRefreshToken((n) => n + 1)}
           />
         )}
+        </section>
       </main>
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSettingsSaved={noop}
+      />
     </div>
   );
 };
@@ -627,6 +644,7 @@ export const BreakUiHarness: React.FC = () => {
           space={space}
           onSelectSpace={selectSpace}
           dir={initial.dir}
+          initialSettingsOpen={initial.settingsOpen}
         />
       )}
 

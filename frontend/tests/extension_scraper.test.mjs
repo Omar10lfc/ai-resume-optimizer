@@ -471,3 +471,184 @@ test("content script clears stale job on SPA navigation and survives invalidated
     }
   }
 });
+
+test("background worker validates senders/payloads, preserves gesture order, and checks storage lastError", async () => {
+  const prevChrome = globalThis.chrome;
+  const prevWarn = console.warn;
+
+  let onInstalled;
+  let onMessage;
+  let lastError = null;
+  let getResult = {};
+  let storageSetBehavior = (_items, cb) => cb?.();
+  let callOrder = [];
+  let storageWrites = [];
+  let relayedMessages = [];
+  let warnings = [];
+  let resolveOpen;
+
+  globalThis.chrome = {
+    runtime: {
+      id: "canto-ext-id",
+      get lastError() {
+        return lastError;
+      },
+      onInstalled: {
+        addListener(fn) {
+          onInstalled = fn;
+        },
+      },
+      onMessage: {
+        addListener(fn) {
+          onMessage = fn;
+        },
+      },
+      sendMessage(msg) {
+        relayedMessages.push(msg);
+        return Promise.resolve();
+      },
+    },
+    action: {
+      onClicked: {
+        addListener() {},
+      },
+    },
+    sidePanel: {
+      setPanelBehavior() {
+        return Promise.resolve();
+      },
+      open() {
+        callOrder.push("sidePanel.open");
+        return new Promise((resolve) => {
+          resolveOpen = resolve;
+        });
+      },
+    },
+    storage: {
+      local: {
+        get(_keys, cb) {
+          cb?.(getResult);
+        },
+        set(items, cb) {
+          callOrder.push("storage.local.set");
+          storageWrites.push(items);
+          storageSetBehavior(items, cb);
+        },
+      },
+    },
+  };
+  console.warn = (...args) => {
+    warnings.push(args.join(" "));
+  };
+
+  const reset = () => {
+    lastError = null;
+    getResult = {};
+    storageSetBehavior = (_items, cb) => cb?.();
+    callOrder = [];
+    storageWrites = [];
+    relayedMessages = [];
+    warnings = [];
+    resolveOpen = undefined;
+  };
+
+  const dispatchMessage = (message, sender) =>
+    new Promise((resolve) => {
+      let responded = false;
+      const keepOpen = onMessage(message, sender, (response) => {
+        responded = true;
+        resolve({ keepOpen, responded, response });
+      });
+      if (!keepOpen && !responded) {
+        resolve({ keepOpen, responded: false, response: undefined });
+      }
+    });
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true, fs: { allow: [path.resolve("..")] } },
+    appType: "custom",
+    logLevel: "silent",
+  });
+
+  try {
+    await vite.ssrLoadModule(path.resolve("../extension/src/background.ts"));
+    assert.equal(typeof onInstalled, "function");
+    assert.equal(typeof onMessage, "function");
+
+    // (e) onInstalled skips default backendUrl write when chrome.runtime.lastError is set
+    reset();
+    lastError = { message: "read failed" };
+    assert.doesNotThrow(() => onInstalled());
+    assert.equal(storageWrites.length, 0);
+    assert.equal(warnings.length, 1);
+
+    // (a) malformed messages and foreign sender.id are ignored without throwing
+    reset();
+    const ownSender = { id: "canto-ext-id", tab: { id: 7 } };
+    const invalidCases = [
+      [null, ownSender],
+      [undefined, ownSender],
+      ["JOB_EXTRACTED", ownSender],
+      [{ type: "OTHER", job: { description: "valid" } }, ownSender],
+      [{ type: "JOB_EXTRACTED" }, ownSender],
+      [{ type: "JOB_EXTRACTED", job: null }, ownSender],
+      [{ type: "JOB_EXTRACTED", job: [] }, ownSender],
+      [{ type: "JOB_EXTRACTED", job: { title: "no desc" } }, ownSender],
+      [
+        { type: "JOB_EXTRACTED", job: { description: "Role details" } },
+        { id: "foreign-ext-id", tab: { id: 7 } },
+      ],
+    ];
+    for (const [msg, sender] of invalidCases) {
+      let responded = false;
+      let keepOpen;
+      assert.doesNotThrow(() => {
+        keepOpen = onMessage(msg, sender, () => {
+          responded = true;
+        });
+      });
+      assert.equal(keepOpen, undefined);
+      assert.equal(responded, false);
+    }
+    assert.deepEqual(callOrder, []);
+    assert.equal(storageWrites.length, 0);
+    assert.equal(relayedMessages.length, 0);
+
+    // (b) & (c) sidePanel.open runs synchronously before storage.local.set;
+    // storage.local.set lastError returns { ok: false, opened: true } without relaying JOB_DETECTED
+    reset();
+    const job = { title: "Staff Engineer", company: "Acme", description: "Build APIs." };
+    storageSetBehavior = (_items, cb) => {
+      lastError = { message: "quota exceeded" };
+      cb?.();
+      lastError = null;
+    };
+    const errPromise = dispatchMessage({ type: "JOB_EXTRACTED", job }, ownSender);
+    assert.deepEqual(callOrder, ["sidePanel.open", "storage.local.set"]);
+    assert.equal(typeof resolveOpen, "function");
+    resolveOpen();
+    const errOutcome = await errPromise;
+    assert.equal(errOutcome.keepOpen, true);
+    assert.deepEqual(errOutcome.response, { ok: false, opened: true });
+    assert.equal(relayedMessages.length, 0);
+    assert.equal(warnings.length, 1);
+
+    // (d) happy path sets pendingScrapedJob, relays JOB_DETECTED, returns { ok: true, opened: true }
+    reset();
+    const okPromise = dispatchMessage({ type: "JOB_EXTRACTED", job }, ownSender);
+    assert.deepEqual(callOrder, ["sidePanel.open", "storage.local.set"]);
+    resolveOpen();
+    const okOutcome = await okPromise;
+    assert.equal(okOutcome.keepOpen, true);
+    assert.deepEqual(okOutcome.response, { ok: true, opened: true });
+    assert.deepEqual(storageWrites, [{ pendingScrapedJob: job }]);
+    assert.deepEqual(relayedMessages, [{ type: "JOB_DETECTED", job }]);
+    assert.equal(warnings.length, 0);
+  } finally {
+    await vite.close();
+    console.warn = prevWarn;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+});

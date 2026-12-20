@@ -2372,3 +2372,34 @@ test("App and JourneyView Round 1 review guards protect clip resets, deletes, an
     "Must not fire refreshInsightsQuietly alongside onJourneyChanged",
   );
 });
+
+test("breakFixtures demo/huge and BreakUiHarness satisfy typography, tabpanel, settings, and refresh contracts", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/dev/breakFixtures.ts");
+    const demoJson = JSON.stringify(mod.BREAK_FIXTURES.demo);
+    const hugeJson = JSON.stringify(mod.BREAK_FIXTURES.huge);
+    assertCleanProse(demoJson, "BREAK_FIXTURES.demo");
+    assert.equal(hugeJson.includes("\u2014"), false, "BREAK_FIXTURES.huge must not contain an em dash");
+  } finally {
+    await vite.close();
+  }
+
+  const harnessSrc = fs.readFileSync(path.resolve("src/dev/BreakUiHarness.tsx"), "utf-8");
+  assert.match(harnessSrc, /useLayoutEffect\s*\(\s*\(\)\s*=>\s*\{\s*const origFetch\s*=/);
+  assert.equal(/\buseEffect\b/.test(harnessSrc), false, "BreakUiHarness fetch mock must use useLayoutEffect");
+  assert.ok(harnessSrc.includes('id="workspace-tabpanel"'));
+  assert.ok(harnessSrc.includes('role="tabpanel"'));
+  assert.ok(harnessSrc.includes("aria-labelledby={`space-tab-${space}`}"));
+  assert.ok(harnessSrc.includes('import { SettingsModal } from "../components/SettingsModal";'));
+  assert.ok(harnessSrc.includes('params.get("settings") === "1"'));
+  assert.ok(harnessSrc.includes("onOpenSettings={() => setSettingsOpen(true)}"));
+  assert.ok(harnessSrc.includes("<SettingsModal"));
+  assert.ok(harnessSrc.includes("onSettingsSaved={noop}"));
+  assert.ok(harnessSrc.includes("onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}"));
+});

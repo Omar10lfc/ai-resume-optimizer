@@ -86,7 +86,7 @@ const DEMO_ORIGINAL_RESUME = `# Jordan Patel
 jordan.patel@example.com · San Francisco, CA
 
 ## Experience
-### Senior Software Engineer — Acme Cloud (2022–Present)
+### Senior Software Engineer | Acme Cloud (2022–Present)
 - Built React 19 and TypeScript dashboards serving 45k monthly active users with 99.95% availability.
 - Reduced API p95 latency from 420ms to 165ms by introducing Redis caching and PostgreSQL composite indexes.
 - Collaborated with Product and Design to streamline onboarding and cut drop-off by 18%.
@@ -98,7 +98,7 @@ const DEMO_OPTIMIZED_RESUME = `# Jordan Patel
 jordan.patel@example.com · San Francisco, CA
 
 ## Experience
-### Senior Software Engineer — Acme Cloud (2022–Present)
+### Senior Software Engineer | Acme Cloud (2022–Present)
 - Built React 19 and TypeScript customer dashboards serving 45k monthly active users with 99.95% availability and WCAG AA keyboard navigation.
 - Cut FastAPI and PostgreSQL p95 endpoint latency from 420ms to 165ms using Redis read-through caching and targeted composite indexes.
 - Partnered with Product and Design to streamline self-serve onboarding, reducing drop-off by 18%.
@@ -351,7 +351,7 @@ const DEMO_FIXTURE: BreakFixture = {
   failedNode: null,
   jobMode: "text",
   jobText:
-    "Staff Frontend & Backend Engineer — Acme Cloud\n\nBuild reliable TypeScript/React interfaces and Python/FastAPI APIs with OpenTelemetry tracing and Kubernetes deployments.",
+    "Staff Frontend & Backend Engineer at Acme Cloud\n\nBuild reliable TypeScript/React interfaces and Python/FastAPI APIs with OpenTelemetry tracing and Kubernetes deployments.",
   jobUrl: "https://boards.greenhouse.io/acme/jobs/123456",
   jobMeta: {
     title: "Staff Frontend & Backend Engineer",
@@ -394,7 +394,7 @@ const DEMO_FIXTURE: BreakFixture = {
   applications: [
     {
       id: 1,
-      title: "Staff Frontend & Backend Engineer — Acme Cloud",
+      title: "Staff Frontend & Backend Engineer at Acme Cloud",
       status: "tailored",
       note: "Preparing for technical screen next Tuesday",
       applied_at: null,
@@ -406,7 +406,7 @@ const DEMO_FIXTURE: BreakFixture = {
     },
     {
       id: 2,
-      title: "Senior Platform Engineer — Northwind",
+      title: "Senior Platform Engineer at Northwind",
       status: "applied",
       note: "Submitted with referral; follow up on Thursday",
       applied_at: 1764920000,
@@ -418,7 +418,7 @@ const DEMO_FIXTURE: BreakFixture = {
     },
     {
       id: 3,
-      title: "Principal Reliability Engineer — Lattice Cloud",
+      title: "Principal Reliability Engineer at Lattice Cloud",
       status: "saved",
       note: "Check Kubernetes ownership requirements before crafting",
       applied_at: null,
@@ -432,7 +432,7 @@ const DEMO_FIXTURE: BreakFixture = {
   applicationDetails: {
     1: {
       id: 1,
-      title: "Staff Frontend & Backend Engineer — Acme Cloud",
+      title: "Staff Frontend & Backend Engineer at Acme Cloud",
       status: "tailored",
       note: "Preparing for technical screen next Tuesday",
       applied_at: null,
@@ -442,7 +442,7 @@ const DEMO_FIXTURE: BreakFixture = {
       best_score: 86,
       last_run_at: 1765003600,
       job_text:
-        "Staff Frontend & Backend Engineer — Acme Cloud\n\nBuild reliable TypeScript/React interfaces and Python/FastAPI APIs with OpenTelemetry tracing and Kubernetes deployments.",
+        "Staff Frontend & Backend Engineer at Acme Cloud\n\nBuild reliable TypeScript/React interfaces and Python/FastAPI APIs with OpenTelemetry tracing and Kubernetes deployments.",
       resume_text: DEMO_ORIGINAL_RESUME,
       runs: [
         {
@@ -469,7 +469,7 @@ const DEMO_FIXTURE: BreakFixture = {
     },
     2: {
       id: 2,
-      title: "Senior Platform Engineer — Northwind",
+      title: "Senior Platform Engineer at Northwind",
       status: "applied",
       note: "Submitted with referral; follow up on Thursday",
       applied_at: 1764920000,
@@ -478,7 +478,7 @@ const DEMO_FIXTURE: BreakFixture = {
       attempts: 1,
       best_score: 79,
       last_run_at: 1764903600,
-      job_text: "Senior Platform Engineer — Northwind\n\nOperate distributed Python services with GraphQL and Kubernetes.",
+      job_text: "Senior Platform Engineer at Northwind\n\nOperate distributed Python services with GraphQL and Kubernetes.",
       resume_text: DEMO_ORIGINAL_RESUME,
       runs: [
         {
@@ -507,7 +507,7 @@ const DEMO_FIXTURE: BreakFixture = {
     },
     3: {
       id: 3,
-      title: "Principal Reliability Engineer — Lattice Cloud",
+      title: "Principal Reliability Engineer at Lattice Cloud",
       status: "saved",
       note: "Check Kubernetes ownership requirements before crafting",
       applied_at: null,
@@ -517,7 +517,7 @@ const DEMO_FIXTURE: BreakFixture = {
       best_score: null,
       last_run_at: null,
       job_text:
-        "Principal Reliability Engineer — Lattice Cloud\n\nLead OpenTelemetry instrumentation, Kubernetes cluster reliability, and PostgreSQL performance tuning across multi-region services.",
+        "Principal Reliability Engineer at Lattice Cloud\n\nLead OpenTelemetry instrumentation, Kubernetes cluster reliability, and PostgreSQL performance tuning across multi-region services.",
       resume_text: "",
       runs: [],
     },
@@ -542,8 +542,8 @@ const DEMO_FIXTURE: BreakFixture = {
         skill: "OpenTelemetry",
         role_count: 3,
         example_roles: [
-          "Staff Frontend & Backend Engineer — Acme Cloud",
-          "Principal Reliability Engineer — Lattice Cloud",
+          "Staff Frontend & Backend Engineer at Acme Cloud",
+          "Principal Reliability Engineer at Lattice Cloud",
         ],
         covered_in_vault: false,
       },
@@ -551,23 +551,23 @@ const DEMO_FIXTURE: BreakFixture = {
         skill: "Kubernetes",
         role_count: 2,
         example_roles: [
-          "Staff Frontend & Backend Engineer — Acme Cloud",
-          "Senior Platform Engineer — Northwind",
+          "Staff Frontend & Backend Engineer at Acme Cloud",
+          "Senior Platform Engineer at Northwind",
         ],
         covered_in_vault: false,
       },
       {
         skill: "GraphQL",
         role_count: 2,
-        example_roles: ["Senior Platform Engineer — Northwind"],
+        example_roles: ["Senior Platform Engineer at Northwind"],
         covered_in_vault: false,
       },
       {
         skill: "PostgreSQL",
         role_count: 2,
         example_roles: [
-          "Staff Frontend & Backend Engineer — Acme Cloud",
-          "Principal Reliability Engineer — Lattice Cloud",
+          "Staff Frontend & Backend Engineer at Acme Cloud",
+          "Principal Reliability Engineer at Lattice Cloud",
         ],
         covered_in_vault: true,
       },
@@ -1442,7 +1442,7 @@ function buildHugeFixture(): BreakFixture {
     const ts = 1765000000 - i * 3600;
     return {
       id: i + 1,
-      title: `Role #${i + 1} — Platform Engineer at Example Corp (${i % 12 === 0 ? "Team Alpha" : "Core"})`,
+      title: `Role #${i + 1} - Platform Engineer at Example Corp (${i % 12 === 0 ? "Team Alpha" : "Core"})`,
       status,
       note: i % 10 === 0 ? `Note for chapter #${i + 1}` : "",
       applied_at: isMilestone ? ts : null,
