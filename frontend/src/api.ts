@@ -6,6 +6,7 @@ import type {
   ChapterStage,
   ClassifiedNoteLine,
   JourneyInsights,
+  LicenseStatus,
   OptimizationResult,
   PaginatedApplicationsResponse,
   ProofItem,
@@ -82,6 +83,7 @@ export interface ExtensionSettings {
   appAuthUser: string;
   appAuthPass: string;
   customGroqKey: string;
+  licenseKey: string;
 }
 
 export interface ProviderHealth {
@@ -99,6 +101,13 @@ export interface ProviderHealth {
     notes_chars: number;
     pipeline_timeout_seconds: number;
   };
+  license?: {
+    required: boolean;
+    trial_runs_limit: number;
+    checkout_url?: string | null;
+    organization_id: string;
+    environment: "production" | "sandbox";
+  };
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -106,6 +115,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   appAuthUser: "",
   appAuthPass: "",
   customGroqKey: "",
+  licenseKey: "",
 };
 
 export async function getSettings(): Promise<ExtensionSettings> {
@@ -116,6 +126,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
         "appAuthUser",
         "appAuthPass",
         "customGroqKey",
+        "licenseKey",
       ])) as Record<string, string | undefined>;
 
       return {
@@ -123,6 +134,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
         appAuthUser: typeof data.appAuthUser === "string" ? data.appAuthUser : "",
         appAuthPass: typeof data.appAuthPass === "string" ? data.appAuthPass : "",
         customGroqKey: typeof data.customGroqKey === "string" ? data.customGroqKey : "",
+        licenseKey: typeof data.licenseKey === "string" ? data.licenseKey : "",
       };
     } catch {
       // fallback
@@ -202,14 +214,56 @@ function buildAuthHeaders(settings: ExtensionSettings): Record<string, string> {
     headers["X-Groq-Api-Key"] = settings.customGroqKey.trim();
   }
 
+  if (settings.licenseKey) {
+    headers["X-Canto-License-Key"] = settings.licenseKey.trim();
+  }
+
   return headers;
 }
 
-async function getRequestConfig(): Promise<{ baseUrl: string; headers: Record<string, string> }> {
-  const settings = await getSettings();
+const CLIENT_ID_EXT_KEY = "cantoClientId";
+const CLIENT_ID_WEB_KEY = "canto_client_id";
+
+function generateClientId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `canto-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function getOrCreateClientId(): Promise<string> {
+  try {
+    if (isExtension()) {
+      const data = (await chrome.storage.local.get([CLIENT_ID_EXT_KEY])) as Record<string, unknown>;
+      if (typeof data?.[CLIENT_ID_EXT_KEY] === "string" && data[CLIENT_ID_EXT_KEY]) {
+        return data[CLIENT_ID_EXT_KEY];
+      }
+      const created = generateClientId();
+      await chrome.storage.local.set({ [CLIENT_ID_EXT_KEY]: created });
+      return created;
+    }
+    const existing = globalThis.localStorage?.getItem(CLIENT_ID_WEB_KEY);
+    if (existing) return existing;
+    const created = generateClientId();
+    globalThis.localStorage?.setItem(CLIENT_ID_WEB_KEY, created);
+    return created;
+  } catch {
+    return "";
+  }
+}
+
+async function getRequestConfig(
+  settingsOverride?: ExtensionSettings,
+): Promise<{ baseUrl: string; headers: Record<string, string> }> {
+  const settings = settingsOverride ?? (await getSettings());
+  const headers = buildAuthHeaders(settings);
+  const clientId = await getOrCreateClientId();
+  if (clientId) {
+    headers["X-Canto-Client-Id"] = clientId;
+  }
   return {
     baseUrl: (settings.backendUrl || "").replace(/\/+$/, ""),
-    headers: buildAuthHeaders(settings),
+    headers,
   };
 }
 
@@ -737,4 +791,44 @@ export async function matchVaultGaps(gapLabels: string[]): Promise<VaultMatchHit
     throw new ApiError(status, "INVALID_RESPONSE", "Unexpected vault match response.");
   }
   return data.matches as VaultMatchHit[];
+}
+
+/** Read current Polar license and trial status (returns null when unreachable). */
+export async function fetchLicenseStatus(
+  settingsOverride?: ExtensionSettings,
+): Promise<LicenseStatus | null> {
+  try {
+    const { baseUrl, headers } = await getRequestConfig(settingsOverride);
+    const res = await fetch(`${baseUrl}/api/v1/license/status`, { headers });
+    if (!res.ok) return null;
+    const data: unknown = await res.json();
+    return isRecord(data) && typeof data.unlocked === "boolean"
+      ? (data as unknown as LicenseStatus)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Verify a Polar license key directly against the configured backend. */
+export async function validateLicenseKey(
+  licenseKey: string,
+  settingsOverride?: ExtensionSettings,
+): Promise<LicenseStatus> {
+  const trimmed = licenseKey.trim();
+  if (!trimmed) {
+    throw new ApiError(400, "INVALID_INPUT", "Enter a Polar license key to verify it.");
+  }
+  const { baseUrl, headers } = await getRequestConfig(settingsOverride);
+  const res = await fetch(`${baseUrl}/api/v1/license/validate`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ license_key: trimmed }),
+  });
+  if (!res.ok) throw await parseApiError(res);
+  const data: unknown = await res.json();
+  if (!isRecord(data) || typeof data.unlocked !== "boolean") {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected license response.");
+  }
+  return data as unknown as LicenseStatus;
 }

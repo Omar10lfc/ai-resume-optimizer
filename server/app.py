@@ -34,7 +34,7 @@ import time
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Path as FastAPIPath, Query, Request, UploadFile
@@ -45,11 +45,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
-from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND,
+from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST,
+                              HTTP_402_PAYMENT_REQUIRED, HTTP_403_FORBIDDEN,
+                              HTTP_404_NOT_FOUND,
                               HTTP_409_CONFLICT,
                               HTTP_413_CONTENT_TOO_LARGE,
                               HTTP_422_UNPROCESSABLE_CONTENT,
-                              HTTP_429_TOO_MANY_REQUESTS)
+                              HTTP_429_TOO_MANY_REQUESTS,
+                              HTTP_503_SERVICE_UNAVAILABLE)
 
 from agent import config as agent_config
 from agent import logging_config
@@ -58,6 +61,13 @@ from agent.document_export import export_documents
 from agent.review_intake import classify_note_lines, parse_review_decisions
 from agent.state import ARTIFACT_KIND_STATE_KEYS, RESULT_PLACEHOLDERS
 from server import runners
+from server.polar_license import (
+    CLIENT_LICENSE_KEY_HEADER,
+    CLIENT_TRIAL_ID_HEADER,
+    default_trial_tracker,
+    load_polar_config,
+    validate_polar_license_key,
+)
 from server.schemas import (
     ApplicationDetailResponse,
     ApplicationListResponse,
@@ -71,6 +81,8 @@ from server.schemas import (
     DeleteProofItemResponse,
     HealthResponse,
     JourneyInsightsResponse,
+    LicenseStatusResponse,
+    LicenseValidateRequest,
     ProofItemCreateRequest,
     ProofItemListResponse,
     ProofItemResponse,
@@ -122,6 +134,7 @@ _IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
 _STATUS_DEFAULT_CODES = {
     400: "INVALID_INPUT",
     401: "UNAUTHORIZED",
+    402: "LICENSE_REQUIRED",
     403: "FORBIDDEN",
     404: "NOT_FOUND",
     409: "CONFLICT",
@@ -129,6 +142,7 @@ _STATUS_DEFAULT_CODES = {
     422: "VALIDATION_ERROR",
     429: "RATE_LIMITED",
     500: "INTERNAL_ERROR",
+    503: "LICENSE_VERIFICATION_UNAVAILABLE",
 }
 
 
@@ -256,6 +270,128 @@ def _client_groq_key(request: Request) -> str | None:
     return key[:512] if key else None
 
 
+def _client_license_key(request: Request) -> str | None:
+    """Reads (and sanity-caps) the optional client Polar license key."""
+    key = (request.headers.get(CLIENT_LICENSE_KEY_HEADER) or "").strip()
+    return key[:256] if key else None
+
+
+def _client_trial_id(request: Request) -> str:
+    """Resolve a bounded anonymous trial identifier for a request."""
+    raw = (request.headers.get(CLIENT_TRIAL_ID_HEADER) or "").strip()
+    if raw:
+        return raw[:128]
+    host = request.client.host if request.client else ""
+    return (host or "anonymous")[:128]
+
+
+def _build_license_status(
+    request: Request,
+    *,
+    license_key_override: str | None = None,
+    force_validate: bool = False,
+) -> dict[str, Any]:
+    cfg = load_polar_config()
+    trial_id = _client_trial_id(request)
+    tracker = default_trial_tracker()
+    used = tracker.get_used(trial_id)
+    remaining = tracker.remaining(trial_id, cfg.trial_runs_limit)
+    key = (
+        license_key_override.strip()
+        if license_key_override is not None
+        else (_client_license_key(request) or "")
+    )
+    if key and (force_validate or cfg.required):
+        check = validate_polar_license_key(key, config=cfg)
+        return {
+            "required": cfg.required,
+            "environment": cfg.environment,
+            "organization_id": cfg.organization_id,
+            "unlocked": check.valid,
+            "status": check.status,
+            "message": check.message,
+            "display_key": check.display_key,
+            "expires_at": check.expires_at,
+            "trial_runs_used": used,
+            "trial_runs_limit": cfg.trial_runs_limit,
+            "trial_runs_remaining": remaining,
+            "checkout_url": cfg.checkout_url,
+        }
+    if not cfg.required:
+        return {
+            "required": False,
+            "environment": cfg.environment,
+            "organization_id": cfg.organization_id,
+            "unlocked": True,
+            "status": "not_required",
+            "message": "License check is optional on this server.",
+            "display_key": None,
+            "expires_at": None,
+            "trial_runs_used": used,
+            "trial_runs_limit": cfg.trial_runs_limit,
+            "trial_runs_remaining": remaining,
+            "checkout_url": cfg.checkout_url,
+        }
+    unlocked = remaining > 0
+    return {
+        "required": True,
+        "environment": cfg.environment,
+        "organization_id": cfg.organization_id,
+        "unlocked": unlocked,
+        "status": "trial" if unlocked else "required",
+        "message": (
+            f"{remaining} of {cfg.trial_runs_limit} free trial "
+            f"{'run' if remaining == 1 else 'runs'} remaining."
+            if unlocked
+            else "Free trial runs used. Enter a Polar license key to continue."
+        ),
+        "display_key": None,
+        "expires_at": None,
+        "trial_runs_used": used,
+        "trial_runs_limit": cfg.trial_runs_limit,
+        "trial_runs_remaining": remaining,
+        "checkout_url": cfg.checkout_url,
+    }
+
+
+def _enforce_step2_license(request: Request) -> Callable[[], None] | None:
+    """Gate Step 2 compute when POLAR_LICENSE_REQUIRED is enabled."""
+    cfg = load_polar_config()
+    if not cfg.required:
+        return None
+    key = _client_license_key(request)
+    if key:
+        check = validate_polar_license_key(key, config=cfg)
+        if check.valid:
+            return None
+        if check.status == "upstream_error":
+            raise APIHTTPException(
+                HTTP_503_SERVICE_UNAVAILABLE,
+                check.message,
+                code="LICENSE_VERIFICATION_UNAVAILABLE",
+                details={"checkout_url": cfg.checkout_url},
+            )
+        raise APIHTTPException(
+            HTTP_403_FORBIDDEN,
+            check.message,
+            code="LICENSE_INVALID",
+            details={"status": check.status, "checkout_url": cfg.checkout_url},
+        )
+    trial_id = _client_trial_id(request)
+    tracker = default_trial_tracker()
+    if tracker.remaining(trial_id, cfg.trial_runs_limit) > 0:
+        return lambda: tracker.record_run(trial_id)
+    raise APIHTTPException(
+        HTTP_402_PAYMENT_REQUIRED,
+        "Your free trial runs are used. Enter a Polar license key in Settings or get a lifetime license.",
+        code="LICENSE_REQUIRED",
+        details={
+            "trial_runs_limit": cfg.trial_runs_limit,
+            "checkout_url": cfg.checkout_url,
+        },
+    )
+
+
 def _edge_limits() -> dict:
     """Item 8: HTTP-edge size limits + the pipeline deadline, surfaced so the
     UI can show users the allowed character counts before they hit a 413."""
@@ -274,6 +410,7 @@ def _health_with_url_import(payload: dict) -> dict:
     is enabled and which domains are allowed. No secrets - just the opt-in
     allowlist read at process start.
     """
+    cfg = load_polar_config()
     return {
         **payload,
         "url_import": {
@@ -281,6 +418,13 @@ def _health_with_url_import(payload: dict) -> dict:
             "allowed_domains": sorted(agent_config.ALLOWED_JOB_URL_DOMAINS),
         },
         "limits": _edge_limits(),
+        "license": {
+            "required": cfg.required,
+            "trial_runs_limit": cfg.trial_runs_limit,
+            "checkout_url": cfg.checkout_url,
+            "organization_id": cfg.organization_id,
+            "environment": cfg.environment,
+        },
     }
 
 
@@ -325,6 +469,7 @@ def _wrapped_pipeline(
     idempotency_key: str | None = None,
     terminal_event: str | None = None,
     stream_state: dict[str, Any] | None = None,
+    on_terminal: Callable[[], None] | None = None,
 ):
     """Queues one pipeline run, updates optional idempotency record, and cleans temp uploads.
 
@@ -337,6 +482,7 @@ def _wrapped_pipeline(
     global _QUEUE_LEN
     queued = False
     terminal_recorded = False
+    terminal_notified = False
     store = default_workspace_store() if idempotency_key else None
     try:
         with _QUEUE_LOCK:
@@ -380,6 +526,9 @@ def _wrapped_pipeline(
                             str(event.get("message") or "Pipeline error"),
                         )
                         terminal_recorded = True
+                if terminal_event and etype == terminal_event and on_terminal is not None and not terminal_notified:
+                    on_terminal()
+                    terminal_notified = True
                 yield _sse_line(etype, event)
         finally:
             _RUN_LOCK.release()
@@ -404,6 +553,7 @@ def _pipeline_streaming_response(
     *,
     idempotency_key: str | None,
     terminal_event: str,
+    on_terminal: Callable[[], None] | None = None,
 ) -> StreamingResponse:
     stream_lock = threading.Lock()
     stream_state: dict[str, Any] = {"cleaned": False, "lock": stream_lock}
@@ -427,6 +577,7 @@ def _pipeline_streaming_response(
             idempotency_key=idempotency_key,
             terminal_event=terminal_event,
             stream_state=stream_state,
+            on_terminal=on_terminal,
         ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
@@ -711,6 +862,20 @@ def create_app() -> FastAPI:
             })
         return _health_with_url_import(health)
 
+    @app.get("/api/v1/license/status", response_model=LicenseStatusResponse)
+    def get_license_status(request: Request) -> dict[str, Any]:
+        return _build_license_status(request)
+
+    @app.post("/api/v1/license/validate", response_model=LicenseStatusResponse)
+    def post_license_validate(
+        request: Request, payload: LicenseValidateRequest
+    ) -> dict[str, Any]:
+        return _build_license_status(
+            request,
+            license_key_override=payload.license_key,
+            force_validate=True,
+        )
+
     @app.post("/api/v1/step1")
     def step1(request: Request,
               job_description: str = Form(...),
@@ -724,6 +889,7 @@ def create_app() -> FastAPI:
         idem_claimed = False
         try:
             session = _safeguard_session(session)
+            on_trial_consumed = _enforce_step2_license(request)
             if idem_key:
                 req_hash = _hash_step_request(
                     "step1",
@@ -845,6 +1011,7 @@ def create_app() -> FastAPI:
                     code="VALIDATION_ERROR",
                 )
             session = _safeguard_session(session)
+            on_trial_consumed = _enforce_step2_license(request)
             if idem_key:
                 step2_hash_fields: dict[str, Any] = {
                     "job_description": job_description,
@@ -898,7 +1065,11 @@ def create_app() -> FastAPI:
             _cleanup_paths(temp)
             raise
         return _pipeline_streaming_response(
-            gen, temp, idempotency_key=idem_key, terminal_event="result"
+            gen,
+            temp,
+            idempotency_key=idem_key,
+            terminal_event="result",
+            on_terminal=on_trial_consumed,
         )
 
     @app.get("/api/v1/artifacts/{session}/{kind}")

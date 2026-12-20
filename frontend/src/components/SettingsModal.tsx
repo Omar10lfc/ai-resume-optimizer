@@ -23,11 +23,14 @@ import {
 import {
   checkProviderHealthWithSettings,
   deleteAllServerData,
+  fetchLicenseStatus,
   getSettings,
   saveSettings,
+  validateLicenseKey,
   type ExtensionSettings,
   type ProviderHealth,
 } from "../api";
+import type { LicenseStatus } from "../types";
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
 import { useFocusTrap } from "../lib/useFocusTrap";
@@ -77,9 +80,13 @@ const SettingsDialog: FC<{
     appAuthUser: "",
     appAuthPass: "",
     customGroqKey: "",
+    licenseKey: "",
   });
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProviderHealth | null>(null);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
+  const [licenseBusy, setLicenseBusy] = useState(false);
+  const [licenseError, setLicenseError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [holding, setHolding] = useState(false);
   const [keyboardArmed, setKeyboardArmed] = useState(false);
@@ -101,9 +108,11 @@ const SettingsDialog: FC<{
   useEffect(() => {
     let active = true;
     void getSettings().then((loaded) => {
-      if (active) {
-        setSettings(loaded);
-      }
+      if (!active) return;
+      setSettings(loaded);
+      void fetchLicenseStatus(loaded).then((status) => {
+        if (active && status) setLicenseStatus(status);
+      });
     });
     return () => {
       active = false;
@@ -144,6 +153,37 @@ const SettingsDialog: FC<{
       }
     }
   };
+
+  const handleVerifyLicense = async () => {
+    const trimmed = settings.licenseKey.trim();
+    if (!trimmed) {
+      setLicenseError("Enter a Polar license key to verify it.");
+      return;
+    }
+    setLicenseBusy(true);
+    setLicenseError(null);
+    try {
+      const status = await validateLicenseKey(trimmed, settings);
+      if (unmountedRef.current) return;
+      setLicenseStatus(status);
+      if (status.unlocked && status.status === "granted") {
+        await saveSettings({ ...settings, licenseKey: trimmed });
+      }
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setLicenseError(err instanceof Error ? err.message : "Could not verify license key.");
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setLicenseBusy(false);
+      }
+    }
+  };
+
+  const safeCheckoutUrl =
+    licenseStatus?.checkout_url && /^https:\/\//i.test(licenseStatus.checkout_url)
+      ? licenseStatus.checkout_url
+      : null;
 
   const handleSave = async (e: ReactFormEvent) => {
     e.preventDefault();
@@ -347,6 +387,71 @@ const SettingsDialog: FC<{
                 <code className="font-sans font-semibold text-ink-2">X-Groq-Api-Key</code> to use your
                 own quota. Stored locally in this browser or extension.
               </p>
+            </div>
+
+            <div className="pt-3 border-t border-line space-y-2">
+              <label htmlFor="settings-license-key" className="field-label flex items-center gap-1.5">
+                <Key weight="bold" className="w-3.5 h-3.5 text-accent" />
+                Canto license key (optional)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                <input
+                  id="settings-license-key"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={settings.licenseKey}
+                  onChange={(e) => {
+                    setSettings({ ...settings, licenseKey: e.target.value });
+                    setLicenseError(null);
+                  }}
+                  placeholder="CANTO-..."
+                  className="input input-sm flex-1 min-w-0"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleVerifyLicense()}
+                  disabled={licenseBusy || !settings.licenseKey.trim()}
+                  className="btn btn-secondary btn-sm min-h-9 shrink-0"
+                >
+                  {licenseBusy ? "Checking..." : "Verify key"}
+                </button>
+              </div>
+              <div aria-live="polite" className="space-y-1.5">
+                {licenseError && (
+                  <p role="alert" className="text-xs text-danger leading-relaxed">
+                    {licenseError}
+                  </p>
+                )}
+                {!licenseError && licenseStatus && (licenseStatus.required || licenseStatus.status !== "not_required") && (
+                  <p
+                    className={`text-xs leading-relaxed tabular-nums ${
+                      licenseStatus.status === "granted"
+                        ? "text-ok"
+                        : licenseStatus.status === "trial"
+                          ? "text-ink-2"
+                          : "text-warn"
+                    }`}
+                  >
+                    {licenseStatus.status === "granted"
+                      ? `Lifetime license active${licenseStatus.display_key ? ` (${licenseStatus.display_key})` : ""}.`
+                      : licenseStatus.message}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
+                <span>Validated directly with Polar. No billing data is stored on this server.</span>
+                {safeCheckoutUrl && (
+                  <a
+                    href={safeCheckoutUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="text-accent font-medium underline underline-offset-2 min-h-6 inline-flex items-center"
+                  >
+                    Get a lifetime license
+                  </a>
+                )}
+              </div>
             </div>
 
             <div className="pt-3 border-t border-line">

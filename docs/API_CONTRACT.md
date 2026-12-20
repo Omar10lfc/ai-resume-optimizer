@@ -12,6 +12,8 @@ Runtime schema routes (`/openapi.json`, `/docs`, `/redoc`) are intentionally dis
 |---|---|---|
 | `Authorization: Basic ...` | Request | Required on every `/api/v1/*` route when both `APP_AUTH_USERNAME` and `APP_AUTH_PASSWORD` are set. Missing/invalid credentials return `401 Unauthorized` (`UNAUTHORIZED`) with `WWW-Authenticate: Basic realm=resume-optimizer`. |
 | `X-Groq-Api-Key` | Request | Optional client-supplied (BYOK) Groq API key for per-request inference or health check (`<= 512` chars trimmed). Never persisted server-side. |
+| `X-Canto-License-Key` | Request | Optional Polar license key (`<= 256` chars trimmed) validated statelessly when `POLAR_LICENSE_REQUIRED=true` or via `POST /api/v1/license/validate`. Never persisted server-side. |
+| `X-Canto-Client-Id` | Request | Optional anonymous client identifier (`<= 128` chars) used with a SHA-256 digest to count free Step 2 trial runs (`POLAR_FREE_TRIAL_RUNS`, default `2`). |
 | `Idempotency-Key` | Request | Optional unique per-intent key (`1..255` non-whitespace chars) on `POST /api/v1/step1` and `POST /api/v1/step2`. |
 | `Idempotency-Replayed` | Response (CORS exposed) | Set to `true` when an SSE response is replayed from a completed idempotent run without re-invoking the pipeline. |
 | `Retry-After` | Response (CORS exposed) | Present in seconds on `409 IDEMPOTENCY_KEY_IN_FLIGHT` (`5`) and `429 REGENERATE_RATE_LIMITED` (remaining cooldown seconds). |
@@ -53,6 +55,9 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 | `IDEMPOTENCY_PREVIOUSLY_FAILED` | HTTP `409` | Earlier request for this key ended in error; use a new key to retry |
 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | HTTP `409` | Earlier request disconnected or server restarted mid-stream; inspect history or retry with a fresh key |
 | `CONFLICT` | HTTP `409` | Local profile storage is disabled (`PROFILE_DB_PATH=off`) |
+| `LICENSE_REQUIRED` | HTTP `402` | Free trial runs exhausted and no `X-Canto-License-Key` provided (`details.checkout_url` included when configured) |
+| `LICENSE_INVALID` | HTTP `403` | Provided Polar license key is invalid, expired, revoked, or belongs to a different organization |
+| `LICENSE_VERIFICATION_UNAVAILABLE` | HTTP `503` | Polar license verification endpoint could not be reached or returned `429`/`5xx` |
 | `UNKNOWN_SESSION` | HTTP `404` | Session UUID invalid or not present on disk/ledger |
 | `UNKNOWN_APPLICATION` | HTTP `404` | Application id does not exist |
 | `UNKNOWN_RUN` | HTTP `404` | Run id does not belong to the specified application |
@@ -73,7 +78,9 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 
 | Method & Path | Idempotent / Retry Safe | Request | Response (`200`) |
 |---|---|---|---|
-| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds } }` |
+| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds }, license?: { required, trial_runs_limit, checkout_url, organization_id, environment } }` |
+| `GET /api/v1/license/status` | Yes (`GET`) | Optional `X-Canto-License-Key`, `X-Canto-Client-Id` | `LicenseStatusResponse`: `{ required, environment, organization_id, unlocked, status, message, display_key, expires_at, trial_runs_used, trial_runs_limit, trial_runs_remaining, checkout_url }` |
+| `POST /api/v1/license/validate` | Yes (stateless validate) | `LicenseValidateRequest`: `{ license_key: string (1..256 trimmed) }` | `LicenseStatusResponse` (validates directly against Polar even when `POLAR_LICENSE_REQUIRED=false`; no local billing DB or webhooks required) |
 | `POST /api/v1/review/classify` | Yes (pure function) | `ClassifyNotesRequest`: `{ free_text, chip_labels, overrides }` (`chip_labels <= 200`, each `<= 300` chars; `overrides` keys are non-negative integers, values `"experience" \| "gap"`) | `ClassifyNotesResponse`: `{ lines: ClassifiedNoteLineModel[] }` |
 | `POST /api/v1/step1` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, optional `session` (UUID); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `error` (`{ type, code, message }`), `done` (`{ type: "done", session, missing_skills, gap_items, gap_triage, ... }`) |
 | `POST /api/v1/step2` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, `notes`, `review_decisions` (JSON), `session`, `resume_theme`, `target_pages` (`0..2`), `include_diff` (`""` or `"original"`, accepted via query `?include_diff=original` or form field), optional `vault_item_ids` (JSON int array, `<= 50` items, `<= 4096` chars, each `1..9223372036854775807`), and optional `application_id` (`1..9223372036854775807`); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `session`, `error` (`{ type, code, message }`), `result` (`{ type: "result", session, application_id, score, optimized_resume, cover_letter, prose_guard_hits, bullet_talking_points, vault_sources, ... }`) |

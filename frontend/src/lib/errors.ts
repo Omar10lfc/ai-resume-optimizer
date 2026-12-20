@@ -28,6 +28,7 @@ export type ErrorKind =
   | "no_resume" // "Please upload a resume PDF or paste your resume text."
   | "session" // "Unknown session." / "Invalid session id." - server restarted or SID stale
   | "timeout" // Groq APITimeoutError / compilation timed out
+  | "license" // Polar license required / invalid / unreachable
   | "unknown";
 
 export interface ErrorInfo {
@@ -104,6 +105,12 @@ const TEMPLATES: Record<Exclude<ErrorKind, "unknown">, ErrorInfo> = {
     detail: "Couldn't connect to the server. Make sure it's running, and confirm the URL in Settings matches (default: http://localhost:8000).",
     action: "Open Settings",
   },
+  license: {
+    kind: "license",
+    title: "Canto license required",
+    detail: "Your free trial runs are used. Open Settings to enter your Polar license key or get a lifetime license.",
+    action: "Open Settings",
+  },
 };
 
 const PATTERNS: ReadonlyArray<{ test: RegExp; info: ErrorInfo }> = [
@@ -122,6 +129,19 @@ const PATTERNS: ReadonlyArray<{ test: RegExp; info: ErrorInfo }> = [
 
 const BY_CODE: Record<string, ErrorInfo> = {
   UNAUTHORIZED: TEMPLATES.auth,
+  LICENSE_REQUIRED: TEMPLATES.license,
+  LICENSE_INVALID: {
+    kind: "license",
+    title: "License key not valid",
+    detail: "This Canto license key is not valid or has been revoked. Check the key in Settings and verify it again.",
+    action: "Open Settings",
+  },
+  LICENSE_VERIFICATION_UNAVAILABLE: {
+    kind: "license",
+    title: "Could not verify license",
+    detail: "Polar did not respond in time. Wait a moment and try again.",
+    action: "Retry",
+  },
   QUEUE_FULL: TEMPLATES.busy,
   RATE_LIMITED: TEMPLATES.rate_limit,
   REGENERATE_RATE_LIMITED: {

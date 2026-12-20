@@ -43,6 +43,9 @@ ErrorCode = Literal[
     "UNKNOWN_PROOF_ITEM",
     "REGENERATE_RATE_LIMITED",
     "ARTIFACT_REGEN_UNAVAILABLE",
+    "LICENSE_REQUIRED",
+    "LICENSE_INVALID",
+    "LICENSE_VERIFICATION_UNAVAILABLE",
 ]
 
 ApplicationStatusFilter = Literal[
@@ -88,6 +91,16 @@ class EdgeLimits(BaseModel):
     pipeline_timeout_seconds: int
 
 
+class LicenseHealthSummary(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    required: bool
+    trial_runs_limit: int
+    checkout_url: str | None = None
+    organization_id: str
+    environment: Literal["production", "sandbox"]
+
+
 class HealthResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -95,6 +108,36 @@ class HealthResponse(BaseModel):
     message: str
     url_import: UrlImportConfig
     limits: EdgeLimits
+    license: LicenseHealthSummary | None = None
+
+
+class LicenseValidateRequest(BaseModel):
+    license_key: str = Field(..., min_length=1, max_length=256)
+
+    @field_validator("license_key")
+    @classmethod
+    def _strip_license_key(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("license_key must not be empty.")
+        return trimmed
+
+
+class LicenseStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    required: bool
+    environment: Literal["production", "sandbox"]
+    organization_id: str
+    unlocked: bool
+    status: str
+    message: str
+    display_key: str | None = None
+    expires_at: str | None = None
+    trial_runs_used: int
+    trial_runs_limit: int
+    trial_runs_remaining: int
+    checkout_url: str | None = None
 
 
 class ClassifyNotesRequest(BaseModel):

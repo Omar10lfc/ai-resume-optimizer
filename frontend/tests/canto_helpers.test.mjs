@@ -2422,3 +2422,74 @@ test("Task 16 live Edge fixes keep wrapping, 200% zoom header, and >=24px target
   assert.ok(reviewSrc.includes("flex items-center gap-2 min-h-6 py-0.5 text-xs font-medium text-ink"));
   assert.ok(reviewSrc.includes("flex items-start gap-1.5 min-h-6 py-0.5 text-2xs text-warn"));
 });
+
+test("Polar license error classification, API headers, and SettingsModal controls hold", async () => {
+  const errorsMod = await import("../src/lib/errors.ts");
+  const reqErr = errorsMod.classifyError({ code: "LICENSE_REQUIRED" });
+  assert.equal(reqErr.kind, "license");
+  assert.equal(reqErr.action, "Open Settings");
+  assertCleanProse(`${reqErr.title} ${reqErr.detail}`, "LICENSE_REQUIRED");
+
+  const invErr = errorsMod.classifyError({ code: "LICENSE_INVALID" });
+  assert.equal(invErr.kind, "license");
+  assert.equal(invErr.action, "Open Settings");
+  assertCleanProse(`${invErr.title} ${invErr.detail}`, "LICENSE_INVALID");
+
+  const downErr = errorsMod.classifyError({ code: "LICENSE_VERIFICATION_UNAVAILABLE" });
+  assert.equal(downErr.kind, "license");
+  assert.equal(downErr.action, "Retry");
+  assertCleanProse(`${downErr.title} ${downErr.detail}`, "LICENSE_VERIFICATION_UNAVAILABLE");
+
+  const prevFetch = globalThis.fetch;
+  const captured = [];
+  globalThis.fetch = async (url, init = {}) => {
+    captured.push({ url: String(url), method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body });
+    return new Response(
+      JSON.stringify({
+        required: true,
+        environment: "production",
+        organization_id: "4912c183-234e-42a6-9ecb-e45379f669b2",
+        unlocked: true,
+        status: "granted",
+        message: "Lifetime license is active.",
+        display_key: "CANTO-****-OK",
+        trial_runs_used: 0,
+        trial_runs_limit: 2,
+        trial_runs_remaining: 2,
+        checkout_url: "https://buy.polar.sh/polar_cl_test",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  try {
+    const apiMod = await import("../src/api.ts");
+    const status = await apiMod.validateLicenseKey("CANTO-TEST-KEY", {
+      backendUrl: "http://127.0.0.1:8000",
+      appAuthUser: "",
+      appAuthPass: "",
+      customGroqKey: "",
+      licenseKey: "CANTO-TEST-KEY",
+    });
+    assert.equal(status.unlocked, true);
+    assert.equal(captured[0].url, "http://127.0.0.1:8000/api/v1/license/validate");
+    assert.equal(captured[0].headers["X-Canto-License-Key"], "CANTO-TEST-KEY");
+    const statusGet = await apiMod.fetchLicenseStatus({
+      backendUrl: "http://127.0.0.1:8000",
+      appAuthUser: "",
+      appAuthPass: "",
+      customGroqKey: "",
+      licenseKey: "CANTO-TEST-KEY",
+    });
+    assert.equal(statusGet?.display_key, "CANTO-****-OK");
+    assert.equal(captured[1].url, "http://127.0.0.1:8000/api/v1/license/status");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  const settingsSrc = fs.readFileSync(path.resolve("src/components/SettingsModal.tsx"), "utf-8");
+  assert.ok(settingsSrc.includes("Canto license key (optional)"));
+  assert.ok(settingsSrc.includes("Verify key"));
+  assert.ok(settingsSrc.includes("/^https:\\/\\//i.test(licenseStatus.checkout_url)"));
+  assert.ok(settingsSrc.includes("Get a lifetime license"));
+  assert.equal(settingsSrc.includes("\u2014"), false);
+});

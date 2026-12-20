@@ -1,0 +1,390 @@
+"""Tests for Polar license key validation, 2-run trial gating, and API endpoints."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from server import app as server_app
+from server import runners
+from server.polar_license import (
+    CLIENT_LICENSE_KEY_HEADER,
+    CLIENT_TRIAL_ID_HEADER,
+    DEFAULT_POLAR_ORGANIZATION_ID,
+    LicenseValidationResult,
+    TrialUsageTracker,
+    clear_license_cache,
+    load_polar_config,
+    reset_trial_tracker,
+    validate_polar_license_key,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_polar_state(monkeypatch: pytest.MonkeyPatch):
+    clear_license_cache()
+    reset_trial_tracker()
+    for var in (
+        "POLAR_ORGANIZATION_ID",
+        "POLAR_ENVIRONMENT",
+        "POLAR_BENEFIT_ID",
+        "POLAR_ACCESS_TOKEN",
+        "POLAR_LICENSE_REQUIRED",
+        "POLAR_FREE_TRIAL_RUNS",
+        "POLAR_CHECKOUT_URL",
+        "POLAR_LICENSE_CACHE_TTL_SECONDS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    yield
+    clear_license_cache()
+    reset_trial_tracker()
+
+
+def _make_response(status_code: int, payload: Any) -> httpx.Response:
+    return httpx.Response(
+        status_code=status_code,
+        json=payload,
+        request=httpx.Request("POST", "https://api.polar.sh/v1/customer-portal/license-keys/validate"),
+    )
+
+
+def _valid_polar_payload(
+    *,
+    organization_id: str = DEFAULT_POLAR_ORGANIZATION_ID,
+    status: str = "granted",
+    expires_at: str | None = None,
+    usage: int = 0,
+    limit_usage: int | None = None,
+    display_key: str = "CANTO-****-ABCD",
+) -> dict[str, Any]:
+    return {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "organization_id": organization_id,
+        "customer_id": "22222222-2222-4222-8222-222222222222",
+        "benefit_id": "33333333-3333-4333-8333-333333333333",
+        "key": "CANTO-TEST-1234-ABCD",
+        "display_key": display_key,
+        "status": status,
+        "usage": usage,
+        "limit_usage": limit_usage,
+        "expires_at": expires_at,
+    }
+
+
+def test_default_polar_config_matches_canto_production():
+    cfg = load_polar_config()
+    assert cfg.organization_id == "4912c183-234e-42a6-9ecb-e45379f669b2"
+    assert cfg.environment == "production"
+    assert cfg.required is False
+    assert cfg.trial_runs_limit == 2
+    assert cfg.checkout_url is None
+    assert cfg.benefit_id is None
+    assert cfg.access_token is None
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "javascript:alert(1)",
+        "http://buy.polar.sh/polar_cl_123",
+        "ftp://example.com/checkout",
+        "not-a-url",
+        "https://",
+    ],
+)
+def test_checkout_url_rejects_non_https_values(monkeypatch: pytest.MonkeyPatch, bad_url: str):
+    monkeypatch.setenv("POLAR_CHECKOUT_URL", bad_url)
+    cfg = load_polar_config()
+    assert cfg.checkout_url is None
+
+
+def test_validate_uses_public_endpoint_and_caches(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("POLAR_BENEFIT_ID", "33333333-3333-4333-8333-333333333333")
+    calls: list[dict[str, Any]] = []
+
+    def fake_post(url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float):
+        calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        return _make_response(200, _valid_polar_payload())
+
+    first = validate_polar_license_key("CANTO-TEST-1234-ABCD", http_post=fake_post)
+    second = validate_polar_license_key("CANTO-TEST-1234-ABCD", http_post=fake_post)
+
+    assert first.valid is True
+    assert first.status == "granted"
+    assert first.display_key == "CANTO-****-ABCD"
+    assert first.cached is False
+    assert second.valid is True
+    assert second.cached is True
+    assert len(calls) == 1
+    assert calls[0]["url"] == "https://api.polar.sh/v1/customer-portal/license-keys/validate"
+    assert "Authorization" not in calls[0]["headers"]
+    assert calls[0]["json"] == {
+        "key": "CANTO-TEST-1234-ABCD",
+        "organization_id": DEFAULT_POLAR_ORGANIZATION_ID,
+        "benefit_id": "33333333-3333-4333-8333-333333333333",
+    }
+
+
+def test_validate_uses_server_endpoint_and_sandbox_host(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("POLAR_ENVIRONMENT", "sandbox")
+    monkeypatch.setenv("POLAR_ACCESS_TOKEN", "polar_oat_secret")
+    captured: list[dict[str, Any]] = []
+
+    def fake_post(url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float):
+        captured.append({"url": url, "json": json, "headers": headers})
+        return _make_response(200, _valid_polar_payload())
+
+    res = validate_polar_license_key("CANTO-SBX-1", http_post=fake_post)
+    assert res.valid is True
+    assert captured[0]["url"] == "https://sandbox-api.polar.sh/v1/license-keys/validate"
+    assert captured[0]["headers"]["Authorization"] == "Bearer polar_oat_secret"
+    assert "benefit_id" not in captured[0]["json"]
+
+
+def test_validate_handles_org_mismatch_expiry_usage_and_errors():
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+
+    res_org = validate_polar_license_key(
+        "KEY-ORG",
+        http_post=lambda *_a, **_kw: _make_response(
+            200, _valid_polar_payload(organization_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        ),
+    )
+    assert res_org.valid is False
+    assert res_org.status == "invalid"
+
+    res_exp = validate_polar_license_key(
+        "KEY-EXP",
+        http_post=lambda *_a, **_kw: _make_response(200, _valid_polar_payload(expires_at=past)),
+    )
+    assert res_exp.valid is False
+    assert res_exp.status == "expired"
+
+    res_usage = validate_polar_license_key(
+        "KEY-USAGE",
+        http_post=lambda *_a, **_kw: _make_response(
+            200, _valid_polar_payload(usage=5, limit_usage=5)
+        ),
+    )
+    assert res_usage.valid is False
+    assert res_usage.status == "limit_exceeded"
+
+    res_404 = validate_polar_license_key(
+        "KEY-404",
+        http_post=lambda *_a, **_kw: _make_response(404, {"detail": "Not found"}),
+    )
+    assert res_404.valid is False
+    assert res_404.status == "invalid"
+
+    res_400 = validate_polar_license_key(
+        "KEY-400",
+        http_post=lambda *_a, **_kw: _make_response(400, {"detail": "License key is revoked."}),
+    )
+    assert res_400.valid is False
+    assert res_400.status == "invalid"
+
+    upstream_calls = 0
+
+    def fail_500(*_a, **_kw):
+        nonlocal upstream_calls
+        upstream_calls += 1
+        return _make_response(503, {"detail": "Unavailable"})
+
+    res_503_a = validate_polar_license_key("KEY-503", http_post=fail_500)
+    res_503_b = validate_polar_license_key("KEY-503", http_post=fail_500)
+    assert res_503_a.valid is False
+    assert res_503_a.status == "upstream_error"
+    assert res_503_b.status == "upstream_error"
+    assert upstream_calls == 2  # upstream errors are never cached
+
+    def raise_timeout(*_a, **_kw):
+        raise httpx.ConnectTimeout("timed out")
+
+    res_to = validate_polar_license_key("KEY-TO", http_post=raise_timeout)
+    assert res_to.valid is False
+    assert res_to.status == "upstream_error"
+
+
+def test_trial_usage_tracker_bounds_and_counts():
+    tracker = TrialUsageTracker(max_entries=2)
+    assert tracker.remaining("c1", 2) == 2
+    assert tracker.record_run("c1") == 1
+    assert tracker.remaining("c1", 2) == 1
+    assert tracker.record_run("c1") == 2
+    assert tracker.remaining("c1", 2) == 0
+    tracker.record_run("c2")
+    tracker.record_run("c3")
+    # Oldest entry evicted once capacity exceeded.
+    assert tracker.get_used("c1") == 0
+
+
+def _make_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("SKIP_STARTUP_HEALTHCHECK", "1")
+    return TestClient(server_app.create_app())
+
+
+def test_health_and_license_endpoints_default_optional(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("POLAR_CHECKOUT_URL", "https://buy.polar.sh/polar_cl_canto")
+    client = _make_client(monkeypatch)
+
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    body = health.json()
+    assert body["license"] == {
+        "required": False,
+        "trial_runs_limit": 2,
+        "checkout_url": "https://buy.polar.sh/polar_cl_canto",
+        "organization_id": DEFAULT_POLAR_ORGANIZATION_ID,
+        "environment": "production",
+    }
+
+    status_res = client.get("/api/v1/license/status")
+    assert status_res.status_code == 200
+    sdata = status_res.json()
+    assert sdata["required"] is False
+    assert sdata["unlocked"] is True
+    assert sdata["status"] == "not_required"
+    assert sdata["trial_runs_remaining"] == 2
+
+    def fake_validate(key: str, **_kw):
+        if key == "CANTO-GOOD":
+            return LicenseValidationResult(
+                valid=True,
+                status="granted",
+                message="Lifetime license is active.",
+                display_key="CANTO-****-GOOD",
+            )
+        return LicenseValidationResult(
+            valid=False,
+            status="invalid",
+            message="This license key was not found.",
+        )
+
+    monkeypatch.setattr(server_app, "validate_polar_license_key", fake_validate)
+
+    ok_res = client.post("/api/v1/license/validate", json={"license_key": "CANTO-GOOD"})
+    assert ok_res.status_code == 200
+    assert ok_res.json()["unlocked"] is True
+    assert ok_res.json()["display_key"] == "CANTO-****-GOOD"
+
+    bad_res = client.post("/api/v1/license/validate", json={"license_key": "CANTO-BAD"})
+    assert bad_res.status_code == 200
+    assert bad_res.json()["unlocked"] is False
+    assert bad_res.json()["status"] == "invalid"
+
+
+def _step2_form() -> dict[str, str]:
+    return {
+        "job_description": "Senior Python engineer building FastAPI APIs with PostgreSQL and Docker.",
+        "resume_text": "Python engineer with 5 years building FastAPI services and PostgreSQL systems.",
+        "notes": "",
+    }
+
+
+def _parse_sse_events(text: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for block in text.strip().split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+    return events
+
+
+def test_step2_trial_gate_and_license_enforcement(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "2")
+    monkeypatch.setenv("POLAR_CHECKOUT_URL", "https://buy.polar.sh/polar_cl_canto")
+
+    should_fail = False
+
+    def fake_stream_step2(*_args, **_kwargs):
+        if should_fail:
+            yield {"type": "error", "code": "PIPELINE_ERROR", "message": "boom"}
+            return
+        yield {"type": "status", "message": "Running"}
+        yield {"type": "result", "status": "ok", "optimized_resume": "ok"}
+
+    def fake_validate(key: str, **_kw):
+        if key == "CANTO-VALID":
+            return LicenseValidationResult(
+                valid=True,
+                status="granted",
+                message="Lifetime license is active.",
+                display_key="CANTO-****-VAL",
+            )
+        if key == "CANTO-DOWN":
+            return LicenseValidationResult(
+                valid=False,
+                status="upstream_error",
+                message="Polar license service is temporarily unavailable.",
+            )
+        return LicenseValidationResult(
+            valid=False,
+            status="invalid",
+            message="This license key is invalid or revoked.",
+        )
+
+    monkeypatch.setattr(runners, "stream_step2", fake_stream_step2)
+    monkeypatch.setattr(server_app, "validate_polar_license_key", fake_validate)
+
+    client = _make_client(monkeypatch)
+    headers = {CLIENT_TRIAL_ID_HEADER: "client-abc-123"}
+
+    # An errored Step 2 stream must NOT consume a trial run.
+    should_fail = True
+    r_err = client.post("/api/v1/step2", data=_step2_form(), headers=headers)
+    assert r_err.status_code == 200
+    assert _parse_sse_events(r_err.text)[-1]["type"] == "error"
+    assert client.get("/api/v1/license/status", headers=headers).json()["trial_runs_remaining"] == 2
+
+    # Trial run 1 succeeds and decrements remaining to 1.
+    should_fail = False
+    r1 = client.post("/api/v1/step2", data=_step2_form(), headers=headers)
+    assert r1.status_code == 200
+    assert _parse_sse_events(r1.text)[-1]["type"] == "result"
+    assert client.get("/api/v1/license/status", headers=headers).json()["trial_runs_remaining"] == 1
+
+    # Trial run 2 succeeds and decrements remaining to 0.
+    r2 = client.post("/api/v1/step2", data=_step2_form(), headers=headers)
+    assert r2.status_code == 200
+    assert _parse_sse_events(r2.text)[-1]["type"] == "result"
+    assert client.get("/api/v1/license/status", headers=headers).json()["trial_runs_remaining"] == 0
+
+    # Run 3 without license key -> 402 LICENSE_REQUIRED with checkout_url.
+    r3_none = client.post("/api/v1/step2", data=_step2_form(), headers=headers)
+    assert r3_none.status_code == 402
+    err_none = r3_none.json()["error"]
+    assert err_none["code"] == "LICENSE_REQUIRED"
+    assert err_none["details"]["checkout_url"] == "https://buy.polar.sh/polar_cl_canto"
+
+    # Run 3 with invalid key -> 403 LICENSE_INVALID.
+    r3_bad = client.post(
+        "/api/v1/step2",
+        data=_step2_form(),
+        headers={**headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-BAD"},
+    )
+    assert r3_bad.status_code == 403
+    assert r3_bad.json()["error"]["code"] == "LICENSE_INVALID"
+
+    # Run 3 when Polar is unreachable -> 503 LICENSE_VERIFICATION_UNAVAILABLE.
+    r3_down = client.post(
+        "/api/v1/step2",
+        data=_step2_form(),
+        headers={**headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-DOWN"},
+    )
+    assert r3_down.status_code == 503
+    assert r3_down.json()["error"]["code"] == "LICENSE_VERIFICATION_UNAVAILABLE"
+
+    # Run 3 with valid license key succeeds!
+    r3_ok = client.post(
+        "/api/v1/step2",
+        data=_step2_form(),
+        headers={**headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-VALID"},
+    )
+    assert r3_ok.status_code == 200
+    assert _parse_sse_events(r3_ok.text)[-1]["type"] == "result"

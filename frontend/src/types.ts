@@ -29,7 +29,25 @@ export type ApiErrorCode =
   | "UNKNOWN_RUN"
   | "UNKNOWN_PROOF_ITEM"
   | "REGENERATE_RATE_LIMITED"
-  | "ARTIFACT_REGEN_UNAVAILABLE";
+  | "ARTIFACT_REGEN_UNAVAILABLE"
+  | "LICENSE_REQUIRED"
+  | "LICENSE_INVALID"
+  | "LICENSE_VERIFICATION_UNAVAILABLE";
+
+export interface LicenseStatus {
+  required: boolean;
+  environment: "production" | "sandbox";
+  organization_id: string;
+  unlocked: boolean;
+  status: string;
+  message: string;
+  display_key?: string | null;
+  expires_at?: string | null;
+  trial_runs_used: number;
+  trial_runs_limit: number;
+  trial_runs_remaining: number;
+  checkout_url?: string | null;
+}
 
 export interface ApiErrorDetail {
   code: ApiErrorCode | string;
