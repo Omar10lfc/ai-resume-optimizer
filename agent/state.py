@@ -175,6 +175,9 @@ class AgentState(TypedDict):
     # as kept. Zero LLM calls; follows the SAME best-of guard, so the
     # provenance always describes the resume that ships.
     bullet_sources: NotRequired[list]
+    # Deterministic resume craft hints (r3sume + engineering checklist):
+    # advisory coaching rows computed with zero LLM calls and zero network probes.
+    craft_hints: NotRequired[list]
     # Round 14 (BB2 follow-on, Nov 14 2026): the selected resume look -
     # an invocation INPUT (classic | serif | modern), not derived state,
     # so it survives crash-rewind naturally (no reset entry needed).
@@ -346,6 +349,7 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     StateFieldSpec("requirement_matches", "step2_derived", list, result_key="requirement_matches"),
     StateFieldSpec("bullet_impact", "step2_derived", list, result_key="bullet_impact"),
     StateFieldSpec("bullet_sources", "step2_derived", list, result_key="bullet_sources"),
+    StateFieldSpec("craft_hints", "step2_derived", list, result_key="craft_hints"),
     StateFieldSpec("cover_letter_metrics", "step2_derived", list, result_key="cover_letter_metrics"),
     StateFieldSpec(
         "cover_letter_unevidenced_tools", "step2_derived", list,

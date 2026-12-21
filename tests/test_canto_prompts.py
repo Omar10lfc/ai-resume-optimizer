@@ -12,7 +12,7 @@ def test_prompt_version_stamps_bumped():
     from agent.nodes.interview_prep import INTERVIEW_PREP_PROMPT_VERSION
     from agent.nodes.polisher import POLISHER_TARGET_VERSION
 
-    assert IMPROVER_PROMPT_VERSION == "improver@5"
+    assert IMPROVER_PROMPT_VERSION == "improver@6"
     assert POLISHER_TARGET_VERSION == "polisher-target@3"
     assert COVER_LETTER_PROMPT_VERSION == "cover-letter@3"
     assert INTERVIEW_PREP_PROMPT_VERSION == "interview-prep@3"
@@ -68,6 +68,7 @@ def test_anti_slop_and_humanizer_rules_present_in_improver_and_polisher_prompts(
 
     for verb in ("built", "cut", "migrated", "fixed", "shipped", "automated", "tested", "designed", "reduced"):
         assert verb in imp_low, f"Improver prompt missing concrete verb: {verb}"
+    assert "swap test" in imp_low, "Improver prompt missing Swap Test rule"
 
     for protected in ("numbers", "tool", "titles", "quotes", "dates"):
         assert protected in imp_low, f"Improver prompt missing Humanizer protection rule: {protected}"

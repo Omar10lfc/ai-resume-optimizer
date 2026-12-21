@@ -12,6 +12,7 @@ from ..document_export import (
     verify_exported_pdfs as _verify_exported_pdfs,
 )
 from ..helpers import _safe_print
+from ..resume_lint import lint_resume
 from ..state import AgentState
 from ..trim import suggest_trims
 
@@ -75,6 +76,14 @@ def pdf_exporter_node(state: AgentState) -> dict:
         requirement_matches=state.get("requirement_matches") or [],
         bullet_impact=state.get("bullet_impact") or [],
         overflowed=still_overflows,
+    )
+    exported["craft_hints"] = lint_resume(
+        state["optimized_resume"],
+        job_text=state.get("job_text") or "",
+        source_resume=state.get("resume_text") or "",
+        bullet_impact=state.get("bullet_impact") or [],
+        target_pages=target_pages,
+        resume_pages=int(exported.get("resume_pages") or 0),
     )
     decision_checks = _collect_decision_checks(state)
     if decision_checks:

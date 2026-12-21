@@ -147,6 +147,28 @@ export interface TrimSuggestion {
   reason: string;
 }
 
+export type CraftHintCategory =
+  | "emoji"
+  | "header_link"
+  | "page_length"
+  | "metric_coverage"
+  | "jd_copy"
+  | "vague_outcome"
+  | "filler_trait"
+  | "canonical_skill"
+  | "filler_skill"
+  | "unmirrored_skill"
+  | "language_count"
+  | "hygiene";
+
+/** Deterministic resume craft coaching hint computed with zero LLM calls. */
+export interface CraftHint {
+  category: CraftHintCategory | string;
+  label: string;
+  detail: string;
+  excerpt?: string;
+}
+
 /** Step 5: conservative classification of scanned job gaps. */
 export interface GapTriageItem {
   skill: string;
@@ -270,6 +292,7 @@ export interface OptimizationResult {
   vault_sources?: VaultSourceRef[];
   bullet_talking_points?: BulletTalkingPoint[];
   prose_guard_hits?: ProseGuardHit[];
+  craft_hints?: CraftHint[];
 }
 
 export type PipelineStage =

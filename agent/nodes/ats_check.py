@@ -8,6 +8,7 @@ from ..llm_gateway import default_gateway
 from ..resume_normalization import normalize_markdown_links
 from ..bullet_impact import compute_bullet_impact
 from ..bullet_sources import compute_bullet_sources
+from ..resume_lint import lint_resume
 from langchain_core.messages import HumanMessage, SystemMessage
 
 # Bump when the semantic-verification prompt or policy changes materially.
@@ -102,6 +103,13 @@ def ats_check_node(state: AgentState):
     # Follows the SAME best-of guard: a regressed polish pass keeps the
     # audit that describes the resume that actually ships.
     bullet_table = compute_bullet_impact(state['optimized_resume'])
+    craft_table = lint_resume(
+        state['optimized_resume'],
+        job_text=state.get('job_text') or '',
+        source_resume=raw_source,
+        bullet_impact=bullet_table,
+        target_pages=int(state.get('target_pages') or 1),
+    )
 
     # Round 16: the per-bullet typed source rows for THIS draft - which
     # original bullet each optimized bullet traces to and which measured
@@ -255,6 +263,7 @@ def ats_check_node(state: AgentState):
             "ats_assessment_computed": True,
             "bullet_impact": bullet_table,
             "bullet_sources": source_table,
+            "craft_hints": craft_table,
         }
         _safe_print(f"-> Best-of Guard: {decision_reason}")
         out = {
@@ -276,6 +285,7 @@ def ats_check_node(state: AgentState):
             "requirement_matches": requirement_table,
             "bullet_impact": bullet_table,
             "bullet_sources": source_table,
+            "craft_hints": craft_table,
             "prompt_versions": {"ats-semantic": ATS_SEMANTIC_PROMPT_VERSION},
         }
         _, out["polish_decision"] = evaluate_polish_gate({**state, **out})
@@ -305,6 +315,7 @@ def ats_check_node(state: AgentState):
         "requirement_matches": list(best.get("requirement_matches") or []),
         "bullet_impact": list(best.get("bullet_impact") or []),
         "bullet_sources": list(best.get("bullet_sources") or []),
+        "craft_hints": list(best.get("craft_hints") or []),
         "prompt_versions": {"ats-semantic": ATS_SEMANTIC_PROMPT_VERSION},
     }
     _, out["polish_decision"] = evaluate_polish_gate({**state, **out})

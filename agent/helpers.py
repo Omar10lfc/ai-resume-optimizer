@@ -170,14 +170,16 @@ _NBSP_CLASS = "\u00a0\u2007\u202f"
 _HYPHEN_CLASS = "\u2010\u2011\u2012\u2013\u2212\ufe63\uff0d"
 _DIGIT_EM_DASH_RE = re.compile(r"(?<=\d)[ \t]*[\u2014\u2015][ \t]*(?=\d)")
 _PROSE_EM_DASH_RE = re.compile(r"[ \t]*[\u2014\u2015][ \t]*")
+_RESUME_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\uFE0E\uFE0F]+")
 
 
 def normalize_resume_typography(text: str) -> str:
     """Normalizes exotic spaces (U+00A0/U+202F), non-breaking hyphens (U+2011),
-    en dashes (U+2013), and em dashes (U+2014) into clean ASCII punctuation."""
+    en dashes (U+2013), em dashes (U+2014), and strips emojis/pictographs."""
     if not text:
         return text
     t = text.replace("\r\n", "\n").replace("\r", "\n")
+    t = _RESUME_EMOJI_RE.sub("", t)
     for ch in _NBSP_CLASS:
         t = t.replace(ch, " ")
     for ch in _HYPHEN_CLASS:
@@ -186,6 +188,7 @@ def normalize_resume_typography(text: str) -> str:
     t = _PROSE_EM_DASH_RE.sub(" - ", t)
     t = re.sub(r"(?m)^ - ", "- ", t)
     t = re.sub(r"(?m) - $", " -", t)
+    t = "\n".join(re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", line) for line in t.split("\n"))
     return t
 
 

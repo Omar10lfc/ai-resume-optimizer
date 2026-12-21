@@ -2601,3 +2601,49 @@ test("InterviewPocketModal SSR renders R-STAR-L rows, Why answers, habit cue, an
     await vite.close();
   }
 });
+
+test("CraftChecksPanel renders sanitized hints cleanly with zero prohibited prose", async () => {
+  const srcPath = new URL("../src/components/CraftChecksPanel.tsx", import.meta.url);
+  const srcText = fs.readFileSync(srcPath, "utf8");
+  assert.equal(srcText.includes("\u2014"), false);
+  assert.equal(srcText.includes(" \u2013 "), false);
+  assertCleanProse(srcText, "CraftChecksPanel source");
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { CraftChecksPanel } = await vite.ssrLoadModule("/src/components/CraftChecksPanel.tsx");
+    assert.equal(renderToStaticMarkup(React.createElement(CraftChecksPanel, { hints: [] })), "");
+
+    const html = renderToStaticMarkup(
+      React.createElement(CraftChecksPanel, {
+        hints: [
+          {
+            category: "metric_coverage",
+            label: "Impact metrics",
+            detail: "1/4 Experience bullets (25%) include a measurable metric \u2014 add real numbers.",
+            excerpt: "1/4 bullets \u2013 review",
+          },
+          {
+            category: "canonical_skill",
+            label: "Skill naming",
+            detail: "Use canonical name 'PostgreSQL' instead of 'Postgres'.",
+            excerpt: "Postgres -> PostgreSQL",
+          },
+        ],
+      }),
+    );
+    assert.ok(html.includes("Impact metrics"));
+    assert.ok(html.includes("Use canonical name"));
+    assert.ok(html.includes("Postgres -&gt; PostgreSQL"));
+    assert.equal(html.includes("\u2014"), false);
+    assert.equal(html.includes(" \u2013 "), false);
+    assertCleanProse(html, "CraftChecksPanel SSR");
+  } finally {
+    await vite.close();
+  }
+});

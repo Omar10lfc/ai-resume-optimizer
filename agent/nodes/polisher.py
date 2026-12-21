@@ -35,7 +35,7 @@ from ..resume_normalization import (
 from .improver import _full_rewrite, _postprocess_draft
 from langchain_core.messages import HumanMessage, SystemMessage
 
-# Full mode rides the improver's structured units path (improver@5, BB1
+# Full mode rides the improver's structured units path (improver@6, BB1
 # Phase B); the version below marks the polisher's own decision (which mode
 # shipped) for the prompt_versions stamp.
 # polisher-target@2 (round 7, Nov 12 2026): section rewrites must keep

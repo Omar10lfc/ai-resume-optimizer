@@ -35,6 +35,7 @@ import type {
   BulletImpactRow,
   BulletSourceRow,
   ChapterStage,
+  CraftHint,
   OptimizationResult,
   PdfCheck,
   PostingFinding,
@@ -48,6 +49,9 @@ import { ScoreGauge } from "./ScoreGauge";
 
 const LazyMarkdown = lazy(() => import("./Markdown").then((m) => ({ default: m.Markdown })));
 const LazyDiffView = lazy(() => import("./DiffView").then((m) => ({ default: m.DiffView })));
+const LazyCraftChecksPanel = lazy(() =>
+  import("./CraftChecksPanel").then((m) => ({ default: m.CraftChecksPanel })),
+);
 
 type TabId = "resume" | "cover" | "interview" | "fit";
 const VALID_TAB_IDS = new Set<TabId>(["resume", "cover", "interview", "fit"]);
@@ -182,6 +186,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   const [impactLimitBySession, setImpactLimitBySession] = useState<Record<string, number>>({});
   const [sourceLimitBySession, setSourceLimitBySession] = useState<Record<string, number>>({});
   const [diffOpenBySession, setDiffOpenBySession] = useState<Record<string, boolean>>({});
+  const [craftOpenBySession, setCraftOpenBySession] = useState<Record<string, boolean>>({});
   const [requirementOpenBySession, setRequirementOpenBySession] = useState<Record<string, boolean>>(
     {},
   );
@@ -199,6 +204,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   const impactLimit = impactLimitBySession[sessionKey] ?? LIST_PAGE_SIZE;
   const sourceLimit = sourceLimitBySession[sessionKey] ?? LIST_PAGE_SIZE;
   const diffOpen = Boolean(diffOpenBySession[sessionKey]);
+  const craftOpen = Boolean(craftOpenBySession[sessionKey]);
 
   const [stageByAppId, setStageByAppId] = useState<Record<number, ChapterStage>>({});
   const [updatingStageAppId, setUpdatingStageAppId] = useState<number | null>(null);
@@ -213,6 +219,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   const pdfChecks = (result.pdf_checks ?? []) as PdfCheck[];
   const trimSuggestions = (result.trim_suggestions ?? []) as TrimSuggestion[];
   const proseGuardHits = (result.prose_guard_hits ?? []) as ProseGuardHit[];
+  const craftHints = (result.craft_hints ?? []) as CraftHint[];
   const vaultSources = result.vault_sources ?? [];
   const unfilledGaps = result.unfilled_gaps ?? [];
   const taskUsage = result.task_usage ?? {};
@@ -1432,6 +1439,39 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                   )}
                 </div>
               </details>
+
+              {/* Section 5b: Craft checks (optional deterministic coaching hints) */}
+              {craftHints.length > 0 && (
+                <details
+                  open={craftOpen}
+                  onToggle={(e) => {
+                    const isOpen = e.currentTarget.open;
+                    setCraftOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }));
+                  }}
+                  className="group py-4"
+                >
+                  <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+                    <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
+                      <CaretRight
+                        weight="bold"
+                        aria-hidden="true"
+                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                      />
+                      <span>Craft checks</span>
+                    </span>
+                    <span className="text-[13px] text-ink-3 tabular-nums">
+                      {plural(craftHints.length, "suggestion")}
+                    </span>
+                  </summary>
+                  {craftOpen && (
+                    <div className="pt-4">
+                      <Suspense fallback={<SheetFallback label="Loading craft checks..." />}>
+                        <LazyCraftChecksPanel hints={craftHints} />
+                      </Suspense>
+                    </div>
+                  )}
+                </details>
+              )}
 
               {/* Section 6: Token usage */}
               {hasUsage && (

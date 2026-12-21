@@ -33,7 +33,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 # verbatim instead of killing the run.
 # improver@5: adds Canto authentic human voice and humanizer structural
 # anti-AI-slop rules plus 2-sentence grounded Professional Summary guidance.
-IMPROVER_PROMPT_VERSION = "improver@5"
+# improver@6: adds the concise bullet Swap Test rule.
+IMPROVER_PROMPT_VERSION = "improver@6"
 
 # Round 11 (Nov 13 2026): the deterministic context weave-in. When the
 # post-processing tail finds notes-sourced terms the final draft dropped,
@@ -171,6 +172,8 @@ def _build_improver_prompt(state: AgentState, units) -> str:
          "cut", "migrated", "fixed", "shipped", "automated", "tested",
          "designed", "reduced") paired with real artifacts and evidenced
          outcomes.
+       - Swap test: if a bullet could sit unchanged on a stranger's resume,
+         anchor it with the candidate's real system, user, or evidenced metric.
        - Protect exact facts: keep candidate numbers, exact tool and product
          names, titles, direct quotes, and dates verbatim instead of
          smoothing them into vague claims.
