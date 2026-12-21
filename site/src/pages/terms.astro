@@ -1,0 +1,56 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { SUPPORT_EMAIL } from "../data/site";
+---
+
+<BaseLayout
+  title="Terms of Service - Canto"
+  description="Terms covering your one-time Canto lifetime license, bring-your-own API keys, and Polar checkout."
+>
+  <article class="mx-auto max-w-3xl px-4 py-16 sm:px-6 md:py-20 lg:px-8 space-y-8">
+    <header class="space-y-2 border-b border-line pb-6">
+      <h1 class="font-serif text-[2.25rem] sm:text-[2.75rem] font-semibold tracking-[-0.02em] leading-[1.1] text-ink">
+        Terms of Service
+      </h1>
+      <p class="text-[0.875rem] text-ink-3">Last updated: 21 December 2026</p>
+    </header>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Lifetime license grant</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        A Canto Lifetime license grants one individual a personal, non-transferable license to use the Canto web application, Chrome extension, and future v2 updates for their own job search. Please do not share, resell, or redistribute license keys.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Bring your own API key</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        Canto is sold without bundled cloud LLM tokens. You connect your own model provider key (for example a free Groq tier, OpenAI, or Anthropic) or run local open models such as Ollama. Any usage fees, quotas, and terms with those providers are strictly between you and the provider you choose.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Merchant of Record</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        Our checkout and order fulfillment are processed by Polar (polar.sh), which acts as the Merchant of Record, handles global sales taxes and VAT, issues receipts, and delivers your license key upon purchase.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Your responsibility for final documents</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        Canto includes deterministic checks to discourage fabricated claims, yet language models can still make mistakes. Always review every generated resume, cover letter, and interview answer before submitting an application or speaking with a hiring team.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Contact</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        For license support or questions about these terms, email{" "}
+        <a href={`mailto:${SUPPORT_EMAIL}`} class="text-accent underline underline-offset-2">
+          {SUPPORT_EMAIL}
+        </a>.
+      </p>
+    </section>
+  </article>
+</BaseLayout>

@@ -1,0 +1,59 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { SUPPORT_EMAIL } from "../data/site";
+---
+
+<BaseLayout
+  title="Privacy Policy - Canto"
+  description="How Canto handles your resume drafts, Proof Vault stories, API keys, and payment records."
+>
+  <article class="mx-auto max-w-3xl px-4 py-16 sm:px-6 md:py-20 lg:px-8 space-y-8">
+    <header class="space-y-2 border-b border-line pb-6">
+      <h1 class="font-serif text-[2.25rem] sm:text-[2.75rem] font-semibold tracking-[-0.02em] leading-[1.1] text-ink">
+        Privacy Policy
+      </h1>
+      <p class="text-[0.875rem] text-ink-3">Last updated: 21 December 2026</p>
+    </header>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">What Canto stores in your browser</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        Canto keeps your saved resume draft, pending notes, last clipped job posting, theme preferences, license key, active run recovery ID, and connection settings inside your browser storage (localStorage or chrome.storage.local and chrome.storage.session). You can clear workspace drafts from Settings at any time.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">What is transmitted during a run</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        When you analyze a posting or craft an application, your resume text, job posting text, notes, optional company values, and selected Proof Vault stories are sent only to the backend URL configured in Settings. Your optional API key travels in request headers to that same backend and is never saved to a developer database.
+      </p>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        The backend forwards document text to your configured language model provider (Groq by default, or another provider you choose such as OpenAI, Anthropic, or a local Ollama server) strictly to generate your documents. Provider retention follows that provider's own policy.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Chrome extension scraping</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        The extension displays a dismissible button on supported job boards (LinkedIn, Indeed, Greenhouse, Lever, Workday, and Ashby). It reads visible job posting text only when you click that button. It never scrapes in the background, collects browsing history, or includes analytics or advertising trackers.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Payments and license verification</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        Purchases, billing details, invoices, and sales tax are handled by Polar (polar.sh) as our Merchant of Record. Canto never sees or stores your card details. When you verify a license key, the backend checks its validity directly with Polar without storing a local billing database.
+      </p>
+    </section>
+
+    <section class="space-y-3">
+      <h2 class="text-[1.25rem] font-semibold text-ink">Contact</h2>
+      <p class="text-[1rem] leading-relaxed text-ink-2">
+        Questions or deletion requests can be sent to{" "}
+        <a href={`mailto:${SUPPORT_EMAIL}`} class="text-accent underline underline-offset-2">
+          {SUPPORT_EMAIL}
+        </a>.
+      </p>
+    </section>
+  </article>
+</BaseLayout>

@@ -1,0 +1,148 @@
+---
+import "../styles/fonts.css";
+import "../styles/global.css";
+import { ThemeToggle } from "../components/ThemeToggle";
+import {
+  POLAR_CHECKOUT_URL,
+  PRIMARY_CTA_LABEL,
+  SUPPORT_EMAIL,
+} from "../data/site";
+
+interface Props {
+  title: string;
+  description: string;
+}
+
+const { title, description } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/images/canto-workspace.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script is:inline>
+      try {
+        var saved = localStorage.getItem("canto-site-theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.dataset.theme = saved;
+        } else {
+          document.documentElement.dataset.theme = window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+        }
+      } catch (_err) {
+        // Ignore storage restrictions
+      }
+    </script>
+  </head>
+  <body class="bg-canvas text-ink font-sans antialiased">
+    <div id="top-sentinel" class="h-px w-full pointer-events-none" aria-hidden="true"></div>
+
+    <header id="site-header" class="site-header sticky top-0 z-40 h-16">
+      <div class="mx-auto flex h-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        <a
+          href="/"
+          class="inline-flex items-center gap-2.5 text-ink no-underline focus-visible:outline-none"
+        >
+          <svg
+            width="28"
+            height="28"
+            viewBox="0 0 64 64"
+            fill="none"
+            aria-hidden="true"
+            class="shrink-0"
+          >
+            <path
+              d="M16 25C16 13.5 24.5 6 38.5 6C44.5 6 48 8.8 48 13.5V56.8C48 58.25 46.32 59.05 45.2 58.13L32 47.4L18.8 58.13C17.68 59.05 16 58.25 16 56.8V25Z"
+              fill="var(--accent-fill, #1B6B50)"
+            />
+            <path
+              d="M39.5 14.5C29.5 16.5 24 23.2 24 32.2C24 36.8 26.8 39.8 31.5 39.8C35.2 39.8 38.2 37.7 39.5 34.8"
+              stroke="var(--surface, #FFFFFF)"
+              stroke-width="3.8"
+              stroke-linecap="round"
+              fill="none"
+            />
+            <circle cx="38.5" cy="25.5" r="3.8" fill="var(--gold-mark, #B4691E)" />
+          </svg>
+          <span class="font-serif text-[1.4rem] font-semibold tracking-[-0.02em] leading-none">
+            Canto
+          </span>
+        </a>
+
+        <nav aria-label="Primary navigation" class="hidden md:flex items-center gap-7 text-[0.875rem] font-medium text-ink-2">
+          <a href="/#how-it-works" class="hover:text-ink transition-[color] duration-150">
+            How it works
+          </a>
+          <a href="/#pricing" class="hover:text-ink transition-[color] duration-150">
+            Pricing
+          </a>
+          <a href="/#faq" class="hover:text-ink transition-[color] duration-150">
+            FAQ
+          </a>
+        </nav>
+
+        <div class="flex items-center gap-2 sm:gap-3">
+          <ThemeToggle client:load />
+          <a
+            href={POLAR_CHECKOUT_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="cta-primary"
+          >
+            {PRIMARY_CTA_LABEL}
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="border-t border-line mt-20">
+      <div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-10 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
+        <div class="space-y-1">
+          <a href="/" class="inline-flex items-center gap-2 text-ink no-underline">
+            <span class="font-serif text-[1.15rem] font-semibold">Canto</span>
+          </a>
+          <p class="text-[0.875rem] text-ink-3">
+            Your career, in your own words.
+          </p>
+        </div>
+
+        <nav aria-label="Footer links" class="flex flex-wrap items-center gap-x-6 gap-y-2 text-[0.875rem] text-ink-2">
+          <a href="/privacy" class="hover:text-ink transition-[color] duration-150">Privacy</a>
+          <a href="/terms" class="hover:text-ink transition-[color] duration-150">Terms</a>
+          <a href="/refunds" class="hover:text-ink transition-[color] duration-150">Refunds</a>
+          <a href={`mailto:${SUPPORT_EMAIL}`} class="hover:text-ink transition-[color] duration-150">
+            {SUPPORT_EMAIL}
+          </a>
+        </nav>
+      </div>
+    </footer>
+
+    <script is:inline>
+      var sentinel = document.getElementById("top-sentinel");
+      var header = document.getElementById("site-header");
+      if (sentinel && header && "IntersectionObserver" in window) {
+        var obs = new IntersectionObserver(
+          function (entries) {
+            var entry = entries[0];
+            header.dataset.scrolled = entry && entry.isIntersecting ? "false" : "true";
+          },
+          { threshold: 0 }
+        );
+        obs.observe(sentinel);
+      }
+    </script>
+  </body>
+</html>

@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+.astro/
 node_modules/
 extension/dist/
 extension/background.js
@@ -19,7 +20,7 @@ extension/assets/
 .env.local
 
 # BB1 persistent profile store (resume/job text at rest - never commit)
-data/
+/data/
 backups/
 
 # Virtual environments

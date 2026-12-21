@@ -1,0 +1,244 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+
+  --canvas: #F6F8F5;
+  --surface: #FFFFFF;
+  --raised: #FFFFFF;
+  --raised-hover: #EFF4F0;
+  --inset: #EDF2EE;
+
+  --line: #DDE5DF;
+  --line-strong: #C2D1C7;
+
+  --ink: #13221C;
+  --ink-2: #3A5046;
+  --ink-3: #526A60;
+
+  --accent: #1B6B50;
+  --accent-strong: #14533E;
+  --accent-fill: #1B6B50;
+  --accent-fill-hover: #14533E;
+  --accent-contrast: #FFFFFF;
+  --accent-tint: rgba(27, 107, 80, 0.10);
+
+  --gold: #9A5616;
+  --gold-mark: #B4691E;
+  --gold-tint: rgba(180, 105, 30, 0.12);
+
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+
+  --font-serif: 'Newsreader Variable', Georgia, 'Iowan Old Style', 'Palatino Linotype', serif;
+  --font-sans: 'Plus Jakarta Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --shadow-card: 0 1px 2px rgba(19, 34, 28, 0.05), 0 1px 3px rgba(19, 34, 28, 0.07);
+  --shadow-pop: 0 8px 24px rgba(19, 34, 28, 0.08), 0 2px 6px rgba(19, 34, 28, 0.04);
+  --shadow-btn-accent: 0 1px 2px rgba(27, 107, 80, 0.24);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --canvas: #0F1714;
+  --surface: #15201B;
+  --raised: #1B2A24;
+  --raised-hover: #22352D;
+  --inset: #0C1310;
+
+  --line: #25372F;
+  --line-strong: #354D43;
+
+  --ink: #EDF2EF;
+  --ink-2: #B2C5BC;
+  --ink-3: #8EA69B;
+
+  --accent: #4EC498;
+  --accent-strong: #74D8B2;
+  --accent-fill: #2E9B74;
+  --accent-fill-hover: #38B085;
+  --accent-contrast: #081510;
+  --accent-tint: rgba(78, 196, 152, 0.14);
+
+  --gold: #E5A952;
+  --gold-mark: #E5A952;
+  --gold-tint: rgba(229, 169, 82, 0.15);
+
+  --focus-ring: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.36);
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-btn-accent: 0 1px 3px rgba(46, 155, 116, 0.30);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --canvas: #0F1714;
+    --surface: #15201B;
+    --raised: #1B2A24;
+    --raised-hover: #22352D;
+    --inset: #0C1310;
+
+    --line: #25372F;
+    --line-strong: #354D43;
+
+    --ink: #EDF2EF;
+    --ink-2: #B2C5BC;
+    --ink-3: #8EA69B;
+
+    --accent: #4EC498;
+    --accent-strong: #74D8B2;
+    --accent-fill: #2E9B74;
+    --accent-fill-hover: #38B085;
+    --accent-contrast: #081510;
+    --accent-tint: rgba(78, 196, 152, 0.14);
+
+    --gold: #E5A952;
+    --gold-mark: #E5A952;
+    --gold-tint: rgba(229, 169, 82, 0.15);
+
+    --focus-ring: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent);
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.36);
+    --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.32);
+    --shadow-btn-accent: 0 1px 3px rgba(46, 155, 116, 0.30);
+  }
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-raised-hover: var(--raised-hover);
+  --color-inset: var(--inset);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-fill: var(--accent-fill);
+  --color-accent-fill-hover: var(--accent-fill-hover);
+  --color-accent-contrast: var(--accent-contrast);
+  --color-accent-tint: var(--accent-tint);
+  --color-gold: var(--gold);
+  --color-gold-mark: var(--gold-mark);
+  --color-gold-tint: var(--gold-tint);
+
+  --font-serif: var(--font-serif);
+  --font-sans: var(--font-sans);
+
+  --radius-sm2: var(--radius-sm);
+  --radius-md2: var(--radius-md);
+  --radius-lg2: var(--radius-lg);
+
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--canvas);
+    color: var(--ink);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-radius: var(--radius-sm);
+  }
+
+  ::selection {
+    background: var(--accent-tint);
+    color: inherit;
+  }
+}
+
+.site-header {
+  background-color: transparent;
+  border-bottom: 1px solid transparent;
+  transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+}
+
+.site-header[data-scrolled="true"] {
+  background-color: var(--surface);
+  border-bottom-color: var(--line);
+}
+
+.cta-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.55rem 1.15rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent-fill);
+  color: var(--accent-contrast);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: var(--shadow-btn-accent);
+  transition: background-color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cta-primary:hover {
+    background-color: var(--accent-fill-hover);
+  }
+}
+
+.cta-primary:active {
+  transform: scale(0.98);
+}
+
+.card-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.card-inset {
+  background-color: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

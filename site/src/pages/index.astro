@@ -1,0 +1,235 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { AuthorshipStage } from "../components/AuthorshipStage";
+import { FaqAccordion } from "../components/FaqAccordion";
+import { Check } from "@phosphor-icons/react";
+import {
+  FOUNDING_PRICE,
+  INCLUDED_FEATURES,
+  POLAR_CHECKOUT_URL,
+  PRIMARY_CTA_LABEL,
+  STANDARD_PRICE,
+  WORKFLOW_STAGES,
+} from "../data/site";
+---
+
+<BaseLayout
+  title="Canto - Your career, in your own words."
+  description="Tailor honest resumes, cover letters, and behavioural stories right beside every job posting. Pay once, bring your own key."
+>
+  <section class="mx-auto max-w-6xl px-4 pt-10 pb-16 sm:px-6 md:pt-14 md:pb-24 lg:px-8">
+    <div class="mx-auto max-w-4xl text-center space-y-5">
+      <h1 class="font-serif text-[clamp(2.35rem,4.55vw,3.95rem)] font-semibold tracking-[-0.03em] leading-[1.06] text-ink text-balance">
+        Your career, in your own words.
+      </h1>
+      <p class="mx-auto max-w-[46ch] text-[1.05rem] sm:text-[1.125rem] leading-relaxed text-ink-2">
+        Tailor honest resumes, cover letters, and behavioural stories right beside every job posting. Pay once, bring your own key.
+      </p>
+      <div class="pt-1">
+        <a
+          href={POLAR_CHECKOUT_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="cta-primary"
+        >
+          {PRIMARY_CTA_LABEL}
+        </a>
+      </div>
+    </div>
+
+    <div class="mt-10 md:mt-12">
+      <AuthorshipStage client:load />
+    </div>
+  </section>
+
+  <section id="how-it-works" class="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-20 lg:px-8">
+    <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink max-w-[30ch] text-balance">
+      One calm flow from posting to offer
+    </h2>
+
+    <ol class="mt-10 grid grid-cols-1 gap-10 border-t border-line pt-8 md:grid-cols-3 md:gap-8">
+      {WORKFLOW_STAGES.map((stage) => (
+        <li class="space-y-3">
+          <h3 class="text-[1.1rem] font-semibold text-ink leading-snug">
+            {stage.title}
+          </h3>
+          <p class="text-[1rem] leading-relaxed text-ink-2 max-w-[42ch]">
+            {stage.body}
+          </p>
+        </li>
+      ))}
+    </ol>
+  </section>
+
+  <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-20 lg:px-8">
+    <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink max-w-[28ch] text-balance">
+      Built for honesty in every round
+    </h2>
+
+    <div class="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <article class="card-surface p-7 sm:p-8 lg:col-span-7 flex flex-col justify-between gap-6">
+        <div class="space-y-3 max-w-[56ch]">
+          <h3 class="text-[1.15rem] font-semibold text-ink">
+            Every bullet shows its source
+          </h3>
+          <p class="text-[1rem] leading-relaxed text-ink-2">
+            Instead of rewriting your resume into mystery prose, Canto traces each line back to your original draft or a Proof Vault story you approved. Numbers and tool claims stay strictly tied to evidence you provided.
+          </p>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-5 border-t border-line text-[0.9rem] text-ink-2">
+          <div class="flex items-start gap-2.5">
+            <span class="mt-2 h-2 w-2 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
+            <span>Emerald marks lines sharpened from your baseline resume.</span>
+          </div>
+          <div class="flex items-start gap-2.5">
+            <span class="mt-2 h-2 w-2 rounded-full bg-gold-mark shrink-0" aria-hidden="true"></span>
+            <span>Ochre marks verified details added from your Proof Vault.</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="card-inset p-7 sm:p-8 lg:col-span-5 space-y-3">
+        <h3 class="text-[1.15rem] font-semibold text-ink">
+          Deep stories you prepare once
+        </h3>
+        <p class="text-[1rem] leading-relaxed text-ink-2">
+          Save two or three real projects across success, failure, and leadership lenses. An optional eight-prompt builder unpacks hurdles, disagreements, trade-offs, and measurable outcomes so one story serves many interviews.
+        </p>
+      </article>
+
+      <article class="card-inset p-7 sm:p-8 lg:col-span-5 space-y-3">
+        <h3 class="text-[1.15rem] font-semibold text-ink">
+          Pocket cards shaped for the room
+        </h3>
+        <p class="text-[1rem] leading-relaxed text-ink-2">
+          Move a chapter to Interviewing and open a focused card with your 60 to 90 second pitch, R-STAR-L stories with reflection lines, and spoken answers tailored to the company values you paste in.
+        </p>
+      </article>
+
+      <article class="card-surface p-6 sm:p-8 lg:col-span-7 grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
+        <div class="sm:col-span-6 space-y-3">
+          <h3 class="text-[1.15rem] font-semibold text-ink">
+            Your own key, zero trackers
+          </h3>
+          <p class="text-[1rem] leading-relaxed text-ink-2">
+            Connect a free Groq key, a paid OpenAI or Anthropic endpoint, or a local Ollama server. Canto sends your draft only to the backend URL you configure.
+          </p>
+        </div>
+        <div class="sm:col-span-6">
+          <img
+            src="/images/canto-settings.png"
+            alt="Canto Settings panel showing backend URL, optional Groq API key, and local data deletion controls"
+            width="1280"
+            height="800"
+            class="w-full h-auto rounded-md2 border border-line block"
+          />
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section id="pricing" class="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-20 lg:px-8">
+    <div class="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-start">
+      <div class="lg:col-span-6 space-y-6">
+        <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink text-balance">
+          Pay once, never rent your job search
+        </h2>
+        <p class="text-[1rem] leading-relaxed text-ink-2 max-w-[54ch]">
+          Typical resume tools charge $20 to $39 every month, turning a stressful job search into another recurring bill. Because Canto runs on your own API key or local model, you buy the workspace once and keep it.
+        </p>
+
+        <div class="border-t border-line pt-6 space-y-5">
+          <div class="flex flex-wrap items-baseline justify-between gap-2 pb-4 border-b border-line">
+            <span class="text-[1rem] font-semibold text-ink">Canto Founding launch</span>
+            <span class="text-[1rem] font-semibold text-accent tabular-nums">{FOUNDING_PRICE} once</span>
+          </div>
+          <div class="flex flex-wrap items-baseline justify-between gap-2 pb-4 border-b border-line">
+            <span class="text-[1rem] text-ink-2">Standard lifetime license after launch</span>
+            <span class="text-[1rem] text-ink-2 tabular-nums">{STANDARD_PRICE} once</span>
+          </div>
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <span class="text-[1rem] text-ink-2">Typical resume subscription</span>
+            <span class="text-[1rem] text-ink-3 tabular-nums">$20 to $39 / month</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="lg:col-span-6">
+        <div class="card-surface p-7 sm:p-9 space-y-6">
+          <div class="flex flex-wrap items-baseline justify-between gap-4 border-b border-line pb-5">
+            <div>
+              <h3 class="font-serif text-[1.5rem] font-semibold text-ink">
+                Canto Lifetime
+              </h3>
+              <p class="text-[0.9rem] text-ink-3">
+                Founding offer while in early launch ({STANDARD_PRICE} standard later)
+              </p>
+            </div>
+            <div class="text-right">
+              <p class="font-serif text-[2.6rem] font-semibold leading-none text-ink tabular-nums">
+                {FOUNDING_PRICE}
+              </p>
+              <p class="mt-1 text-[0.875rem] text-ink-3">One-time payment</p>
+            </div>
+          </div>
+
+          <ul class="space-y-3 text-[0.95rem] text-ink-2">
+            {INCLUDED_FEATURES.map((feature) => (
+              <li class="flex items-start gap-3">
+                <Check
+                  size={18}
+                  weight="bold"
+                  aria-hidden="true"
+                  className="mt-1 shrink-0 text-accent"
+                />
+                <span>{feature}</span>
+              </li>
+            ))}
+          </ul>
+
+          <div class="pt-2 space-y-3">
+            <a
+              href={POLAR_CHECKOUT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="cta-primary w-full justify-center py-3"
+            >
+              {PRIMARY_CTA_LABEL}
+            </a>
+            <p class="text-center text-[0.875rem] text-ink-3">
+              Checkout and license key delivery handled by Polar. 14-day full refund guarantee.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="mx-auto max-w-4xl px-4 py-16 sm:px-6 md:py-20 lg:px-8">
+    <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink mb-8">
+      Questions before you buy
+    </h2>
+    <FaqAccordion client:visible />
+  </section>
+
+  <section class="mx-auto max-w-6xl px-4 pt-10 pb-8 sm:px-6 lg:px-8">
+    <div class="card-inset p-8 sm:p-12 flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+      <div class="space-y-2 max-w-[50ch]">
+        <h2 class="font-serif text-[1.85rem] sm:text-[2.1rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink">
+          Apply with work you can stand behind.
+        </h2>
+        <p class="text-[1rem] leading-relaxed text-ink-2">
+          Test two full runs with your own API key before deciding, or unlock Canto for life today.
+        </p>
+      </div>
+      <a
+        href={POLAR_CHECKOUT_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="cta-primary self-start md:self-auto"
+      >
+        {PRIMARY_CTA_LABEL}
+      </a>
+    </div>
+  </section>
+</BaseLayout>
