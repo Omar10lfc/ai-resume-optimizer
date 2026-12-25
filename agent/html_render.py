@@ -515,6 +515,20 @@ _THEME_VARS: dict[str, dict[str, str]] = {
 
 THEMES = frozenset(_THEME_VARS)
 DEFAULT_THEME = "classic"
+PAPER_SIZES = frozenset({"letter", "a4"})
+DEFAULT_PAPER_SIZE = "letter"
+_A4_HEIGHT_DELTA_PT = 49.89
+
+
+def _resolve_paper_size(paper_size: str | None) -> str:
+    norm = (paper_size or "").strip().lower()
+    return norm if norm in PAPER_SIZES else DEFAULT_PAPER_SIZE
+
+
+def _html_bottom_stop(paper_size: str = DEFAULT_PAPER_SIZE) -> float:
+    return _HTML_BOTTOM_STOP + (
+        _A4_HEIGHT_DELTA_PT if _resolve_paper_size(paper_size) == "a4" else 0.0
+    )
 
 
 def _theme_css(theme: str) -> str:
@@ -575,7 +589,9 @@ _PAGE_CSS = """
 
 
 def render_resume_html(data: ResumeData, density: int = 0,
-                       theme: str = DEFAULT_THEME) -> str:
+                       theme: str = DEFAULT_THEME,
+                       *,
+                       paper_size: str = DEFAULT_PAPER_SIZE) -> str:
     """Renders the structured resume into ONE self-contained HTML page.
 
     ``density`` selects the tier's CSS variables (0 base, 1-3 progressively
@@ -589,6 +605,12 @@ def render_resume_html(data: ResumeData, density: int = 0,
         density = 0
     if theme not in _THEME_VARS:
         theme = DEFAULT_THEME
+    resolved_paper = _resolve_paper_size(paper_size)
+    page_css = (
+        _PAGE_CSS.replace("size: letter;", "size: A4;", 1)
+        if resolved_paper == "a4"
+        else _PAGE_CSS
+    )
     font_css = _latin_modern_font_css() if theme == "classic" else ""
     out: list[str] = [
         "<!DOCTYPE html>",
@@ -600,7 +622,7 @@ def render_resume_html(data: ResumeData, density: int = 0,
         *([font_css] if font_css else []),
         _density_css(density),
         _theme_css(theme),
-        _PAGE_CSS,
+        page_css,
         "</style></head><body>",
     ]
     # Header: centered name + contact line (same part-classification as
@@ -1025,6 +1047,7 @@ def render_density_tiers(
     theme: str = DEFAULT_THEME,
     target_pages: int = 1,
     *,
+    paper_size: str = DEFAULT_PAPER_SIZE,
     compile_probe=None,
     page_counter=None,
     baseline_measurer=None,
@@ -1032,17 +1055,20 @@ def render_density_tiers(
 ) -> Optional[dict]:
     """The measured loop: probe-renders tiers 1-3 and adopts the first that
     fits ``target_pages`` AND passes geometry bounds (tier 1 additionally gated
-    by ``_HTML_BOTTOM_STOP`` on 1-page targets).
+    by ``_html_bottom_stop(paper_size)`` on 1-page targets).
 
     Returns {"pdf_path", "html", "density", "pages"} for the adopted render.
     """
+    resolved_paper = _resolve_paper_size(paper_size)
     result = run_compaction_tiers(
-        render_tier=lambda tier: render_resume_html(data, density=tier, theme=theme),
+        render_tier=lambda tier: render_resume_html(
+            data, density=tier, theme=theme, paper_size=resolved_paper
+        ),
         compile_probe=compile_probe or html_to_pdf,
         output_dir=output_dir,
         filename=filename,
         probe_prefix="__density_tier",
-        bottom_stop=_HTML_BOTTOM_STOP,
+        bottom_stop=_html_bottom_stop(resolved_paper),
         target_pages=target_pages,
         page_counter=page_counter,
         baseline_measurer=baseline_measurer,

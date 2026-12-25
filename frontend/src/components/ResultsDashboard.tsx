@@ -106,6 +106,7 @@ const DOWNLOAD_ORDER: ReadonlyArray<{
 }> = [
   { kind: "resume-pdf", label: "Download PDF", icon: FilePdf, primary: true },
   { kind: "cover-pdf", label: "Cover letter PDF", icon: FilePdf },
+  { kind: "cover-tex", label: "Cover LaTeX", icon: FileCode },
   { kind: "resume-docx", label: "DOCX", icon: FileDoc },
   { kind: "resume-tex", label: "LaTeX", icon: FileCode },
 ];
@@ -573,6 +574,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     key={art.url}
                     href={href}
                     download={art.filename}
+                    title={art.filename}
                     onClick={(e) => void handleAuthDownload(e, href, art.filename)}
                     className={`btn min-h-10 ${spec.primary ? "btn-primary" : "btn-secondary"}`}
                   >

@@ -2836,3 +2836,83 @@ test("ResultsDashboard shows posting_integrity warning only when flagged", async
     else globalThis.window = prevWindow;
   }
 });
+
+test("Task V2.1-3: export settings defaults, persistence, and Content-Disposition parsing", async () => {
+  const storage = makeMockWebStorage();
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: storage,
+    },
+    async () => {
+      const defaults = await apiModule.getSettings();
+      assert.equal(defaults.paperSize, "letter");
+      assert.equal(defaults.latexTemplate, "jake");
+
+      await apiModule.saveSettings({
+        paperSize: "a4",
+        latexTemplate: "r3sume-modern",
+      });
+      const reloaded = await apiModule.getSettings();
+      assert.equal(reloaded.paperSize, "a4");
+      assert.equal(reloaded.latexTemplate, "r3sume-modern");
+    },
+  );
+
+  assert.equal(typeof apiModule.parseContentDispositionFilename, "function");
+  assert.equal(
+    apiModule.parseContentDispositionFilename(
+      'attachment; filename="Omar-Mashaly-ML-Engineer-Stripe.pdf"',
+    ),
+    "Omar-Mashaly-ML-Engineer-Stripe.pdf",
+  );
+  assert.equal(
+    apiModule.parseContentDispositionFilename(
+      "attachment; filename*=UTF-8''Omar-Mashaly-ML-Engineer.pdf",
+    ),
+    "Omar-Mashaly-ML-Engineer.pdf",
+  );
+  assert.equal(
+    apiModule.parseContentDispositionFilename(
+      'attachment; filename="../evil/path\\resume\r\n.pdf"',
+    ),
+    "resume.pdf",
+  );
+  assert.equal(apiModule.parseContentDispositionFilename(null), null);
+  assert.equal(apiModule.parseContentDispositionFilename("inline"), null);
+});
+
+test("Task V2.1-3: SettingsModal renders accessible paper size and LaTeX template controls", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { SettingsModal } = await vite.ssrLoadModule("/src/components/SettingsModal.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(SettingsModal, { isOpen: true, onClose() {} }),
+    );
+    assert.ok(html.includes('id="settings-paper-size"'), "missing paper size select");
+    assert.ok(html.includes('value="letter"'), "missing letter option");
+    assert.ok(html.includes('value="a4"'), "missing a4 option");
+    assert.ok(html.includes('id="settings-latex-template"'), "missing latex template select");
+    assert.ok(html.includes('value="jake"'), "missing jake option");
+    assert.ok(html.includes('value="r3sume-modern"'), "missing r3sume-modern option");
+    assert.ok(html.includes('value="r3sume-classic"'), "missing r3sume-classic option");
+    assert.ok(
+      html.includes('aria-describedby="settings-paper-size-hint"'),
+      "paper size select should have aria-describedby",
+    );
+    assert.ok(
+      html.includes('aria-describedby="settings-latex-template-hint"'),
+      "latex template select should have aria-describedby",
+    );
+    assert.equal(html.includes("\u2014"), false);
+    assert.equal(html.includes(" \u2013 "), false);
+    assertCleanProse(html, "SettingsModal export options SSR");
+  } finally {
+    await vite.close();
+  }
+});

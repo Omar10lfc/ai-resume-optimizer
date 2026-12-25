@@ -92,8 +92,11 @@ export interface Step1DonePayload {
   posting_integrity?: PostingIntegrity;
 }
 
+export type PaperSize = "letter" | "a4";
+export type LatexTemplate = "jake" | "r3sume-modern" | "r3sume-classic";
+
 export interface Artifact {
-  kind: "resume-pdf" | "cover-pdf" | "resume-docx" | "resume-tex" | "resume-html";
+  kind: "resume-pdf" | "cover-pdf" | "cover-tex" | "resume-docx" | "resume-tex" | "resume-html";
   filename: string;
   url: string;
 }
@@ -296,6 +299,8 @@ export interface OptimizationResult {
    *  shipped PDF was rendered with. The LaTeX/xhtml2pdf paths ignore it
    *  and print the classic look (render_engine disambiguates). */
   resume_theme?: string;
+  paper_size?: PaperSize;
+  latex_template?: LatexTemplate;
   /** BB1 Phase B (PB3): the PARSED original resume, echoed server-side when
    *  the request opts in (include_diff=original) - powers DiffView for
    *  uploads; paste mode falls back to the client-held text. */

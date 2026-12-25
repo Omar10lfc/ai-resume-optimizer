@@ -35,20 +35,28 @@ def _sanitize_html_for_pdf(html: str) -> str:
     return str(soup)
 
 
-def _html_to_pdf(markdown_text: str, filename: str, title: str, output_dir: Path) -> str:
+def _html_to_pdf(
+    markdown_text: str,
+    filename: str,
+    title: str,
+    output_dir: Path,
+    *,
+    paper_size: str = "letter",
+) -> str:
     """Convert Markdown -> HTML -> PDF with CSS styling via xhtml2pdf."""
     import html as _html
     from .helpers import (_strip_emoji_for_pdf, _strip_emoji_from_html,
                           _tame_unicode_bullets)
 
-    css_style = """
-    @page { size: letter; margin: 0.75in; }
-    body { font-family: 'Helvetica', sans-serif; font-size: 12px; line-height: 1.4; color: #333; }
-    h1 { font-size: 24px; border-bottom: 2px solid #333; margin-bottom: 10px; text-transform: uppercase; }
-    h2 { font-size: 16px; border-bottom: 1px solid #ccc; margin-top: 20px; text-transform: uppercase; color: #555; }
-    ul { padding-left: 20px; }
-    li { margin-bottom: 5px; }
-    strong { color: #000; }
+    page_size = "A4" if (paper_size or "").strip().lower() == "a4" else "letter"
+    css_style = f"""
+    @page {{ size: {page_size}; margin: 0.75in; }}
+    body {{ font-family: 'Helvetica', sans-serif; font-size: 12px; line-height: 1.4; color: #333; }}
+    h1 {{ font-size: 24px; border-bottom: 2px solid #333; margin-bottom: 10px; text-transform: uppercase; }}
+    h2 {{ font-size: 16px; border-bottom: 1px solid #ccc; margin-top: 20px; text-transform: uppercase; color: #555; }}
+    ul {{ padding-left: 20px; }}
+    li {{ margin-bottom: 5px; }}
+    strong {{ color: #000; }}
     """
     clean_text = _tame_unicode_bullets(_strip_emoji_for_pdf(markdown_text))
     raw_html_body = _strip_emoji_from_html(markdown.markdown(clean_text))

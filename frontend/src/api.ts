@@ -6,10 +6,12 @@ import type {
   ChapterStage,
   ClassifiedNoteLine,
   JourneyInsights,
+  LatexTemplate,
   LicenseStatus,
   LlmProviderId,
   OptimizationResult,
   PaginatedApplicationsResponse,
+  PaperSize,
   ProofItem,
   RunStatusSnapshot,
   Step1DonePayload,
@@ -90,6 +92,8 @@ export interface ExtensionSettings {
   llmApiKey?: string;
   llmModel?: string;
   llmBaseUrl?: string;
+  paperSize?: PaperSize;
+  latexTemplate?: LatexTemplate;
 }
 
 export interface ProviderHealth {
@@ -131,6 +135,8 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   llmApiKey: "",
   llmModel: "",
   llmBaseUrl: "",
+  paperSize: "letter",
+  latexTemplate: "jake",
 };
 
 export async function getSettings(): Promise<ExtensionSettings> {
@@ -146,11 +152,18 @@ export async function getSettings(): Promise<ExtensionSettings> {
         "llmApiKey",
         "llmModel",
         "llmBaseUrl",
+        "paperSize",
+        "latexTemplate",
       ])) as Record<string, string | undefined>;
 
       const legacyKey = typeof data.customGroqKey === "string" ? data.customGroqKey : "";
       const llmProvider = (typeof data.llmProvider === "string" ? data.llmProvider : "") as LlmProviderId;
       const llmApiKey = typeof data.llmApiKey === "string" && data.llmApiKey ? data.llmApiKey : legacyKey;
+      const paperSize: PaperSize = data.paperSize === "a4" ? "a4" : "letter";
+      const latexTemplate: LatexTemplate =
+        data.latexTemplate === "r3sume-modern" || data.latexTemplate === "r3sume-classic"
+          ? data.latexTemplate
+          : "jake";
       return {
         backendUrl: typeof data.backendUrl === "string" ? data.backendUrl : DEFAULT_SETTINGS.backendUrl,
         appAuthUser: typeof data.appAuthUser === "string" ? data.appAuthUser : "",
@@ -161,6 +174,8 @@ export async function getSettings(): Promise<ExtensionSettings> {
         llmApiKey,
         llmModel: typeof data.llmModel === "string" ? data.llmModel : "",
         llmBaseUrl: typeof data.llmBaseUrl === "string" ? data.llmBaseUrl : "",
+        paperSize,
+        latexTemplate,
       };
     } catch {
       // fallback
@@ -175,6 +190,11 @@ export async function getSettings(): Promise<ExtensionSettings> {
       if (!parsed.llmApiKey && parsed.customGroqKey) {
         parsed.llmApiKey = parsed.customGroqKey;
       }
+      parsed.paperSize = parsed.paperSize === "a4" ? "a4" : "letter";
+      parsed.latexTemplate =
+        parsed.latexTemplate === "r3sume-modern" || parsed.latexTemplate === "r3sume-classic"
+          ? parsed.latexTemplate
+          : "jake";
       return parsed;
     }
   } catch {
@@ -626,9 +646,31 @@ export async function hasBasicAuth(): Promise<boolean> {
   return Boolean(settings.appAuthUser && settings.appAuthPass);
 }
 
+export function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const starMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i);
+  const plainMatch = header.match(/filename\s*=\s*(?:"([^"]*)"|([^;\s]+))/i);
+  let raw = starMatch?.[1] ?? plainMatch?.[1] ?? plainMatch?.[2] ?? "";
+  if (starMatch?.[1]) {
+    try {
+      raw = decodeURIComponent(raw.trim());
+    } catch {
+      raw = raw.trim();
+    }
+  }
+  const noCtrl = Array.from(raw)
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f && ch !== '"' && ch !== "'";
+    })
+    .join("");
+  const cleaned = noCtrl.replace(/\\/g, "/").split("/").pop()?.trim() ?? "";
+  return cleaned || null;
+}
+
 export async function fetchProtectedBlobUrl(
   url: string,
-): Promise<{ blobUrl: string; revoke: () => void }> {
+): Promise<{ blobUrl: string; revoke: () => void; filename: string | null }> {
   const headers = await getAuthHeaders();
   const res = await fetch(url, { headers });
   if (!res.ok) {
@@ -636,7 +678,8 @@ export async function fetchProtectedBlobUrl(
   }
   const blob = await res.blob();
   const blobUrl = URL.createObjectURL(blob);
-  return { blobUrl, revoke: () => URL.revokeObjectURL(blobUrl) };
+  const filename = parseContentDispositionFilename(res.headers.get("content-disposition"));
+  return { blobUrl, revoke: () => URL.revokeObjectURL(blobUrl), filename };
 }
 
 export async function checkProviderHealthWithSettings(

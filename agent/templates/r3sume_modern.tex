@@ -1,0 +1,100 @@
+%-------------------------------------------------------------------------------
+% r3sume - "Modern" resume template (adapted for Canto)
+% Source: https://github.com/mohamedmaghraby20/r3sume
+%         skills/r3sume/assets/templates/modern.tex
+% Copyright (c) 2026 mohamedmaghraby20
+% License: MIT (see NOTICE)
+%
+% Layout inspired by Jake Gutierrez's "Jake's Resume" (MIT License).
+% Single column, ATS-safe, Overleaf-ready. Compiler: pdfLaTeX.
+% Uses Carlito when installed (Overleaf / texlive-fonts-extra) and falls back
+% to Helvetica (texlive-fonts-recommended) in minimal container images.
+%-------------------------------------------------------------------------------
+\documentclass[10pt]{article}
+
+\usepackage[<!--PAPER_SIZE-->,margin=0.55in]{geometry}
+
+% ==== STYLE: modern ====
+\usepackage[T1]{fontenc}
+\IfFileExists{carlito.sty}{\usepackage[sfdefault,lf]{carlito}}{\usepackage[scaled]{helvet}\renewcommand\familydefault{\sfdefault}}
+\usepackage[dvipsnames]{xcolor}
+\definecolor{accent}{RGB}{0,51,102}
+\newcommand{\namefont}{\fontsize{22}{26}\selectfont\bfseries\color{accent}}
+\newcommand{\headlinefont}{\normalsize}
+\newcommand{\sectionfont}{\large\bfseries\color{accent}}
+\newcommand{\sectioncase}[1]{\MakeUppercase{#1}}
+\newcommand{\rulecolor}{\color{accent}}
+\newcommand{\linkcolor}{accent}
+% ==== END STYLE ====
+
+\usepackage{microtype}
+\DisableLigatures{encoding = *, family = *}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{needspace}
+\usepackage{tabularx}
+\usepackage[hidelinks]{hyperref}
+\input{glyphtounicode}
+\pdfgentounicode=1
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\tabcolsep}{0in}
+\raggedbottom
+\urlstyle{same}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+
+\newcommand{\itemgap}{1.2pt}
+\newcommand{\sectiongap}{8pt}
+\newcommand{\entrygap}{5pt}
+
+\titleformat{\section}{\sectionfont}{}{0pt}{\sectioncase}[{\rulecolor\vspace{-5pt}\rule{\linewidth}{0.6pt}}]
+\titlespacing*{\section}{0pt}{\sectiongap}{4pt}
+
+\newcommand{\sep}{\hskip 0.5em plus 0.2em\textbar\hskip 0.5em plus 0.2em\relax}
+\newcommand{\link}[2]{\href{#1}{\textcolor{\linkcolor}{#2}}}
+
+\newcommand{\resumeItem}[1]{%
+  \item\small{#1}%
+}
+
+\newcommand{\resumeSubheading}[4]{%
+  \needspace{3\baselineskip}%
+  \item
+    \begin{tabularx}{\dimexpr\textwidth-0.05in\relax}[t]{@{}>{\raggedright\arraybackslash}X r@{}}
+      \textbf{#1} & \textbf{#2} \\
+      \textit{\small #3} & \textit{\small #4} \\
+    \end{tabularx}\vspace{-2pt}%
+}
+
+\newcommand{\resumeSubSubheading}[2]{%
+  \needspace{2\baselineskip}%
+  \item
+    \begin{tabularx}{\dimexpr\textwidth-0.05in\relax}[t]{@{}>{\raggedright\arraybackslash}X r@{}}
+      \textit{\small #1} & \textit{\small #2} \\
+    \end{tabularx}\vspace{-2pt}%
+}
+
+\newcommand{\resumeProjectHeading}[2]{%
+  \needspace{3\baselineskip}%
+  \item
+    \begin{tabularx}{\dimexpr\textwidth-0.05in\relax}[t]{@{}>{\raggedright\arraybackslash}X r@{}}
+      \small #1 & \textbf{#2} \\
+    \end{tabularx}\vspace{-2pt}%
+}
+
+\newcommand{\resumeSubItem}[1]{\resumeItem{#1}}
+
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=0in, label={}, itemsep=\entrygap, topsep=0pt, parsep=0pt]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=1.1em, labelsep=0.45em, label=\textbullet, itemsep=\itemgap, topsep=1.5pt, parsep=0pt, partopsep=0pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{\entrygap}}
+
+<!--COMPACT_BLOCK-->
+
+\begin{document}
+
+<!--RESUME_BODY-->
+
+\end{document}

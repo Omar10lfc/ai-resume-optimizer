@@ -34,6 +34,7 @@ RESULT_PLACEHOLDERS: dict[str, str] = {
 ARTIFACT_KIND_STATE_KEYS: dict[str, str] = {
     "resume-pdf": "resume_pdf_path",
     "cover-pdf": "cover_letter_pdf_path",
+    "cover-tex": "cover_letter_tex_path",
     "resume-docx": "resume_docx_path",
     "resume-tex": "resume_tex_path",
     "resume-html": "resume_html_path",
@@ -94,6 +95,7 @@ class AgentState(TypedDict):
     ats_result: str
     resume_pdf_path: str
     cover_letter_pdf_path: str
+    cover_letter_tex_path: NotRequired[str]
     resume_docx_path: str
     resume_tex_path: str
     request_id: NotRequired[str]
@@ -184,6 +186,8 @@ class AgentState(TypedDict):
     # so it survives crash-rewind naturally (no reset entry needed).
     # Empty = pipeline default (config.RESUME_THEME env knob, else classic).
     resume_theme: NotRequired[str]
+    paper_size: NotRequired[str]
+    latex_template: NotRequired[str]
     # Optional user-supplied company values / culture principles for
     # behavioural interview link-backs (never fabricated by the model).
     company_values: NotRequired[str]
@@ -244,6 +248,8 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     StateFieldSpec("job_description", "input", "", in_initial=True),
     StateFieldSpec("original_resume", "input", "", in_initial=True),
     StateFieldSpec("resume_theme", "input", "", result_key="resume_theme"),
+    StateFieldSpec("paper_size", "input", "", result_key="paper_size"),
+    StateFieldSpec("latex_template", "input", "", result_key="latex_template"),
     StateFieldSpec("company_values", "input", ""),
     StateFieldSpec(
         "target_pages", "input", 0,
@@ -324,6 +330,7 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     ),
     StateFieldSpec("resume_pdf_path", "step2_derived", "", in_initial=True),
     StateFieldSpec("cover_letter_pdf_path", "step2_derived", "", in_initial=True),
+    StateFieldSpec("cover_letter_tex_path", "step2_derived", ""),
     StateFieldSpec("resume_docx_path", "step2_derived", "", in_initial=True),
     StateFieldSpec("resume_tex_path", "step2_derived", "", in_initial=True),
     StateFieldSpec("resume_html_path", "step2_derived", ""),
@@ -407,6 +414,8 @@ def merge_step2_snapshot(
     snapshot_values: dict[str, Any] | None,
     *,
     resume_theme: str = "",
+    paper_size: str = "",
+    latex_template: str = "",
 ) -> dict[str, Any]:
     """Combine streamed Step 2 deltas with authoritative checkpoint snapshot channels."""
     merged = dict(stream_state or {})
@@ -419,6 +428,10 @@ def merge_step2_snapshot(
         merged = dict(snap)
     if resume_theme:
         merged["resume_theme"] = resume_theme
+    if paper_size:
+        merged["paper_size"] = paper_size
+    if latex_template:
+        merged["latex_template"] = latex_template
     return merged
 
 

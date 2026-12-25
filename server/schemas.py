@@ -62,6 +62,8 @@ ApplicationStatusFilter = Literal[
 ]
 
 StoryLens = Literal["", "success", "failure", "leadership"]
+PaperSize = Literal["letter", "a4"]
+LatexTemplate = Literal["jake", "r3sume-modern", "r3sume-classic"]
 
 
 class APIErrorDetail(BaseModel):

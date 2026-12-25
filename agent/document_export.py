@@ -23,6 +23,7 @@ import logging
 from pathlib import Path
 import re
 from typing import Callable, Optional, Protocol
+import unicodedata
 
 from .ats import compute_ats_match
 from .fallback_pdf import _html_to_pdf
@@ -37,6 +38,191 @@ from .resume_integrity import strip_placeholder_text
 from .resume_parser import ResumeData, parse_markdown_resume
 
 logger = logging.getLogger(__name__)
+
+PAPER_SIZES = frozenset({"letter", "a4"})
+DEFAULT_PAPER_SIZE = "letter"
+LATEX_TEMPLATES = frozenset({"jake", "r3sume-modern", "r3sume-classic"})
+DEFAULT_LATEX_TEMPLATE = "jake"
+
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_FILENAME_TRANSLIT = str.maketrans({
+    "\u00df": "ss",
+    "\u00e6": "ae",
+    "\u00c6": "AE",
+    "\u00f8": "o",
+    "\u00d8": "O",
+    "\u0142": "l",
+    "\u0141": "L",
+    "\u0111": "d",
+    "\u0110": "D",
+    "\u0153": "oe",
+    "\u0152": "OE",
+})
+_NOISE_SEGMENT_RE = re.compile(
+    r"^(?:remote|hybrid|on-?site|onsite|full-?time|part-?time|contract|worldwide|global|anywhere)$",
+    re.IGNORECASE,
+)
+
+
+def resolve_paper_size(paper_size: str | None) -> str:
+    """Normalize paper size to ``letter`` or ``a4`` (default ``letter``)."""
+    norm = (paper_size or "").strip().lower()
+    return norm if norm in PAPER_SIZES else DEFAULT_PAPER_SIZE
+
+
+def resolve_latex_template(latex_template: str | None) -> str:
+    """Normalize LaTeX template id (default ``jake``)."""
+    norm = (latex_template or "").strip().lower()
+    return norm if norm in LATEX_TEMPLATES else DEFAULT_LATEX_TEMPLATE
+
+
+def sanitize_filename_segment(value: str | None, *, max_len: int = 40) -> str:
+    """Convert arbitrary text into a safe ASCII hyphen-separated filename segment."""
+    if not value:
+        return ""
+    text = str(value).translate(_FILENAME_TRANSLIT)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
+    text = re.sub(r"[\x00-\x1f\x7f]+", "-", text)
+    text = re.sub(r"[^A-Za-z0-9]+", "-", text)
+    text = text.strip("-")
+    if not text:
+        return ""
+    if text.upper() in _WINDOWS_RESERVED_NAMES:
+        return ""
+    if len(text) > max_len:
+        text = text[:max_len].rstrip("-")
+    if text.upper() in _WINDOWS_RESERVED_NAMES:
+        return ""
+    return text
+
+
+def _looks_like_prose(line: str) -> bool:
+    words = line.split()
+    if len(words) > 10:
+        return True
+    if line.endswith(".") and len(words) > 5:
+        return True
+    if re.match(r"^(?:we\s+are|about\s+|join\s+|overview|summary|description|requirements|responsibilities|location\s*:)", line, re.IGNORECASE):
+        return True
+    return False
+
+
+def extract_role_and_company(job_text: str | None) -> tuple[str, str]:
+    """Best-effort extraction of ``(role, company)`` from a job posting header."""
+    if not job_text:
+        return "", ""
+    lines = [ln.strip() for ln in str(job_text).splitlines() if ln.strip()][:12]
+    if not lines:
+        return "", ""
+
+    role = ""
+    company = ""
+    for ln in lines:
+        m_role = re.match(r"^(?:job\s*title|role|position)\s*:\s*(.+)$", ln, re.IGNORECASE)
+        if m_role and not role:
+            role = m_role.group(1).strip()
+            continue
+        m_comp = re.match(r"^(?:company|organization|employer)\s*:\s*(.+)$", ln, re.IGNORECASE)
+        if m_comp and not company:
+            company = m_comp.group(1).strip()
+    if role or company:
+        return role, company
+
+    first = lines[0]
+    if re.match(r"^(?:https?://|www\.)", first, re.IGNORECASE):
+        return "", ""
+
+    m_at = re.match(r"^(.+?)\s+(?:at|@)\s+(.+)$", first, re.IGNORECASE)
+    if m_at:
+        cand_role, cand_comp = m_at.group(1).strip(), m_at.group(2).strip()
+        if not _looks_like_prose(cand_role) and len(cand_comp.split()) <= 6:
+            return cand_role, cand_comp
+
+    parts = [p.strip() for p in re.split(r"\s+(?:[-–—|])\s+", first) if p.strip()]
+    if len(parts) >= 2:
+        parts = [p for p in parts if not _NOISE_SEGMENT_RE.match(p)]
+        if len(parts) >= 2 and not _looks_like_prose(parts[0]) and len(parts[1].split()) <= 6:
+            return parts[0], parts[1]
+        if len(parts) == 1 and not _looks_like_prose(parts[0]):
+            return parts[0], ""
+
+    if _looks_like_prose(first) or len(first) > 65 or len(first.split()) > 8 or ":" in first:
+        return "", ""
+    role = first
+    if len(lines) >= 2:
+        second = lines[1]
+        if (
+            not _looks_like_prose(second)
+            and not re.match(r"^(?:https?://|www\.)", second, re.IGNORECASE)
+            and ":" not in second
+            and len(second) <= 45
+            and len(second.split()) <= 5
+            and not _NOISE_SEGMENT_RE.match(second)
+        ):
+            company = second
+    return role, company
+
+
+def build_export_filenames(candidate_name: str | None, job_text: str | None) -> dict[str, str]:
+    """Build recruiter-ready ASCII filenames for resume and cover-letter artifacts."""
+    raw_name = (candidate_name or "").strip()
+    if raw_name.lower() == "candidate":
+        raw_name = ""
+    raw_role, raw_company = extract_role_and_company(job_text)
+
+    name_seg = sanitize_filename_segment(raw_name, max_len=36)
+    role_seg = sanitize_filename_segment(raw_role, max_len=40)
+    company_seg = sanitize_filename_segment(raw_company, max_len=28)
+
+    segments = [s for s in (name_seg, role_seg, company_seg) if s]
+    stem = "-".join(segments)
+    max_stem_len = 102  # keeps f"{stem}-Cover-Letter.html" <= 120 chars
+    if len(stem) > max_stem_len:
+        stem = stem[:max_stem_len].rstrip("-")
+
+    resume_stem = stem or "Resume"
+    cover_stem = f"{stem}-Cover-Letter" if stem else "Cover-Letter"
+    return {
+        "resume_pdf": f"{resume_stem}.pdf",
+        "resume_docx": f"{resume_stem}.docx",
+        "resume_tex": f"{resume_stem}.tex",
+        "resume_html": f"{resume_stem}.html",
+        "cover_pdf": f"{cover_stem}.pdf",
+        "cover_tex": f"{cover_stem}.tex",
+    }
+
+
+def build_content_disposition(filename: str) -> str:
+    """Build a safe ASCII ``Content-Disposition: attachment`` header value."""
+    raw = str(filename or "").replace("\r", "").replace("\n", "")
+    raw = re.sub(r"[\x00-\x1f\x7f]+", "", raw)
+    # Take basename across both POSIX and Windows separators.
+    base = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    base = base.strip().strip('"').strip("'")
+    if "." in base:
+        stem_raw, ext_raw = base.rsplit(".", 1)
+        stem_ascii = "".join(
+            ch for ch in unicodedata.normalize("NFKD", stem_raw.translate(_FILENAME_TRANSLIT))
+            if unicodedata.category(ch) != "Mn"
+        )
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem_ascii).strip("-_")[:100].rstrip("-_")
+        if not stem or stem.upper() in _WINDOWS_RESERVED_NAMES:
+            stem = "download"
+        ext = re.sub(r"[^A-Za-z0-9]+", "", ext_raw)[:10].lower()
+        safe = f"{stem}.{ext}" if ext else stem
+    else:
+        stem_ascii = "".join(
+            ch for ch in unicodedata.normalize("NFKD", base.translate(_FILENAME_TRANSLIT))
+            if unicodedata.category(ch) != "Mn"
+        )
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem_ascii).strip("-_")[:110].rstrip("-_")
+        safe = stem if stem and stem.upper() not in _WINDOWS_RESERVED_NAMES else "download"
+    return f'attachment; filename="{safe}"'
 
 
 class PdfGeometryError(RuntimeError):
@@ -157,19 +343,38 @@ class LatexRenderEngine:
         theme: str = "",
         target_pages: int = 1,
         filename: str = "Optimized_Resume.pdf",
+        paper_size: str = DEFAULT_PAPER_SIZE,
+        latex_template: str = DEFAULT_LATEX_TEMPLATE,
     ) -> Optional[EngineRender]:
         from . import latex_render as lr
 
+        resolved_paper = resolve_paper_size(paper_size)
+        resolved_tpl = resolve_latex_template(latex_template)
         target_pages = _clamp_target_pages(target_pages)
         output_dir = Path(output_dir)
         render_tex = self._tex_renderer()
+        pass_opts = (
+            self._render_tex is None
+            or resolved_paper != DEFAULT_PAPER_SIZE
+            or resolved_tpl != DEFAULT_LATEX_TEMPLATE
+        )
         result = run_compaction_tiers(
-            render_tier=lambda tier: render_tex(data, compact=True, compact_tier=tier),
+            render_tier=lambda tier: (
+                render_tex(
+                    data,
+                    compact=True,
+                    compact_tier=tier,
+                    paper_size=resolved_paper,
+                    latex_template=resolved_tpl,
+                )
+                if pass_opts
+                else render_tex(data, compact=True, compact_tier=tier)
+            ),
             compile_probe=self._pdf_compiler(),
             output_dir=output_dir,
             filename=filename,
             probe_prefix="__compact_tier",
-            bottom_stop=lr._COMPACT_BOTTOM_STOP,
+            bottom_stop=lr._compact_bottom_stop(resolved_paper),
             target_pages=target_pages,
             page_counter=self._page_counter,
             baseline_measurer=self._baseline_measurer,
@@ -178,11 +383,12 @@ class LatexRenderEngine:
         if result is None:
             return None
 
+        stem = Path(filename).stem or "Resume"
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tex_file = output_dir / "Optimized_Resume.tex"
+        tex_file = output_dir / f"{stem}.tex"
         tex_file.write_text(result["source"], encoding="utf-8")
         compact_docx = self._docx_compiler()(
-            result["source"], output_dir, "Optimized_Resume.docx"
+            result["source"], output_dir, f"{stem}.docx"
         )
         return EngineRender(
             pdf_path=result["pdf_path"],
@@ -202,10 +408,15 @@ class LatexRenderEngine:
         theme: str = "",
         target_pages: int = 1,
         filename: str = "Optimized_Resume.pdf",
+        paper_size: str = DEFAULT_PAPER_SIZE,
+        latex_template: str = DEFAULT_LATEX_TEMPLATE,
     ) -> EngineRender:
+        resolved_paper = resolve_paper_size(paper_size)
+        resolved_tpl = resolve_latex_template(latex_template)
         target_pages = _clamp_target_pages(target_pages)
         output_dir = Path(output_dir)
         count_pages = self._page_counter or pdf_page_count
+        stem = Path(filename).stem or "Resume"
 
         tex_path = ""
         pdf_path: Optional[str] = None
@@ -215,16 +426,30 @@ class LatexRenderEngine:
         tier = 0
         warning = ""
         try:
-            tex_content = self._tex_renderer()(data)
+            render_tex = self._tex_renderer()
+            pass_opts = (
+                self._render_tex is None
+                or resolved_paper != DEFAULT_PAPER_SIZE
+                or resolved_tpl != DEFAULT_LATEX_TEMPLATE
+            )
+            tex_content = (
+                render_tex(
+                    data,
+                    paper_size=resolved_paper,
+                    latex_template=resolved_tpl,
+                )
+                if pass_opts
+                else render_tex(data)
+            )
             if tex_content:
                 output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                tex_file = output_dir / "Optimized_Resume.tex"
+                tex_file = output_dir / f"{stem}.tex"
                 tex_file.write_text(tex_content, encoding="utf-8")
                 tex_path = str(tex_file)
 
             pdf_path = self._pdf_compiler()(tex_content, output_dir, filename)
             docx_path = self._docx_compiler()(
-                tex_content, output_dir, "Optimized_Resume.docx"
+                tex_content, output_dir, f"{stem}.docx"
             )
 
             if pdf_path:
@@ -239,6 +464,8 @@ class LatexRenderEngine:
                         output_dir,
                         target_pages=target_pages,
                         filename=filename,
+                        paper_size=resolved_paper,
+                        latex_template=resolved_tpl,
                     )
                     if tiered is not None:
                         pdf_path = tiered.pdf_path
@@ -347,26 +574,42 @@ class ChromiumRenderEngine:
         theme: str,
         target_pages: int,
         filename: str,
+        paper_size: str = DEFAULT_PAPER_SIZE,
     ) -> Optional[dict]:
         from . import html_render as hr
 
         resolved_theme = self._resolve_theme(theme)
+        resolved_paper = resolve_paper_size(paper_size)
         if self._tiers_fn is not None:
-            return self._tiers_fn(
-                data,
-                output_dir,
-                filename=filename,
-                theme=resolved_theme,
-                target_pages=target_pages,
-            )
+            tier_kwargs = {
+                "filename": filename,
+                "theme": resolved_theme,
+                "target_pages": target_pages,
+            }
+            if resolved_paper != DEFAULT_PAPER_SIZE:
+                tier_kwargs["paper_size"] = resolved_paper
+            return self._tiers_fn(data, output_dir, **tier_kwargs)
         render_html = self._html_renderer()
+        pass_paper = (
+            self._render_html is None
+            or resolved_paper != DEFAULT_PAPER_SIZE
+        )
         result = run_compaction_tiers(
-            render_tier=lambda t: render_html(data, density=t, theme=resolved_theme),
+            render_tier=lambda t: (
+                render_html(
+                    data,
+                    density=t,
+                    theme=resolved_theme,
+                    paper_size=resolved_paper,
+                )
+                if pass_paper
+                else render_html(data, density=t, theme=resolved_theme)
+            ),
             compile_probe=self._compile_html,
             output_dir=output_dir,
             filename=filename,
             probe_prefix="__density_tier",
-            bottom_stop=hr._HTML_BOTTOM_STOP,
+            bottom_stop=hr._html_bottom_stop(resolved_paper),
             target_pages=target_pages,
             page_counter=self._page_counter,
             baseline_measurer=self._baseline_measurer,
@@ -389,21 +632,25 @@ class ChromiumRenderEngine:
         theme: str = "",
         target_pages: int = 1,
         filename: str = "Optimized_Resume.pdf",
+        paper_size: str = DEFAULT_PAPER_SIZE,
+        latex_template: str = DEFAULT_LATEX_TEMPLATE,
     ) -> Optional[EngineRender]:
         output_dir = Path(output_dir)
         target_pages = _clamp_target_pages(target_pages)
+        stem = Path(filename).stem or "Resume"
         tiered = self._probe_tiers(
             data,
             output_dir,
             theme=theme,
             target_pages=target_pages,
             filename=filename,
+            paper_size=paper_size,
         )
         if not tiered:
             return None
         html_path = ""
         try:
-            preview_file = output_dir / "Optimized_Resume.html"
+            preview_file = output_dir / f"{stem}.html"
             preview_file.write_text(tiered["html"], encoding="utf-8")
             html_path = str(preview_file)
         except Exception as exc:
@@ -425,16 +672,29 @@ class ChromiumRenderEngine:
         theme: str = "",
         target_pages: int = 1,
         filename: str = "Optimized_Resume.pdf",
+        paper_size: str = DEFAULT_PAPER_SIZE,
+        latex_template: str = DEFAULT_LATEX_TEMPLATE,
     ) -> Optional[EngineRender]:
         from . import html_render as hr
 
         resolved_theme = self._resolve_theme(theme)
+        resolved_paper = resolve_paper_size(paper_size)
+        resolved_tpl = resolve_latex_template(latex_template)
         target_pages = _clamp_target_pages(target_pages)
         output_dir = Path(output_dir)
         count_pages = self._page_counter or pdf_page_count
         render_html = self._html_renderer()
+        stem = Path(filename).stem or "Resume"
+        pass_html_paper = (
+            self._render_html is None
+            or resolved_paper != DEFAULT_PAPER_SIZE
+        )
         try:
-            base_html = render_html(data, theme=resolved_theme)
+            base_html = (
+                render_html(data, theme=resolved_theme, paper_size=resolved_paper)
+                if pass_html_paper
+                else render_html(data, theme=resolved_theme)
+            )
             resume_pdf_path = self._compile_html(base_html, output_dir, filename)
             if not resume_pdf_path:
                 return None
@@ -455,6 +715,7 @@ class ChromiumRenderEngine:
                     theme=resolved_theme,
                     target_pages=target_pages,
                     filename=filename,
+                    paper_size=resolved_paper,
                 )
                 if tiered:
                     resume_pdf_path = tiered["pdf_path"]
@@ -473,7 +734,7 @@ class ChromiumRenderEngine:
             # Persist the adopted HTML page so preview matches the printed PDF.
             html_path = ""
             try:
-                preview_file = output_dir / "Optimized_Resume.html"
+                preview_file = output_dir / f"{stem}.html"
                 preview_file.write_text(adopted_html, encoding="utf-8")
                 html_path = str(preview_file)
             except Exception as exc:
@@ -487,14 +748,27 @@ class ChromiumRenderEngine:
 
                 tex_renderer = self._render_tex or lr.render_resume_tex
                 docx_compiler = self._compile_docx or lr.latex_to_docx
-                tex_content = tex_renderer(data)
+                pass_tex_opts = (
+                    self._render_tex is None
+                    or resolved_paper != DEFAULT_PAPER_SIZE
+                    or resolved_tpl != DEFAULT_LATEX_TEMPLATE
+                )
+                tex_content = (
+                    tex_renderer(
+                        data,
+                        paper_size=resolved_paper,
+                        latex_template=resolved_tpl,
+                    )
+                    if pass_tex_opts
+                    else tex_renderer(data)
+                )
                 if tex_content:
                     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    tex_file = output_dir / "Optimized_Resume.tex"
+                    tex_file = output_dir / f"{stem}.tex"
                     tex_file.write_text(tex_content, encoding="utf-8")
                     tex_path = str(tex_file)
                     docx_path = docx_compiler(
-                        tex_content, output_dir, "Optimized_Resume.docx"
+                        tex_content, output_dir, f"{stem}.docx"
                     )
             except Exception as exc:
                 _safe_print(f"   [HTML] .tex/DOCX side artifacts skipped: {exc}")
@@ -539,7 +813,14 @@ class Xhtml2PdfFallbackEngine:
         output_dir: Path,
         filename: str,
         title: str,
+        *,
+        paper_size: str = DEFAULT_PAPER_SIZE,
     ) -> str:
+        resolved_paper = resolve_paper_size(paper_size)
+        if self._render_pdf is _html_to_pdf or resolved_paper != DEFAULT_PAPER_SIZE:
+            return self._render_pdf(
+                markdown_text, filename, title, output_dir, paper_size=resolved_paper
+            ) or ""
         return self._render_pdf(markdown_text, filename, title, output_dir) or ""
 
     def count_pages(self, pdf_path: str) -> int:
@@ -624,6 +905,28 @@ def verify_exported_pdfs(
     return checks
 
 
+def _engine_call_kwargs(
+    engine: RenderEngine,
+    *,
+    target_pages: int,
+    filename: str,
+    paper_size: str,
+    latex_template: str,
+    theme: str | None = None,
+) -> dict:
+    kwargs: dict = {"target_pages": target_pages, "filename": filename}
+    if theme is not None:
+        kwargs["theme"] = theme
+    if (
+        isinstance(engine, (LatexRenderEngine, ChromiumRenderEngine))
+        or paper_size != DEFAULT_PAPER_SIZE
+        or latex_template != DEFAULT_LATEX_TEMPLATE
+    ):
+        kwargs["paper_size"] = paper_size
+        kwargs["latex_template"] = latex_template
+    return kwargs
+
+
 def _select_and_render_primary(
     data: ResumeData,
     request_dir: Path,
@@ -631,22 +934,50 @@ def _select_and_render_primary(
     mode: str,
     theme: str,
     target_pages: int,
+    resume_filename: str,
+    paper_size: str,
+    latex_template: str,
     latex_engine: RenderEngine,
     html_engine: RenderEngine,
 ) -> Optional[EngineRender]:
     if mode == "latex":
         return latex_engine.render_resume(
-            data, request_dir, target_pages=target_pages
+            data,
+            request_dir,
+            **_engine_call_kwargs(
+                latex_engine,
+                target_pages=target_pages,
+                filename=resume_filename,
+                paper_size=paper_size,
+                latex_template=latex_template,
+            ),
         )
     if mode == "html" or (mode == "auto" and theme not in ("", "classic")):
         if mode == "html" or html_engine.is_available():
             result = html_engine.render_resume(
-                data, request_dir, theme=theme, target_pages=target_pages
+                data,
+                request_dir,
+                **_engine_call_kwargs(
+                    html_engine,
+                    target_pages=target_pages,
+                    filename=resume_filename,
+                    paper_size=paper_size,
+                    latex_template=latex_template,
+                    theme=theme,
+                ),
             )
             if result is not None:
                 return result
     return latex_engine.render_resume(
-        data, request_dir, target_pages=target_pages
+        data,
+        request_dir,
+        **_engine_call_kwargs(
+            latex_engine,
+            target_pages=target_pages,
+            filename=resume_filename,
+            paper_size=paper_size,
+            latex_template=latex_template,
+        ),
     )
 
 
@@ -697,6 +1028,9 @@ def _enforce_geometry_gate(
     theme: str,
     target_pages: int,
     effective_expected: int,
+    resume_filename: str,
+    paper_size: str,
+    latex_template: str,
     latex_engine: RenderEngine,
     html_engine: RenderEngine,
     verifier: Optional[Callable[..., dict]] = None,
@@ -724,7 +1058,15 @@ def _enforce_geometry_gate(
         })
         try:
             tiered = latex_engine.compact_resume(
-                data, request_dir, target_pages=target_pages
+                data,
+                request_dir,
+                **_engine_call_kwargs(
+                    latex_engine,
+                    target_pages=target_pages,
+                    filename=resume_filename,
+                    paper_size=paper_size,
+                    latex_template=latex_template,
+                ),
             )
             if tiered and tiered.pdf_path:
                 rendered = EngineRender(
@@ -763,7 +1105,16 @@ def _enforce_geometry_gate(
     ):
         fb_theme = theme or "classic"
         html_out = html_engine.render_resume(
-            data, request_dir, theme=fb_theme, target_pages=target_pages
+            data,
+            request_dir,
+            **_engine_call_kwargs(
+                html_engine,
+                target_pages=target_pages,
+                filename=resume_filename,
+                paper_size=paper_size,
+                latex_template=latex_template,
+                theme=fb_theme,
+            ),
         )
         if html_out and html_out.pdf_path:
             gate_checks.append({
@@ -817,6 +1168,8 @@ def export_documents(
     input_pages: int = 0,
     has_human_notes: bool = False,
     *,
+    paper_size: str = DEFAULT_PAPER_SIZE,
+    latex_template: str = DEFAULT_LATEX_TEMPLATE,
     renderer_mode: Optional[str] = None,
     latex_engine: Optional[RenderEngine] = None,
     html_engine: Optional[RenderEngine] = None,
@@ -836,10 +1189,13 @@ def export_documents(
 
     request_dir = Path(request_dir)
     target_pages = _clamp_target_pages(target_pages)
+    resolved_paper = resolve_paper_size(paper_size)
+    resolved_tpl = resolve_latex_template(latex_template)
     normalized_resume, _ = strip_placeholder_text(
         normalize_resume_typography(resume_text or "")
     )
     data = parse_markdown_resume(normalized_resume)
+    names = build_export_filenames(data.contact.name, job_text)
 
     mode = renderer_mode if renderer_mode is not None else config.RESUME_RENDERER
     tex_adapter = latex_engine or LatexRenderEngine()
@@ -852,13 +1208,20 @@ def export_documents(
         mode=mode,
         theme=theme,
         target_pages=target_pages,
+        resume_filename=names["resume_pdf"],
+        paper_size=resolved_paper,
+        latex_template=resolved_tpl,
         latex_engine=tex_adapter,
         html_engine=html_adapter,
     )
 
     if rendered is None or not rendered.pdf_path:
         fallback_pdf = fb_adapter.render_markdown(
-            normalized_resume, request_dir, "Optimized_Resume.pdf", "Resume"
+            normalized_resume,
+            request_dir,
+            names["resume_pdf"],
+            "Resume",
+            paper_size=resolved_paper,
         )
         fallback_pages = (
             rendered.pages
@@ -878,8 +1241,30 @@ def export_documents(
         )
 
     cover_path = fb_adapter.render_markdown(
-        cover_text, request_dir, "Cover_Letter.pdf", "Cover Letter"
+        cover_text,
+        request_dir,
+        names["cover_pdf"],
+        "Cover Letter",
+        paper_size=resolved_paper,
     )
+    cover_tex_path = ""
+    if (cover_text or "").strip():
+        try:
+            from . import latex_render as lr
+
+            cover_tex_content = lr.render_cover_letter_tex(
+                cover_text,
+                contact=data.contact,
+                paper_size=resolved_paper,
+                latex_template=resolved_tpl,
+            )
+            request_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cover_tex_file = request_dir / names["cover_tex"]
+            cover_tex_file.write_text(cover_tex_content, encoding="utf-8")
+            cover_tex_path = str(cover_tex_file)
+        except Exception as exc:
+            _safe_print(f"   [LaTeX] Cover letter .tex side artifact skipped: {exc}")
+
     layout_findings = _measure_layout(
         rendered.pdf_path, cover_path, layout_measurer=layout_measurer
     )
@@ -913,6 +1298,9 @@ def export_documents(
         theme=theme,
         target_pages=target_pages,
         effective_expected=effective_expected,
+        resume_filename=names["resume_pdf"],
+        paper_size=resolved_paper,
+        latex_template=resolved_tpl,
         latex_engine=tex_adapter,
         html_engine=html_adapter,
         verifier=verifier,
@@ -942,6 +1330,7 @@ def export_documents(
     return {
         "resume_pdf_path": rendered.pdf_path or "",
         "cover_letter_pdf_path": cover_path,
+        "cover_letter_tex_path": cover_tex_path,
         "resume_docx_path": rendered.docx_path or "",
         "resume_tex_path": rendered.tex_path or "",
         "resume_html_path": rendered.html_path or "",
@@ -952,6 +1341,8 @@ def export_documents(
         "resume_compacted": rendered.compacted,
         "page_overflow_warning": rendered.overflow_warning or "",
         "render_engine": rendered.engine_id or "",
+        "paper_size": resolved_paper,
+        "latex_template": resolved_tpl,
         "pdf_checks": pdf_checks,
         "layout_findings": layout_findings,
     }
@@ -959,13 +1350,23 @@ def export_documents(
 
 __all__ = [
     "ChromiumRenderEngine",
+    "DEFAULT_LATEX_TEMPLATE",
+    "DEFAULT_PAPER_SIZE",
     "EngineRender",
+    "LATEX_TEMPLATES",
     "LatexRenderEngine",
+    "PAPER_SIZES",
     "PdfGeometryError",
     "RenderEngine",
     "Xhtml2PdfFallbackEngine",
+    "build_content_disposition",
+    "build_export_filenames",
     "export_documents",
+    "extract_role_and_company",
+    "resolve_latex_template",
+    "resolve_paper_size",
     "resume_required_literals",
     "run_compaction_tiers",
+    "sanitize_filename_segment",
     "verify_exported_pdfs",
 ]

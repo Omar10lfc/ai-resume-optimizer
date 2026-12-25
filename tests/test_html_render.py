@@ -686,7 +686,7 @@ def test_export_documents_html_persists_adopted_preview(
     def fake_tiers(data, output_dir, filename="Optimized_Resume.pdf",
                    theme="classic", target_pages=1):
         seen["tiers_theme"] = theme
-        return {"pdf_path": str(tmp_path / "Optimized_Resume.pdf"),
+        return {"pdf_path": str(Path(output_dir) / filename),
                 "html": f"<html data-adopted={theme} d2></html>",
                 "density": 2, "pages": 1}
 
@@ -712,7 +712,7 @@ def test_export_documents_html_persists_adopted_preview(
     assert seen["tiers_theme"] == "serif"
     assert got["resume_html_path"]
     preview = Path(got["resume_html_path"])
-    assert preview.name == "Optimized_Resume.html"
+    assert preview.name == f"{Path(got['resume_pdf_path']).stem}.html"
     # the ADOPTED (tiered) page, not the base render
     assert preview.read_text(encoding="utf-8") == "<html data-adopted=serif d2></html>"
 
@@ -1311,7 +1311,7 @@ def test_html_timeout_behavior_primary_and_geometry_fallback(
             layout_measurer=lambda _p: [],
         )
     assert len(seen_timeouts) == 2
-    assert not (sub_dir / "Optimized_Resume.pdf").exists()
+    assert not (sub_dir / "Jane-Doe.pdf").exists()
 
 
 def test_edge_pdf_stable_size_treated_as_success_and_kills_process_tree(tmp_path):

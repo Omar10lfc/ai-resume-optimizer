@@ -65,7 +65,14 @@ from agent.llm_gateway import (
     check_provider_health,
     validate_client_provider_override,
 )
-from agent.document_export import export_documents
+from agent.document_export import (
+    DEFAULT_LATEX_TEMPLATE,
+    DEFAULT_PAPER_SIZE,
+    LATEX_TEMPLATES,
+    PAPER_SIZES,
+    build_content_disposition,
+    export_documents,
+)
 from agent.review_intake import classify_note_lines, parse_review_decisions
 from agent.state import ARTIFACT_KIND_STATE_KEYS, RESULT_PLACEHOLDERS
 from server import runners
@@ -857,7 +864,7 @@ def create_app() -> FastAPI:
             "EXTENSION_ORIGINS", r"^chrome-extension://[a-p]{32}$"),
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Idempotency-Replayed", "Retry-After"],
+        expose_headers=["Idempotency-Replayed", "Retry-After", "Content-Disposition"],
     )
 
     @app.exception_handler(HTTPException)
@@ -1040,6 +1047,8 @@ def create_app() -> FastAPI:
               review_decisions: str = Form(""),
               session: str = Form(""),
               resume_theme: str = Form(""),
+              paper_size: str = Form(""),
+              latex_template: str = Form(""),
               target_pages: int = Form(0, ge=0, le=2),
               include_diff: str = Query(""),
               include_diff_form: str = Form("", alias="include_diff"),
@@ -1057,6 +1066,20 @@ def create_app() -> FastAPI:
             raise APIHTTPException(
                 HTTP_422_UNPROCESSABLE_CONTENT,
                 "include_diff must be 'original' or omitted.",
+                code="VALIDATION_ERROR",
+            )
+        effective_paper_size = (paper_size or "").strip().lower()
+        if effective_paper_size not in ("", *PAPER_SIZES):
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT,
+                "paper_size must be 'letter', 'a4', or omitted.",
+                code="VALIDATION_ERROR",
+            )
+        effective_latex_template = (latex_template or "").strip().lower()
+        if effective_latex_template not in ("", *LATEX_TEMPLATES):
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT,
+                "latex_template must be 'jake', 'r3sume-modern', 'r3sume-classic', or omitted.",
                 code="VALIDATION_ERROR",
             )
         job_description, resume_path = _validate_step_common(
@@ -1117,6 +1140,10 @@ def create_app() -> FastAPI:
                     step2_hash_fields["vault_item_ids"] = parsed_vault_ids
                 if application_id is not None:
                     step2_hash_fields["application_id"] = application_id
+                if effective_paper_size and effective_paper_size != DEFAULT_PAPER_SIZE:
+                    step2_hash_fields["paper_size"] = effective_paper_size
+                if effective_latex_template and effective_latex_template != DEFAULT_LATEX_TEMPLATE:
+                    step2_hash_fields["latex_template"] = effective_latex_template
                 if llm_override is not None and llm_override.provider:
                     step2_hash_fields["llm_provider"] = llm_override.provider
                 if llm_override is not None and llm_override.model:
@@ -1158,6 +1185,10 @@ def create_app() -> FastAPI:
                 stream_kwargs["application_id"] = application_id
             if "llm_override" in step2_params or accepts_varkw:
                 stream_kwargs["llm_override"] = llm_override
+            if "paper_size" in step2_params or accepts_varkw:
+                stream_kwargs["paper_size"] = effective_paper_size or DEFAULT_PAPER_SIZE
+            if "latex_template" in step2_params or accepts_varkw:
+                stream_kwargs["latex_template"] = effective_latex_template or DEFAULT_LATEX_TEMPLATE
             gen = runners.stream_step2(
                 job_description,
                 runners.resolve_resume_source(resume_path, resume_text),
@@ -1214,8 +1245,11 @@ def create_app() -> FastAPI:
             )
         content_type = _ARTIFACT_CONTENT_TYPES.get(
             candidate.suffix.lower(), "application/octet-stream")
-        return FileResponse(candidate, media_type=content_type,
-                            filename=candidate.name)
+        return FileResponse(
+            candidate,
+            media_type=content_type,
+            headers={"Content-Disposition": build_content_disposition(candidate.name)},
+        )
 
     @app.get("/api/v1/runs/{session}", response_model=RunStatusResponse)
     def get_run(session: str) -> dict:
@@ -1426,6 +1460,7 @@ def create_app() -> FastAPI:
         "resume-docx": "resume_docx_path",
         "resume-tex": "resume_tex_path",
         "cover-pdf": "cover_letter_pdf_path",
+        "cover-tex": "cover_letter_tex_path",
     }
 
     @app.get("/api/v1/applications/{app_id}/runs/{run_id}/artifacts/{kind}")
@@ -1480,8 +1515,18 @@ def create_app() -> FastAPI:
                 "Stored run text not available for regeneration.",
                 code="ARTIFACT_REGEN_UNAVAILABLE",
             )
+        app_row = default_workspace_store().get_application(app_id)
+        job_text = str((app_row or {}).get("job_text") or "")
         request_dir = agent_config.OUTPUT_ROOT / str(uuid4())
-        exported = export_documents(optimized, cover, request_dir)
+        exported = export_documents(
+            optimized,
+            cover,
+            request_dir,
+            theme=str(result.get("resume_theme") or ""),
+            job_text=job_text,
+            paper_size=str(result.get("paper_size") or ""),
+            latex_template=str(result.get("latex_template") or ""),
+        )
         path = Path(exported.get(export_key) or "")
         if not path.is_file():
             raise APIHTTPException(
@@ -1491,8 +1536,11 @@ def create_app() -> FastAPI:
             )
         content_type = _ARTIFACT_CONTENT_TYPES.get(
             path.suffix.lower(), "application/octet-stream")
-        return FileResponse(path, media_type=content_type,
-                            filename=path.name)
+        return FileResponse(
+            path,
+            media_type=content_type,
+            headers={"Content-Disposition": build_content_disposition(path.name)},
+        )
 
     frontend_dist = (Path(__file__).resolve().parents[1] / "frontend" / "dist").resolve()
     if frontend_dist.is_dir():

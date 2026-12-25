@@ -63,6 +63,8 @@ def pdf_exporter_node(state: AgentState) -> dict:
         target_pages=target_pages,
         input_pages=input_pages,
         has_human_notes=has_notes,
+        paper_size=state.get("paper_size") or "",
+        latex_template=state.get("latex_template") or "",
     )
 
     still_overflows = (

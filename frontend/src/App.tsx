@@ -34,6 +34,7 @@ import {
 import { Skeleton, ReviewSkeleton, ResultsSkeleton } from "./components/Skeleton";
 import {
   ApiError,
+  getSettings,
   runStep1,
   runStep2,
   checkProviderHealth,
@@ -913,6 +914,7 @@ export function App() {
     const uniqueVaultIds = Array.from(
       new Set(vaultIds.filter((id) => Number.isSafeInteger(id) && id >= 1)),
     );
+    const { paperSize = "letter", latexTemplate = "jake" } = await getSettings();
     const decisionsJson = reviewDecisionsRef.current
       ? JSON.stringify(reviewDecisionsRef.current)
       : "";
@@ -928,6 +930,7 @@ export function App() {
       effectiveSession,
       resumeTheme,
       targetPages,
+      ...(paperSize !== "letter" || latexTemplate !== "jake" ? [paperSize, latexTemplate] : []),
     ]);
     const idempotencyKey = claimStepIntentKey(step2IntentRef, fingerprint, freshIntent);
 
@@ -946,6 +949,8 @@ export function App() {
     // THEMES vocabulary and falls back to the env knob / default).
     fd.append("resume_theme", resumeTheme);
     fd.append("target_pages", String(targetPages));
+    fd.append("paper_size", paperSize);
+    fd.append("latex_template", latexTemplate);
 
     runStep2(fd, {
       onStatus: (msg, node) => {

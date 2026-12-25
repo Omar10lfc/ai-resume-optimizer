@@ -375,10 +375,10 @@ def test_export_documents_human_notes_expansion_and_hard_cap(tmp_path):
 
 
 def test_export_documents_xhtml2pdf_preserves_tex_and_docx_side_artifacts(tmp_path):
-    cover_pdf = tmp_path / "Cover_Letter.pdf"
-    fb_pdf = tmp_path / "Optimized_Resume.pdf"
-    tex_file = tmp_path / "Optimized_Resume.tex"
-    docx_file = tmp_path / "Optimized_Resume.docx"
+    cover_pdf = tmp_path / "Alex-Cover-Letter.pdf"
+    fb_pdf = tmp_path / "Alex.pdf"
+    tex_file = tmp_path / "Alex.tex"
+    docx_file = tmp_path / "Alex.docx"
     for p in (cover_pdf, fb_pdf, tex_file, docx_file):
         p.write_bytes(b"ok")
 

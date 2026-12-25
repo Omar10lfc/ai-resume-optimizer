@@ -41,6 +41,12 @@ from langchain_core.runnables import RunnableLambda
 from agent import TRACE_CALLBACKS, agent_app
 from agent import config as agent_config
 from agent.ats_assessment import project_ats_metrics
+from agent.document_export import (
+    DEFAULT_LATEX_TEMPLATE,
+    DEFAULT_PAPER_SIZE,
+    resolve_latex_template,
+    resolve_paper_size,
+)
 from agent.helpers import _safe_truncate
 from agent.html_render import DEFAULT_THEME, THEMES
 from agent.llm_gateway import (
@@ -439,7 +445,9 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                   review_decisions: dict | str | object | None = None,
                   vault_item_ids: list[int] | None = None,
                   application_id: int | None = None,
-                  llm_override: ProviderOverride | None = None) -> Iterator[dict]:
+                  llm_override: ProviderOverride | None = None,
+                  paper_size: str = DEFAULT_PAPER_SIZE,
+                  latex_template: str = DEFAULT_LATEX_TEMPLATE) -> Iterator[dict]:
     """Step 2: resumes the interrupted session (or starts fresh).
 
     groq_api_key (optional) honors a client-supplied Groq key - see stream_step1.
@@ -488,6 +496,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
     # vocabulary); the exporter re-validates defensively, but the value
     # written into state here is always canonical.
     theme = _resolve_theme(resume_theme)
+    resolved_paper = resolve_paper_size(paper_size)
+    resolved_latex_tpl = resolve_latex_template(latex_template)
 
     parsed_decisions = parse_review_decisions(review_decisions)
     has_decisions = parsed_decisions is not None and not parsed_decisions.is_empty
@@ -622,6 +632,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     # deliberately NOT in recovery reset (an invocation
                     # input, so a rewind keeps the user's choice).
                     "resume_theme": theme,
+                    "paper_size": resolved_paper,
+                    "latex_template": resolved_latex_tpl,
                     "company_values": chapter_values,
                     **page_override,
                 }, as_node="scanner")
@@ -630,6 +642,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     "human_notes": evidence_lines,
                     "missing_skills": gap_lines,
                     "resume_theme": theme,
+                    "paper_size": resolved_paper,
+                    "latex_template": resolved_latex_tpl,
                     "company_values": chapter_values,
                     **page_override,
                 })
@@ -664,7 +678,13 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
 
         snapshot = agent_app.get_state(config)
         snapshot_vals = snapshot.values or {}
-        final_state = merge_step2_snapshot(final_state, snapshot_vals, resume_theme=theme)
+        final_state = merge_step2_snapshot(
+            final_state,
+            snapshot_vals,
+            resume_theme=theme,
+            paper_size=resolved_paper,
+            latex_template=resolved_latex_tpl,
+        )
 
         posting_findings = final_state.get("job_posting_findings") or []
         if posting_findings:

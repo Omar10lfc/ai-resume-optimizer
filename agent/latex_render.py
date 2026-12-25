@@ -176,12 +176,48 @@ def _render_text_with_links(text: str) -> str:
     return ''.join(parts)
 
 
-def _render_contact(contact: Contact) -> str:
+def _render_contact(contact: Contact, *, template: str = "jake") -> str:
     """Render the centered name + contact line using the template's heading style."""
     lines = []
     if not contact.name and not contact.details:
         return ""
     name_part = contact.name or "Candidate"
+    if template in ("r3sume-modern", "r3sume-classic"):
+        rendered_items: list[str] = []
+        if contact.details:
+            parts = [p.strip() for p in
+                     re.split(r'\s*(?:[\|•·;]|\s+-\s+)\s*', contact.details) if p.strip()]
+            for p in parts:
+                m_md = re.match(r'^\[([^\]]+)\]\(([^)]+)\)$', p)
+                if m_md:
+                    lbl = m_md.group(1).strip()
+                    url = m_md.group(2).strip().lstrip('<').rstrip('>').split()[0].rstrip(')')
+                    if not url.startswith(('http://', 'https://', 'mailto:')):
+                        url = ('mailto:' if '@' in url else 'https://') + url
+                    rendered_items.append(r'\mbox{\link{' + _clean_latex_url(url) + r'}{' + _latex_escape(lbl) + r'}}')
+                    continue
+                if '@' in p and '.' in p and ' ' not in p:
+                    clean_email = p.lstrip('<').rstrip('>').strip()
+                    rendered_items.append(r'\mbox{\link{mailto:' + _clean_latex_url(clean_email) + r'}{' + _latex_escape(clean_email) + r'}}')
+                    continue
+                if ('linkedin.com' in p.lower() or 'github.com' in p.lower()
+                        or re.match(r'^(?:https?://|www\.)', p)
+                        or re.search(r'\.(?:io|dev|ai|app|me|tech|com|org|co|net)(?:/|$)', p)):
+                    url = p if p.startswith(('http://', 'https://')) else 'https://' + p
+                    rendered_items.append(r'\mbox{\link{' + _clean_latex_url(url) + r'}{' + _latex_escape(display_url_text(p)) + r'}}')
+                    continue
+                rendered_items.append(r'\mbox{' + _latex_escape(p) + r'}')
+        headline_arg = _latex_escape(contact.title) if contact.title else ""
+        contact_arg = r"\sep ".join(rendered_items)
+        lines.append(r"\begin{center}")
+        lines.append(r"  {\namefont " + _latex_escape(name_part) + r"}\\[4pt]")
+        if headline_arg:
+            lines.append(r"  {\headlinefont " + headline_arg + r"}\\[3pt]")
+        if contact_arg:
+            lines.append(r"  {\small " + contact_arg + r"}")
+        lines.append(r"\end{center}\vspace{-4pt}")
+        lines.append("")
+        return "\n".join(lines)
     # Name top offset (layout spec B item 5): the name printed 7.3pt from
     # the page's top edge vs ~34pt of bottom margin - a print-clip risk.
     # This offset is the LAST vertical dollar spent: every point here
@@ -779,6 +815,88 @@ _COMPACT_OVERRIDES_TEMPLATE = r"""
 # two); their renders stay sheet-safe by construction (one page = inside
 # the 776pt block bottom).
 _COMPACT_BOTTOM_STOP = 763.2
+PAPER_SIZES = frozenset({"letter", "a4"})
+DEFAULT_PAPER_SIZE = "letter"
+LATEX_TEMPLATES = frozenset({"jake", "r3sume-modern", "r3sume-classic"})
+DEFAULT_LATEX_TEMPLATE = "jake"
+_A4_HEIGHT_DELTA_PT = 49.89
+
+_TEMPLATE_FILES = {
+    "jake": "resume_template.tex",
+    "r3sume-modern": "r3sume_modern.tex",
+    "r3sume-classic": "r3sume_classic.tex",
+}
+
+_COVER_FONT_BLOCKS = {
+    "jake": (
+        "\\usepackage[T1]{fontenc}\n"
+        "\\usepackage{lmodern}\n"
+        "\\usepackage{xcolor}\n"
+        "\\definecolor{accent}{RGB}{0,0,0}\n"
+        "\\newcommand{\\namefont}{\\fontsize{20}{24}\\selectfont\\bfseries\\scshape}\n"
+        "\\newcommand{\\linkcolor}{black}"
+    ),
+    "r3sume-modern": (
+        "\\usepackage[T1]{fontenc}\n"
+        "\\IfFileExists{carlito.sty}{\\usepackage[sfdefault,lf]{carlito}}{\\usepackage[scaled]{helvet}\\renewcommand\\familydefault{\\sfdefault}}\n"
+        "\\usepackage[dvipsnames]{xcolor}\n"
+        "\\definecolor{accent}{RGB}{0,51,102}\n"
+        "\\newcommand{\\namefont}{\\fontsize{22}{26}\\selectfont\\bfseries\\color{accent}}\n"
+        "\\newcommand{\\linkcolor}{accent}"
+    ),
+    "r3sume-classic": (
+        "\\usepackage[T1]{fontenc}\n"
+        "\\IfFileExists{XCharter.sty}{\\usepackage[sups]{XCharter}}{\\usepackage{charter}}\n"
+        "\\usepackage{xcolor}\n"
+        "\\definecolor{accent}{RGB}{0,0,0}\n"
+        "\\newcommand{\\namefont}{\\fontsize{22}{26}\\selectfont\\bfseries}\n"
+        "\\newcommand{\\linkcolor}{black}"
+    ),
+}
+
+
+def _resolve_paper_size(paper_size: str | None) -> str:
+    norm = (paper_size or "").strip().lower()
+    return norm if norm in PAPER_SIZES else DEFAULT_PAPER_SIZE
+
+
+def _resolve_latex_template(latex_template: str | None) -> str:
+    norm = (latex_template or "").strip().lower()
+    return norm if norm in LATEX_TEMPLATES else DEFAULT_LATEX_TEMPLATE
+
+
+def _compact_bottom_stop(paper_size: str = DEFAULT_PAPER_SIZE) -> float:
+    return _COMPACT_BOTTOM_STOP + (
+        _A4_HEIGHT_DELTA_PT if _resolve_paper_size(paper_size) == "a4" else 0.0
+    )
+
+
+def _r3sume_compact_overrides(tier: int, paper_size: str = DEFAULT_PAPER_SIZE) -> str:
+    paper_opt = "a4paper" if _resolve_paper_size(paper_size) == "a4" else "letterpaper"
+    if tier == 1:
+        return (
+            f"\\geometry{{{paper_opt},margin=0.5in}}\n"
+            "\\renewcommand{\\itemgap}{1pt}\n"
+            "\\renewcommand{\\sectiongap}{6pt}\n"
+            "\\renewcommand{\\entrygap}{3.5pt}\n"
+            "\\titlespacing*{\\section}{0pt}{6pt}{3pt}\n"
+        )
+    if tier == 2:
+        return (
+            f"\\geometry{{{paper_opt},margin=0.45in}}\n"
+            "\\renewcommand{\\itemgap}{0pt}\n"
+            "\\renewcommand{\\sectiongap}{4.5pt}\n"
+            "\\renewcommand{\\entrygap}{2.5pt}\n"
+            "\\titlespacing*{\\section}{0pt}{4.5pt}{2.5pt}\n"
+        )
+    return (
+        f"\\geometry{{{paper_opt},margin=0.4in}}\n"
+        "\\renewcommand{\\itemgap}{0pt}\n"
+        "\\renewcommand{\\sectiongap}{3.5pt}\n"
+        "\\renewcommand{\\entrygap}{2pt}\n"
+        "\\titlespacing*{\\section}{0pt}{3.5pt}{2pt}\n"
+        "\\renewcommand{\\resumeItem}[1]{\\item\\fontsize{9.5}{11}\\selectfont #1}\n"
+    )
 
 
 def render_compact_tiers(
@@ -787,6 +905,8 @@ def render_compact_tiers(
     filename: str = "Optimized_Resume.pdf",
     target_pages: int = 1,
     *,
+    paper_size: str = DEFAULT_PAPER_SIZE,
+    latex_template: str = DEFAULT_LATEX_TEMPLATE,
     compile_probe=None,
     page_counter=None,
     baseline_measurer=None,
@@ -795,19 +915,27 @@ def render_compact_tiers(
     """Auto-compact tier pass for multi-page containment (document_export).
 
     Compiles airy tier-1 first and adopts it when pages <= target_pages AND
-    geometry bounds pass (plus _COMPACT_BOTTOM_STOP on 1-page targets); else
-    evaluates balanced tier-2 and floor tier-3, preferring a geometry-clean fit.
+    geometry bounds pass (plus _compact_bottom_stop(paper_size) on 1-page targets);
+    else evaluates balanced tier-2 and floor tier-3, preferring a geometry-clean fit.
 
     Returns {"pdf_path", "tex", "tier", "pages"} for the adopted render, or
     None when no tier kept pages <= target_pages.
     """
+    resolved_paper = _resolve_paper_size(paper_size)
+    resolved_tpl = _resolve_latex_template(latex_template)
     result = run_compaction_tiers(
-        render_tier=lambda tier: render_resume_tex(data, compact=True, compact_tier=tier),
+        render_tier=lambda tier: render_resume_tex(
+            data,
+            compact=True,
+            compact_tier=tier,
+            paper_size=resolved_paper,
+            latex_template=resolved_tpl,
+        ),
         compile_probe=compile_probe or latex_to_pdf,
         output_dir=output_dir,
         filename=filename,
         probe_prefix="__compact_tier",
-        bottom_stop=_COMPACT_BOTTOM_STOP,
+        bottom_stop=_compact_bottom_stop(resolved_paper),
         target_pages=target_pages,
         page_counter=page_counter,
         baseline_measurer=baseline_measurer,
@@ -824,7 +952,10 @@ def render_compact_tiers(
 
 
 def render_resume_tex(data: ResumeData, compact: bool = False,
-                      compact_tier: int = 2) -> str:
+                      compact_tier: int = 2,
+                      *,
+                      paper_size: str = DEFAULT_PAPER_SIZE,
+                      latex_template: str = DEFAULT_LATEX_TEMPLATE) -> str:
     """Fill the bundled LaTeX template with the structured resume data.
 
     compact=True activates the auto-compact spacing block (tighter itemize
@@ -833,11 +964,23 @@ def render_resume_tex(data: ResumeData, compact: bool = False,
     air while the page budget allows; 2 = the shipped tight values, the
     default). Content itself is never altered - compaction is spacing-only.
     """
-    template_path = Path(__file__).resolve().parent / "templates" / "resume_template.tex"
+    resolved_paper = _resolve_paper_size(paper_size)
+    resolved_tpl = _resolve_latex_template(latex_template)
+    paper_opt = "a4paper" if resolved_paper == "a4" else "letterpaper"
+    template_path = Path(__file__).resolve().parent / "templates" / _TEMPLATE_FILES[resolved_tpl]
     template = template_path.read_text(encoding="utf-8")
 
+    if resolved_tpl == "jake" and resolved_paper == "a4":
+        template = template.replace(
+            r"\documentclass[letterpaper,10pt]{article}",
+            r"\documentclass[a4paper,10pt]{article}",
+            1,
+        )
+    elif resolved_tpl != "jake":
+        template = template.replace("<!--PAPER_SIZE-->", paper_opt)
+
     body_parts = []
-    contact_tex = _render_contact(data.contact)
+    contact_tex = _render_contact(data.contact, template=resolved_tpl)
     if contact_tex:
         body_parts.append(contact_tex)
     for section in data.sections:
@@ -846,39 +989,85 @@ def render_resume_tex(data: ResumeData, compact: bool = False,
     body = "\n".join(body_parts) if body_parts else _latex_escape(
         "No structured content could be extracted — please provide a resume.")
 
-    # Section-tail normalization (layout spec B, Nov 11 2026): every section
-    # heading must sit 21.4pt (gap 9.4pt) below the previous section's last
-    # line, regardless of how that section ended. The tokens are
-    # pdfplumber-derived from zero-nudge probe renders of the run-B data
-    # (Nov 11 2026) and re-checked against the shipped render:
-    #   list - a section ending on a bullet list (inner itemize end + iLE
-    #          + outer itemize end all land here);
-    #   sub  - a section ending on a two-row header tabular;
-    #   ph   - a section ending on a bare one-row \resumeProjectHeading
-    #          (header-only entry); probe-calibrated, see test;
-    #   rows - a section ending on the simple-lines rows block. The base
-    #          rows end carries ~9pt of hidden glue (the block's own
-    #          topsep-like end skip survives the heading merge), hence the
-    #          large negative token.
-    # Base mode has no page-budget pressure, so its tokens exist purely for
-    # gap uniformity; compact mode's values are also tuned so run-B's last
-    # baseline stops above the 763.2pt bottom-margin line.
-    _NUDGE = {
-        "list": r"\vspace{-3.9pt}" if compact else r"\vspace{-10.4pt}",
-        "sub": r"\vspace{1.8pt}" if compact else r"\vspace{-3.9pt}",
-        "ph": r"\vspace{2.3pt}" if compact else r"\vspace{-3.3pt}",
-        "rows": r"\vspace{-2.8pt}" if compact else r"\vspace{-9.0pt}",
-    }
-    for kind, value in _NUDGE.items():
-        body = body.replace(f"<!--SECTION_TAIL_NUDGE:{kind}-->", value)
+    if resolved_tpl == "jake":
+        # Section-tail normalization (layout spec B, Nov 11 2026): every section
+        # heading must sit 21.4pt (gap 9.4pt) below the previous section's last
+        # line, regardless of how that section ended.
+        _NUDGE = {
+            "list": r"\vspace{-3.9pt}" if compact else r"\vspace{-10.4pt}",
+            "sub": r"\vspace{1.8pt}" if compact else r"\vspace{-3.9pt}",
+            "ph": r"\vspace{2.3pt}" if compact else r"\vspace{-3.3pt}",
+            "rows": r"\vspace{-2.8pt}" if compact else r"\vspace{-9.0pt}",
+        }
+        for kind, value in _NUDGE.items():
+            body = body.replace(f"<!--SECTION_TAIL_NUDGE:{kind}-->", value)
+        compact_block = _compact_overrides(compact_tier) if compact else ""
+    else:
+        for kind in ("list", "sub", "ph", "rows"):
+            body = body.replace(f"<!--SECTION_TAIL_NUDGE:{kind}-->", "")
+        compact_block = _r3sume_compact_overrides(compact_tier, resolved_paper) if compact else ""
 
     # Replace the placeholder comment with the rendered body
     template = template.replace("<!--RESUME_BODY-->", body)
     # Compact pass: injected only when the first render overflowed one page
-    template = template.replace(
-        _COMPACT_BLOCK_TOKEN,
-        _compact_overrides(compact_tier) if compact else "")
+    template = template.replace(_COMPACT_BLOCK_TOKEN, compact_block)
     return template
+
+
+def render_cover_letter_tex(
+    cover_text: str,
+    contact: Optional[Contact] = None,
+    *,
+    paper_size: str = DEFAULT_PAPER_SIZE,
+    latex_template: str = DEFAULT_LATEX_TEMPLATE,
+) -> str:
+    """Render cover letter text into the bundled MIT-licensed LaTeX template."""
+    resolved_paper = _resolve_paper_size(paper_size)
+    resolved_tpl = _resolve_latex_template(latex_template)
+    paper_opt = "a4paper" if resolved_paper == "a4" else "letterpaper"
+    template_path = Path(__file__).resolve().parent / "templates" / "cover_letter_template.tex"
+    template = template_path.read_text(encoding="utf-8")
+
+    parts: list[str] = []
+    if contact is not None and (contact.name or contact.details):
+        header_name = (contact.name or "").strip()
+        rendered_items: list[str] = []
+        if contact.details:
+            for p in re.split(r'\s*(?:[\|•·;]|\s+-\s+)\s*', contact.details):
+                p = p.strip()
+                if not p:
+                    continue
+                m_md = re.match(r'^\[([^\]]+)\]\(([^)]+)\)$', p)
+                if m_md:
+                    rendered_items.append(r'\mbox{' + _latex_escape(m_md.group(1).strip()) + r'}')
+                else:
+                    rendered_items.append(r'\mbox{' + _latex_escape(display_url_text(p)) + r'}')
+        parts.append(r"\begin{center}")
+        if header_name:
+            parts.append(r"  {\namefont " + _latex_escape(header_name) + r"}\\[4pt]")
+        if rendered_items:
+            parts.append(r"  {\small " + r"\sep ".join(rendered_items) + r"}")
+        parts.append(r"\end{center}\vspace{6pt}")
+
+    normalized = (cover_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if normalized:
+        for block in re.split(r"\n\s*\n", normalized):
+            lines = []
+            for raw_line in block.splitlines():
+                cleaned = re.sub(r"^#{1,6}\s+", "", raw_line.strip())
+                if cleaned:
+                    lines.append(_render_text_with_links(cleaned))
+            if lines:
+                parts.append(r"\\".join(lines))
+    else:
+        parts.append(_latex_escape("No cover letter generated."))
+
+    return (
+        template
+        .replace("<!--PAPER_SIZE-->", paper_opt)
+        .replace("<!--FONT_STYLE_BLOCK-->", _COVER_FONT_BLOCKS[resolved_tpl])
+        .replace("<!--COVER_BODY-->", "\n\n".join(parts))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -964,10 +1153,14 @@ def _assert_tex_file_access(tex_content: str, allowed_dir: Path) -> None:
     # control word) matched while \readFile-style words stay separate.
     if re.search(r"\\read(?![a-zA-Z])", tex_content):
         raise ValueError("latex \\read is not allowed in generated documents")
-    # \InputIfFileExists<path> (braced + unbraced forms).
+    # \InputIfFileExists / \IfFileExists <path> (braced + unbraced forms).
     for target in re.findall(r"\\InputIfFileExists\s*\{([^{}]*)\}", tex_content):
         _assert_path_ok(target)
     for target in re.findall(r"\\InputIfFileExists\s+([^\s{}]+)", tex_content):
+        _assert_path_ok(target)
+    for target in re.findall(r"\\IfFileExists\s*\{([^{}]*)\}", tex_content):
+        _assert_path_ok(target)
+    for target in re.findall(r"\\IfFileExists\s+([^\s{}]+)", tex_content):
         _assert_path_ok(target)
     # \usepackage with a path (braced + unbraced/no-space forms).
     for target in re.findall(r"\\usepackage\s*\{([^{}]*)\}", tex_content):

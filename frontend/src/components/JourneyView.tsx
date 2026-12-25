@@ -620,12 +620,12 @@ export const JourneyView: FC<JourneyViewProps> = ({
       }
 
       const url = await resolveRunArtifactUrl(app.id, latestRun.id, kind);
-      const { blobUrl, revoke } = await fetchProtectedBlobUrl(url);
-      const filename =
+      const { blobUrl, revoke, filename: serverFilename } = await fetchProtectedBlobUrl(url);
+      const fallbackFilename =
         kind === "resume-pdf"
           ? `resume-run-${latestRun.id}.pdf`
           : `cover-run-${latestRun.id}.pdf`;
-      triggerDownload(blobUrl, filename);
+      triggerDownload(blobUrl, serverFilename || fallbackFilename);
       window.setTimeout(revoke, 1000);
     });
   };

@@ -30,7 +30,7 @@ import {
   type ExtensionSettings,
   type ProviderHealth,
 } from "../api";
-import type { LicenseStatus, LlmProviderId } from "../types";
+import type { LatexTemplate, LicenseStatus, LlmProviderId, PaperSize } from "../types";
 import { LLM_PROVIDER_OPTIONS, getProviderOption } from "../lib/llmProviders";
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
@@ -86,6 +86,8 @@ const SettingsDialog: FC<{
     llmApiKey: "",
     llmModel: "",
     llmBaseUrl: "",
+    paperSize: "letter",
+    latexTemplate: "jake",
   });
   const [customModelMode, setCustomModelMode] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -252,6 +254,11 @@ const SettingsDialog: FC<{
       customGroqKey: isGroqSlot ? trimmedKey : "",
       llmModel: (settings.llmModel ?? "").trim(),
       llmBaseUrl: activeProvider.isLocal ? (settings.llmBaseUrl ?? "").trim() : "",
+      paperSize: settings.paperSize === "a4" ? "a4" : "letter",
+      latexTemplate:
+        settings.latexTemplate === "r3sume-modern" || settings.latexTemplate === "r3sume-classic"
+          ? settings.latexTemplate
+          : "jake",
     };
     await saveSettings(payload);
     if (unmountedRef.current) return;
@@ -645,6 +652,54 @@ const SettingsDialog: FC<{
                     <span className="sr-only"> (opens in a new tab)</span>
                   </a>
                 )}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-line space-y-3">
+              <div>
+                <label htmlFor="settings-paper-size" className="field-label">
+                  Export paper size
+                </label>
+                <select
+                  id="settings-paper-size"
+                  aria-describedby="settings-paper-size-hint"
+                  value={settings.paperSize ?? "letter"}
+                  onChange={(e) => {
+                    const nextSize: PaperSize = e.target.value === "a4" ? "a4" : "letter";
+                    setSettings((prev) => ({ ...prev, paperSize: nextSize }));
+                  }}
+                  className="input input-sm"
+                >
+                  <option value="letter">US Letter (8.5 x 11 in)</option>
+                  <option value="a4">A4 (210 x 297 mm)</option>
+                </select>
+                <p id="settings-paper-size-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  Applies to exported resume and cover letter PDFs and LaTeX files. Saved locally.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="settings-latex-template" className="field-label">
+                  LaTeX template
+                </label>
+                <select
+                  id="settings-latex-template"
+                  aria-describedby="settings-latex-template-hint"
+                  value={settings.latexTemplate ?? "jake"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nextTpl: LatexTemplate =
+                      val === "r3sume-modern" || val === "r3sume-classic" ? val : "jake";
+                    setSettings((prev) => ({ ...prev, latexTemplate: nextTpl }));
+                  }}
+                  className="input input-sm"
+                >
+                  <option value="jake">Jake&apos;s Resume (default)</option>
+                  <option value="r3sume-modern">r3sume Modern (sans-serif, navy)</option>
+                  <option value="r3sume-classic">r3sume Classic (serif, black)</option>
+                </select>
+                <p id="settings-latex-template-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  Used for LaTeX PDF compilation and downloadable .tex files (including cover letters). Saved locally.
+                </p>
               </div>
             </div>
 
