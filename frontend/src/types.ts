@@ -84,10 +84,30 @@ export interface PaginatedApplicationsResponse {
   pagination: PaginationMeta;
 }
 
+export type GapImportance = "critical" | "high" | "meaningful" | "preferred";
+export type GapEvidenceTier = "stated" | "structural" | "inferred";
+export type RemotePreference = "any" | "remote_only" | "hybrid_ok" | "onsite_ok";
+export type TriageFlagKind = "no_sponsorship" | "geo_mismatch" | "blacklist_match";
+
+export interface TriagePreferences {
+  authorizedCountries: string[];
+  needsSponsorship: boolean;
+  remotePreference: RemotePreference;
+  companyBlacklist: string[];
+}
+
+export interface TriageFlag {
+  kind: TriageFlagKind;
+  label: string;
+  quote: string;
+  detail: string;
+}
+
 export interface Step1DonePayload {
   session: string;
   missing_skills: string;
   gap_triage?: GapTriageItem[];
+  triage_flags?: TriageFlag[];
   gap_items?: ServerGapItem[];
   posting_integrity?: PostingIntegrity;
 }
@@ -196,6 +216,8 @@ export interface GapTriageItem {
   skill: string;
   status: "rephrasable" | "needs_user_input";
   reason: string;
+  importance?: GapImportance;
+  evidence_tier?: GapEvidenceTier;
 }
 
 export type GapGroup = "tool" | "concept" | "general";
@@ -246,6 +268,7 @@ export interface OptimizationResult {
   polish_decision?: string;
   best_of_decision?: string;
   gap_triage?: GapTriageItem[];
+  triage_flags?: TriageFlag[];
   unfilled_gaps?: string[];
   ats_ceiling?: number;
   ats_potential?: number;

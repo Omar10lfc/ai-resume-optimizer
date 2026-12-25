@@ -64,6 +64,35 @@ ApplicationStatusFilter = Literal[
 StoryLens = Literal["", "success", "failure", "leadership"]
 PaperSize = Literal["letter", "a4"]
 LatexTemplate = Literal["jake", "r3sume-modern", "r3sume-classic"]
+GapImportance = Literal["critical", "high", "meaningful", "preferred"]
+GapEvidenceTier = Literal["stated", "structural", "inferred"]
+RemotePreference = Literal["any", "remote_only", "hybrid_ok", "onsite_ok"]
+TriageFlagKind = Literal["no_sponsorship", "geo_mismatch", "blacklist_match"]
+
+
+class TriagePreferencesModel(BaseModel):
+    """Optional local pre-craft triage preferences forwarded on Step 1."""
+
+    authorized_countries: list[str] = Field(default_factory=list, max_length=30)
+    needs_sponsorship: bool = False
+    remote_preference: RemotePreference = "any"
+    company_blacklist: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("authorized_countries")
+    @classmethod
+    def _validate_countries(cls, items: list[str]) -> list[str]:
+        for idx, val in enumerate(items):
+            if len((val or "").strip()) > 60:
+                raise ValueError(f"authorized_countries[{idx}] exceeds the 60 character limit.")
+        return items
+
+    @field_validator("company_blacklist")
+    @classmethod
+    def _validate_blacklist(cls, items: list[str]) -> list[str]:
+        for idx, val in enumerate(items):
+            if len((val or "").strip()) > 80:
+                raise ValueError(f"company_blacklist[{idx}] exceeds the 80 character limit.")
+        return items
 
 
 class APIErrorDetail(BaseModel):

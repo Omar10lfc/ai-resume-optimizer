@@ -30,7 +30,13 @@ import {
   type ExtensionSettings,
   type ProviderHealth,
 } from "../api";
-import type { LatexTemplate, LicenseStatus, LlmProviderId, PaperSize } from "../types";
+import type {
+  LatexTemplate,
+  LicenseStatus,
+  LlmProviderId,
+  PaperSize,
+  RemotePreference,
+} from "../types";
 import { LLM_PROVIDER_OPTIONS, getProviderOption } from "../lib/llmProviders";
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
@@ -88,7 +94,15 @@ const SettingsDialog: FC<{
     llmBaseUrl: "",
     paperSize: "letter",
     latexTemplate: "jake",
+    triagePrefs: {
+      authorizedCountries: [],
+      needsSponsorship: false,
+      remotePreference: "any",
+      companyBlacklist: [],
+    },
   });
+  const [countriesInput, setCountriesInput] = useState("");
+  const [blacklistInput, setBlacklistInput] = useState("");
   const [customModelMode, setCustomModelMode] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProviderHealth | null>(null);
@@ -124,6 +138,8 @@ const SettingsDialog: FC<{
     void getSettings().then((loaded) => {
       if (!active) return;
       setSettings(loaded);
+      setCountriesInput((loaded.triagePrefs?.authorizedCountries ?? []).join(", "));
+      setBlacklistInput((loaded.triagePrefs?.companyBlacklist ?? []).join(", "));
       const loadedOpt = getProviderOption(loaded.llmProvider);
       if (loaded.llmModel && !loadedOpt.models.includes(loaded.llmModel)) {
         setCustomModelMode(true);
@@ -259,6 +275,18 @@ const SettingsDialog: FC<{
         settings.latexTemplate === "r3sume-modern" || settings.latexTemplate === "r3sume-classic"
           ? settings.latexTemplate
           : "jake",
+      triagePrefs: {
+        authorizedCountries: countriesInput
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        needsSponsorship: Boolean(settings.triagePrefs?.needsSponsorship),
+        remotePreference: settings.triagePrefs?.remotePreference ?? "any",
+        companyBlacklist: blacklistInput
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      },
     };
     await saveSettings(payload);
     if (unmountedRef.current) return;
@@ -699,6 +727,100 @@ const SettingsDialog: FC<{
                 </select>
                 <p id="settings-latex-template-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                   Used for LaTeX PDF compilation and downloadable .tex files (including cover letters). Saved locally.
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-line space-y-3">
+              <span className="field-label">Job fit preferences (local)</span>
+              <div>
+                <label htmlFor="settings-auth-countries" className="field-label">
+                  Authorized work countries
+                </label>
+                <input
+                  id="settings-auth-countries"
+                  type="text"
+                  aria-describedby="settings-auth-countries-hint"
+                  value={countriesInput}
+                  onChange={(e) => setCountriesInput(e.target.value)}
+                  placeholder="e.g. Germany, EU, UK"
+                  className="input input-sm"
+                />
+                <p id="settings-auth-countries-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  Comma-separated. Used only to surface optional location warnings in Step 1.
+                </p>
+              </div>
+              <label className="flex items-start gap-2 text-xs text-ink-2 cursor-pointer">
+                <input
+                  id="settings-needs-sponsorship"
+                  type="checkbox"
+                  checked={Boolean(settings.triagePrefs?.needsSponsorship)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSettings((prev) => ({
+                      ...prev,
+                      triagePrefs: {
+                        authorizedCountries: prev.triagePrefs?.authorizedCountries ?? [],
+                        needsSponsorship: checked,
+                        remotePreference: prev.triagePrefs?.remotePreference ?? "any",
+                        companyBlacklist: prev.triagePrefs?.companyBlacklist ?? [],
+                      },
+                    }));
+                  }}
+                  className="mt-0.5 shrink-0 accent-[var(--accent)]"
+                />
+                <span>I need visa sponsorship to work in a new country</span>
+              </label>
+              <div>
+                <label htmlFor="settings-remote-pref" className="field-label">
+                  Work arrangement preference
+                </label>
+                <select
+                  id="settings-remote-pref"
+                  aria-describedby="settings-remote-pref-hint"
+                  value={settings.triagePrefs?.remotePreference ?? "any"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nextPref: RemotePreference =
+                      val === "remote_only" || val === "hybrid_ok" || val === "onsite_ok"
+                        ? val
+                        : "any";
+                    setSettings((prev) => ({
+                      ...prev,
+                      triagePrefs: {
+                        authorizedCountries: prev.triagePrefs?.authorizedCountries ?? [],
+                        needsSponsorship: Boolean(prev.triagePrefs?.needsSponsorship),
+                        remotePreference: nextPref,
+                        companyBlacklist: prev.triagePrefs?.companyBlacklist ?? [],
+                      },
+                    }));
+                  }}
+                  className="input input-sm"
+                >
+                  <option value="any">Any arrangement</option>
+                  <option value="remote_only">Remote only</option>
+                  <option value="hybrid_ok">Hybrid or remote</option>
+                  <option value="onsite_ok">On-site ok</option>
+                </select>
+                <p id="settings-remote-pref-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  Flags mismatches during review. Never blocks you from applying.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="settings-company-blacklist" className="field-label">
+                  Companies to flag (optional)
+                </label>
+                <input
+                  id="settings-company-blacklist"
+                  type="text"
+                  aria-describedby="settings-company-blacklist-hint"
+                  value={blacklistInput}
+                  onChange={(e) => setBlacklistInput(e.target.value)}
+                  placeholder="e.g. Acme Corp, Globex"
+                  className="input input-sm"
+                />
+                <p id="settings-company-blacklist-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  Comma-separated names kept in this browser or extension only.
                 </p>
               </div>
             </div>

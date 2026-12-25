@@ -238,6 +238,8 @@ class AgentState(TypedDict):
     reviewer_method: NotRequired[str]
     reviewer_fallback_used: NotRequired[bool]
     gap_triage: NotRequired[list]
+    triage_prefs: NotRequired[dict]
+    triage_flags: NotRequired[list]
     prompt_prevention_failures: NotRequired[Annotated[list, _accumulate_list]]
     prose_guard_hits: NotRequired[Annotated[list, _accumulate_list]]
     prompt_versions: NotRequired[Annotated[dict, _merge_prompt_versions]]
@@ -255,6 +257,7 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
         "target_pages", "input", 0,
         result_key="target_pages", result_default=1, result_coerce=int,
     ),
+    StateFieldSpec("triage_prefs", "input", dict),
     # Step 1 durable artifacts (survive recovery rewind)
     StateFieldSpec("resume_text", "step1_durable", "", in_initial=True),
     StateFieldSpec("job_text", "step1_durable", "", in_initial=True),
@@ -275,6 +278,10 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     StateFieldSpec(
         "gap_triage", "step1_durable", list,
         snapshot_wins=True, result_key="gap_triage",
+    ),
+    StateFieldSpec(
+        "triage_flags", "step1_durable", list,
+        snapshot_wins=True, result_key="triage_flags",
     ),
     # Human-review gate inputs (cleared during recovery before fresh notes injection)
     StateFieldSpec("missing_skills", "review_input", "", in_initial=True),

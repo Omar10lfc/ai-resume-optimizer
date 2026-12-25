@@ -13,9 +13,11 @@ import type {
   PaginatedApplicationsResponse,
   PaperSize,
   ProofItem,
+  RemotePreference,
   RunStatusSnapshot,
   Step1DonePayload,
   StoryLens,
+  TriagePreferences,
   VaultMatchHit,
 } from "./types.ts";
 
@@ -94,6 +96,7 @@ export interface ExtensionSettings {
   llmBaseUrl?: string;
   paperSize?: PaperSize;
   latexTemplate?: LatexTemplate;
+  triagePrefs?: TriagePreferences;
 }
 
 export interface ProviderHealth {
@@ -137,7 +140,68 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   llmBaseUrl: "",
   paperSize: "letter",
   latexTemplate: "jake",
+  triagePrefs: {
+    authorizedCountries: [],
+    needsSponsorship: false,
+    remotePreference: "any",
+    companyBlacklist: [],
+  },
 };
+
+function normalizeTriagePrefs(raw: unknown): TriagePreferences {
+  const empty: TriagePreferences = {
+    authorizedCountries: [],
+    needsSponsorship: false,
+    remotePreference: "any",
+    companyBlacklist: [],
+  };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
+  const obj = raw as Record<string, unknown>;
+  const cleanList = (val: unknown, maxItems: number, maxLen: number): string[] => {
+    if (!Array.isArray(val)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of val) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim().slice(0, maxLen);
+      const key = trimmed.toLowerCase();
+      if (!trimmed || seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+  const remoteRaw = typeof obj.remotePreference === "string" ? obj.remotePreference : "any";
+  const remotePreference: RemotePreference =
+    remoteRaw === "remote_only" || remoteRaw === "hybrid_ok" || remoteRaw === "onsite_ok"
+      ? remoteRaw
+      : "any";
+  return {
+    authorizedCountries: cleanList(obj.authorizedCountries, 30, 60),
+    needsSponsorship: Boolean(obj.needsSponsorship),
+    remotePreference,
+    companyBlacklist: cleanList(obj.companyBlacklist, 50, 80),
+  };
+}
+
+export function serializeTriagePrefsForStep1(prefs?: TriagePreferences): string | null {
+  const norm = normalizeTriagePrefs(prefs);
+  if (
+    norm.authorizedCountries.length === 0 &&
+    !norm.needsSponsorship &&
+    norm.remotePreference === "any" &&
+    norm.companyBlacklist.length === 0
+  ) {
+    return null;
+  }
+  return JSON.stringify({
+    authorized_countries: norm.authorizedCountries,
+    needs_sponsorship: norm.needsSponsorship,
+    remote_preference: norm.remotePreference,
+    company_blacklist: norm.companyBlacklist,
+  });
+}
 
 export async function getSettings(): Promise<ExtensionSettings> {
   if (isExtension()) {
@@ -154,7 +218,8 @@ export async function getSettings(): Promise<ExtensionSettings> {
         "llmBaseUrl",
         "paperSize",
         "latexTemplate",
-      ])) as Record<string, string | undefined>;
+        "triagePrefs",
+      ])) as Record<string, unknown>;
 
       const legacyKey = typeof data.customGroqKey === "string" ? data.customGroqKey : "";
       const llmProvider = (typeof data.llmProvider === "string" ? data.llmProvider : "") as LlmProviderId;
@@ -176,6 +241,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
         llmBaseUrl: typeof data.llmBaseUrl === "string" ? data.llmBaseUrl : "",
         paperSize,
         latexTemplate,
+        triagePrefs: normalizeTriagePrefs(data.triagePrefs),
       };
     } catch {
       // fallback
@@ -195,6 +261,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
         parsed.latexTemplate === "r3sume-modern" || parsed.latexTemplate === "r3sume-classic"
           ? parsed.latexTemplate
           : "jake";
+      parsed.triagePrefs = normalizeTriagePrefs(parsed.triagePrefs);
       return parsed;
     }
   } catch {

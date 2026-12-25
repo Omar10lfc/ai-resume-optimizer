@@ -255,7 +255,8 @@ def _posting_warning(findings: list) -> str:
 
 def _stream_step1(job_description: str, resume_source: str,
                   session: str | None, groq_api_key: str | None = None,
-                  llm_override: ProviderOverride | None = None) -> Iterator[dict]:
+                  llm_override: ProviderOverride | None = None,
+                  triage_prefs: dict | None = None) -> Iterator[dict]:
     """Step 1: loader -> scanner, interrupt before the improver.
 
     groq_api_key / llm_override (optional) honor client-supplied BYOK
@@ -297,7 +298,10 @@ def _stream_step1(job_description: str, resume_source: str,
 
         yield _status("Loading documents...")
         try:
-            for update in agent_app.stream(initial_state(job_description, resume_source),
+            init_state = initial_state(job_description, resume_source)
+            if triage_prefs is not None:
+                init_state["triage_prefs"] = triage_prefs
+            for update in agent_app.stream(init_state,
                                            config=config, stream_mode="updates",
                                            subgraphs=False):
                 if _check_pipeline_deadline(deadline):
@@ -327,6 +331,7 @@ def _stream_step1(job_description: str, resume_source: str,
 
         log_rate_limit_metadata(step1_run_id, rate_limits.totals())
         gap_triage = (snapshot.values or {}).get("gap_triage") or []
+        triage_flags = (snapshot.values or {}).get("triage_flags") or []
         posting_integrity = (
             (snapshot.values or {}).get("posting_integrity")
             or build_posting_integrity(posting_findings)
@@ -334,6 +339,7 @@ def _stream_step1(job_description: str, resume_source: str,
         yield {"type": "done", "session": session, "missing_skills": missing,
                "gap_items": parse_gap_items(missing),
                "gap_triage": gap_triage,
+               "triage_flags": triage_flags,
                "posting_integrity": posting_integrity,
                "token_usage": usage.totals(),
                "task_usage": usage.task_totals(),

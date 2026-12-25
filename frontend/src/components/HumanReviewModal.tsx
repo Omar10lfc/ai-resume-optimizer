@@ -27,11 +27,27 @@ import {
 import { classifyReviewNotes, matchVaultGaps } from "../api";
 import type {
   ClassifiedNoteLine,
+  GapImportance,
   GapTriageItem,
   ReviewDecisions,
   ServerGapItem,
+  TriageFlag,
   VaultMatchHit,
 } from "../types";
+
+const IMPORTANCE_RANK: Record<GapImportance, number> = {
+  critical: 0,
+  high: 1,
+  meaningful: 2,
+  preferred: 3,
+};
+
+const IMPORTANCE_LABELS: Record<GapImportance, string> = {
+  critical: "Critical",
+  high: "High",
+  meaningful: "Meaningful",
+  preferred: "Preferred",
+};
 
 /**
  * Step 1 -> Step 2 checkpoint UI.
@@ -153,6 +169,7 @@ interface HumanReviewModalProps {
   userNotes: string;
   setUserNotes: (val: string) => void;
   gapTriage?: GapTriageItem[];
+  triageFlags?: TriageFlag[];
   gapItems?: ServerGapItem[];
   classifyNotes?: (
     freeText: string,
@@ -186,6 +203,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   userNotes,
   setUserNotes,
   gapTriage,
+  triageFlags,
   gapItems,
   classifyNotes = classifyReviewNotes,
   matchVault = matchVaultGaps,
@@ -227,10 +245,14 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
   const [noteValue, setNoteValue] = useState("");
   const [lastRaw, setLastRaw] = useState(missingSkills);
   const [lastGapItems, setLastGapItems] = useState(gapItems);
+  const [lastTriageFlags, setLastTriageFlags] = useState(triageFlags);
+  const [dismissedFlagKeys, setDismissedFlagKeys] = useState<string[]>([]);
   const [resetTick, setResetTick] = useState(0);
-  if (missingSkills !== lastRaw || gapItems !== lastGapItems) {
+  if (missingSkills !== lastRaw || gapItems !== lastGapItems || triageFlags !== lastTriageFlags) {
     setLastRaw(missingSkills);
     setLastGapItems(gapItems);
+    setLastTriageFlags(triageFlags);
+    setDismissedFlagKeys([]);
     setResetTick((t) => t + 1);
     setChips(parseGapSkills(missingSkills, gapItems).map((g) => ({ ...g, removed: false })));
     setFreeNotes(userNotes); // fresh run: adopt whatever App holds (reset => "")
@@ -274,10 +296,17 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
       map.get(chip.group)?.push(chip);
     }
     for (const group of GROUP_ORDER) {
-      map.get(group)!.sort((a, b) => a.label.localeCompare(b.label));
+      map.get(group)!.sort((a, b) => {
+        const impA = triageBySkill.get(a.label.trim().toLowerCase())?.importance;
+        const impB = triageBySkill.get(b.label.trim().toLowerCase())?.importance;
+        const rankA = impA ? IMPORTANCE_RANK[impA] : 4;
+        const rankB = impB ? IMPORTANCE_RANK[impB] : 4;
+        if (rankA !== rankB) return rankA - rankB;
+        return a.label.localeCompare(b.label);
+      });
     }
     return map;
-  }, [keptChips]);
+  }, [keptChips, triageBySkill]);
 
   const activeCount = keptChips.length;
   const removedCount = chips.length - activeCount;
@@ -582,6 +611,44 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
         </div>
       </div>
 
+      {/* Dismissible pre-craft triage flags (advisory only) */}
+      {(triageFlags ?? []).filter((f) => !dismissedFlagKeys.includes(`${f.kind}:${f.quote}`)).length > 0 && (
+        <div className="space-y-2 mb-4" role="region" aria-label="Job fit notices">
+          {(triageFlags ?? [])
+            .filter((f) => !dismissedFlagKeys.includes(`${f.kind}:${f.quote}`))
+            .map((flag) => {
+              const key = `${flag.kind}:${flag.quote}`;
+              return (
+                <div
+                  key={key}
+                  className="p-3 rounded-md2 bg-warn-tint border border-warn/25 text-xs text-ink flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-warn">{flag.label}</span>
+                      <span className="text-ink-2">{flag.detail}</span>
+                    </div>
+                    <blockquote className="pl-2.5 border-l-2 border-warn/40 text-ink-2 italic [overflow-wrap:anywhere]">
+                      &ldquo;{flag.quote}&rdquo;
+                    </blockquote>
+                    <p className="text-2xs text-ink-3">
+                      Advisory check from your local preferences. You decide whether to apply.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedFlagKeys((prev) => [...prev, key])}
+                    aria-label={`Dismiss ${flag.label} notice`}
+                    className="btn btn-ghost btn-sm min-h-8 shrink-0 text-ink-2"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              );
+            })}
+        </div>
+      )}
+
       {/* Grouped chips */}
       <div className="space-y-4">
         {GROUP_ORDER.map((group) => {
@@ -639,11 +706,22 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
                             className="flex-1 min-w-6 min-h-7 text-left text-xs text-ink px-1 py-1 leading-normal line-clamp-2 [overflow-wrap:anywhere] cursor-pointer"
                             title={
                               triage?.reason
-                                ? `${chip.label}: ${triage.reason}`
+                                ? `${chip.label}: ${triage.reason}${triage.evidence_tier ? ` (${triage.evidence_tier})` : ""}`
                                 : `${chip.label}: Enter renames · N opens note · Delete removes`
                             }
                           >
                             <span>{chip.label}</span>
+                            {triage?.importance && (
+                              <span
+                                className={`ml-1.5 inline-block px-1.5 py-[1px] rounded text-2xs font-medium align-middle ${
+                                  triage.importance === "critical" || triage.importance === "high"
+                                    ? "bg-accent-tint text-accent"
+                                    : "bg-inset text-ink-2"
+                                }`}
+                              >
+                                {IMPORTANCE_LABELS[triage.importance]}
+                              </span>
+                            )}
                             {triage && (
                               <span
                                 className={`ml-1.5 inline-block px-1.5 py-[1px] rounded text-2xs font-medium align-middle ${

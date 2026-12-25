@@ -520,19 +520,36 @@ def project_ats_metrics(state: dict) -> dict[str, Any]:
 def _effective_gap_triage(state: dict) -> list[dict]:
     """Re-evaluates Step 1 gap_triage against current evidence/notes/declines."""
     raw_triage = state.get("gap_triage") or []
-    skills = [
-        str(item.get("skill") or "").strip()
-        for item in raw_triage
-        if isinstance(item, dict) and str(item.get("skill") or "").strip()
-    ]
+    prior_meta: dict[str, dict[str, str]] = {}
+    skills: list[str] = []
+    for item in raw_triage:
+        if not isinstance(item, dict):
+            continue
+        skill = str(item.get("skill") or "").strip()
+        if not skill:
+            continue
+        skills.append(skill)
+        meta: dict[str, str] = {}
+        if item.get("importance"):
+            meta["importance"] = str(item["importance"])
+        if item.get("evidence_tier"):
+            meta["evidence_tier"] = str(item["evidence_tier"])
+        if meta:
+            prior_meta[skill.lower()] = meta
     if not skills:
         return []
-    return classify_gap_triage(
+    recomputed = classify_gap_triage(
         "\n".join(skills),
         str(state.get("resume_text") or ""),
         str(state.get("human_notes") or ""),
         declined_requests=state.get("declined_requests") or [],
     )
+    return [
+        {**row, **prior_meta[str(row.get("skill") or "").strip().lower()]}
+        if str(row.get("skill") or "").strip().lower() in prior_meta
+        else row
+        for row in recomputed
+    ]
 
 
 def _has_evidenced_req_gap(state: dict) -> bool:

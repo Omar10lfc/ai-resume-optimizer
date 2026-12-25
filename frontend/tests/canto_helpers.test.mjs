@@ -2932,3 +2932,142 @@ test("App.tsx lazy-loads ResultsDashboard, HumanReviewModal, and Onboarding", ()
     );
   }
 });
+
+test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and HumanReviewModal SSR", async () => {
+  const storage = makeMockWebStorage();
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: storage,
+    },
+    async () => {
+      const defaults = await apiModule.getSettings();
+      assert.deepEqual(defaults.triagePrefs, {
+        authorizedCountries: [],
+        needsSponsorship: false,
+        remotePreference: "any",
+        companyBlacklist: [],
+      });
+      assert.equal(apiModule.serializeTriagePrefsForStep1(defaults.triagePrefs), null);
+
+      await apiModule.saveSettings({
+        triagePrefs: {
+          authorizedCountries: ["Germany", "US"],
+          needsSponsorship: true,
+          remotePreference: "remote_only",
+          companyBlacklist: ["Acme Corp"],
+        },
+      });
+      const reloaded = await apiModule.getSettings();
+      assert.deepEqual(reloaded.triagePrefs, {
+        authorizedCountries: ["Germany", "US"],
+        needsSponsorship: true,
+        remotePreference: "remote_only",
+        companyBlacklist: ["Acme Corp"],
+      });
+      const serialized = apiModule.serializeTriagePrefsForStep1(reloaded.triagePrefs);
+      assert.ok(serialized);
+      assert.deepEqual(JSON.parse(serialized), {
+        authorized_countries: ["Germany", "US"],
+        needs_sponsorship: true,
+        remote_preference: "remote_only",
+        company_blacklist: ["Acme Corp"],
+      });
+    },
+  );
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { SettingsModal } = await vite.ssrLoadModule("/src/components/SettingsModal.tsx");
+    const settingsHtml = renderToStaticMarkup(
+      React.createElement(SettingsModal, { isOpen: true, onClose() {} }),
+    );
+    assert.ok(settingsHtml.includes('id="settings-auth-countries"'));
+    assert.ok(settingsHtml.includes('id="settings-needs-sponsorship"'));
+    assert.ok(settingsHtml.includes('id="settings-remote-pref"'));
+    assert.ok(settingsHtml.includes('id="settings-company-blacklist"'));
+    assert.ok(settingsHtml.includes('aria-describedby="settings-auth-countries-hint"'));
+    assert.ok(settingsHtml.includes('aria-describedby="settings-remote-pref-hint"'));
+    assert.ok(settingsHtml.includes('aria-describedby="settings-company-blacklist-hint"'));
+    assert.equal(settingsHtml.includes("\u2014"), false);
+    assert.equal(settingsHtml.includes(" \u2013 "), false);
+    assertCleanProse(settingsHtml, "SettingsModal triage preferences SSR");
+
+    const { HumanReviewModal } = await vite.ssrLoadModule("/src/components/HumanReviewModal.tsx");
+    const flaggedHtml = renderToStaticMarkup(
+      React.createElement(HumanReviewModal, {
+        missingSkills: "- Kubernetes\n- Terraform",
+        userNotes: "",
+        setUserNotes() {},
+        gapTriage: [
+          {
+            skill: "Kubernetes",
+            status: "needs_user_input",
+            reason: "Missing tool evidence",
+            importance: "critical",
+            evidence_tier: "stated",
+          },
+          {
+            skill: "Terraform",
+            status: "needs_user_input",
+            reason: "Missing tool evidence",
+            importance: "preferred",
+            evidence_tier: "stated",
+          },
+        ],
+        triageFlags: [
+          {
+            kind: "no_sponsorship",
+            label: "No sponsorship",
+            quote: "We are unable to sponsor work visas at this time.",
+            detail: "The posting states it does not offer visa sponsorship.",
+          },
+          {
+            kind: "geo_mismatch",
+            label: "Geo-mismatch",
+            quote: "Must reside in the United States",
+            detail: "Location requirement differs from your authorized countries.",
+          },
+          {
+            kind: "blacklist_match",
+            label: "Blacklist match",
+            quote: "Senior ML Engineer at Acme Corp",
+            detail: "Matches a company in your local skip list.",
+          },
+        ],
+        onSubmit() {},
+        isProcessing: false,
+      }),
+    );
+    assert.ok(flaggedHtml.includes("No sponsorship"));
+    assert.ok(flaggedHtml.includes("Geo-mismatch"));
+    assert.ok(flaggedHtml.includes("Blacklist match"));
+    assert.ok(flaggedHtml.includes("We are unable to sponsor work visas at this time."));
+    assert.ok(flaggedHtml.includes('aria-label="Dismiss No sponsorship notice"'));
+    assert.ok(flaggedHtml.includes("Critical"));
+    assert.ok(flaggedHtml.includes("Preferred"));
+    assert.equal(flaggedHtml.includes("\u2014"), false);
+    assert.equal(flaggedHtml.includes(" \u2013 "), false);
+    assertCleanProse(flaggedHtml, "HumanReviewModal triage flags SSR");
+
+    const legacyHtml = renderToStaticMarkup(
+      React.createElement(HumanReviewModal, {
+        missingSkills: "- Kubernetes",
+        userNotes: "",
+        setUserNotes() {},
+        gapTriage: [{ skill: "Kubernetes", status: "needs_user_input", reason: "Missing" }],
+        onSubmit() {},
+        isProcessing: false,
+      }),
+    );
+    assert.equal(legacyHtml.includes("Dismiss "), false);
+    assert.equal(legacyHtml.includes("Critical"), false);
+  } finally {
+    await vite.close();
+  }
+});

@@ -75,6 +75,7 @@ from agent.document_export import (
 )
 from agent.review_intake import classify_note_lines, parse_review_decisions
 from agent.state import ARTIFACT_KIND_STATE_KEYS, RESULT_PLACEHOLDERS
+from agent.triage import normalize_triage_prefs
 from server import runners
 from server.polar_license import (
     CLIENT_LICENSE_KEY_HEADER,
@@ -103,6 +104,7 @@ from server.schemas import (
     ProofItemResponse,
     ProofItemUpdateRequest,
     RunStatusResponse,
+    TriagePreferencesModel,
     UpdateApplicationRequest,
     VaultMatchRequest,
     VaultMatchResponse,
@@ -743,6 +745,41 @@ def _safeguard_session(session: str | None) -> str | None:
 _MAX_SQLITE_INT = (1 << 63) - 1
 
 
+def _parse_triage_prefs(raw: str) -> dict | None:
+    """Validate optional JSON ``triage_prefs`` on Step 1; return None for defaults."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    if len(raw) > 4096:
+        raise APIHTTPException(
+            HTTP_413_CONTENT_TOO_LARGE,
+            "triage_prefs payload exceeds the 4096 character limit.",
+            code="PAYLOAD_TOO_LARGE",
+        )
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            "triage_prefs must be valid JSON.",
+            code="VALIDATION_ERROR",
+        ) from None
+    if not isinstance(parsed, dict):
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            "triage_prefs must be a JSON object.",
+            code="VALIDATION_ERROR",
+        )
+    try:
+        validated = TriagePreferencesModel.model_validate(parsed)
+    except Exception as exc:
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Invalid triage_prefs: {exc}",
+            code="VALIDATION_ERROR",
+        ) from None
+    return normalize_triage_prefs(validated.model_dump())
+
+
 def _parse_vault_item_ids(raw: str) -> list[int]:
     """Parse optional JSON array of positive integer Proof Vault item IDs."""
     if not (raw or "").strip():
@@ -954,9 +991,11 @@ def create_app() -> FastAPI:
               job_description: str = Form(...),
               resume_text: str = Form(""),
               resume_file: UploadFile | None = File(None),
-              session: str = Form("")) -> StreamingResponse:
+              session: str = Form(""),
+              triage_prefs: str = Form("")) -> StreamingResponse:
         idem_key = _parse_idempotency_key(request)
         llm_override = _client_llm_override(request)
+        parsed_triage_prefs = _parse_triage_prefs(triage_prefs)
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
@@ -969,6 +1008,8 @@ def create_app() -> FastAPI:
                     "resume_text": "" if resume_path else resume_text,
                     "session": session or "",
                 }
+                if parsed_triage_prefs is not None:
+                    step1_fields["triage_prefs"] = parsed_triage_prefs
                 if llm_override is not None and llm_override.provider:
                     step1_fields["llm_provider"] = llm_override.provider
                 if llm_override is not None and llm_override.model:
@@ -996,6 +1037,10 @@ def create_app() -> FastAPI:
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in step1_params.values()
             ):
                 step1_kwargs["llm_override"] = llm_override
+            if "triage_prefs" in step1_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in step1_params.values()
+            ):
+                step1_kwargs["triage_prefs"] = parsed_triage_prefs
             gen = runners.stream_step1(
                 job_description,
                 runners.resolve_resume_source(resume_path, resume_text),

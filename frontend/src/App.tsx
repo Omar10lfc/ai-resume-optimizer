@@ -35,6 +35,7 @@ import {
   getSettings,
   runStep1,
   runStep2,
+  serializeTriagePrefsForStep1,
   checkProviderHealth,
   fetchRunStatus,
   fetchJourneyInsights,
@@ -51,6 +52,7 @@ import type {
   GapTriageItem,
   ReviewDecisions,
   ServerGapItem,
+  TriageFlag,
   WorkspaceSpace,
 } from "./types";
 import { FileText, WarningCircle, X } from "@phosphor-icons/react";
@@ -207,6 +209,7 @@ export function App() {
   // straight-through path skips the review dialog entirely.
   const [reviewOpen, setReviewOpen] = useState<boolean>(false);
   const [gapTriage, setGapTriage] = useState<GapTriageItem[]>([]);
+  const [triageFlags, setTriageFlags] = useState<TriageFlag[]>([]);
   const [gapItems, setGapItems] = useState<ServerGapItem[]>([]);
   const reviewDecisionsRef = useRef<ReviewDecisions | null>(null);
 
@@ -634,6 +637,7 @@ export function App() {
     setSession("");
     setMissingSkills("");
     setGapTriage([]);
+    setTriageFlags([]);
     setGapItems([]);
     reviewDecisionsRef.current = null;
     step1IntentRef.current = null;
@@ -746,7 +750,7 @@ export function App() {
     }
   };
 
-  const handleAnalyzeStep1 = (freshIntent = false) => {
+  const handleAnalyzeStep1 = async (freshIntent = false) => {
     userActedRef.current = true;
     cancelActiveRun();
     const runGen = runGenRef.current;
@@ -760,12 +764,16 @@ export function App() {
     setCreatedVaultDraft(null);
     createdVaultDraftRef.current = null;
     pendingStep2MetaRef.current = null;
+    const { triagePrefs } = await getSettings();
+    if (isStale()) return;
+    const serializedTriagePrefs = serializeTriagePrefsForStep1(triagePrefs);
     const fingerprint = JSON.stringify([
       jobMode,
       jobMode === "url" ? jobUrl.trim() : jobText.trim(),
       resumeMode,
       resumeMode === "upload" ? `${resumeFile?.name ?? ""}:${resumeFile?.size ?? 0}` : resumeText.trim(),
       session,
+      ...(serializedTriagePrefs ? [serializedTriagePrefs] : []),
     ]);
     const idempotencyKey = claimStepIntentKey(step1IntentRef, fingerprint, freshIntent);
 
@@ -782,7 +790,12 @@ export function App() {
     setLastEventAt(currentEpochMs());
     setShowForm(true);
 
-    runStep1(buildFormData(), {
+    const step1Fd = buildFormData();
+    if (serializedTriagePrefs) {
+      step1Fd.append("triage_prefs", serializedTriagePrefs);
+    }
+
+    runStep1(step1Fd, {
       onStatus: (msg, node) => {
         if (!isStale()) handleStreamStatus(msg, node);
       },
@@ -795,11 +808,13 @@ export function App() {
         persistActiveJob();
         setMissingSkills(data.missing_skills);
         setGapTriage(data.gap_triage ?? []);
+        setTriageFlags(data.triage_flags ?? []);
         setGapItems(data.gap_items ?? []);
         reviewDecisionsRef.current = null;
         const gapCount = parseGapSkills(data.missing_skills, data.gap_items).length;
         const scannerOutput = data.missing_skills.trim().length > 0;
-        if (gapCount === 0 && !scannerOutput) {
+        const hasTriageFlags = (data.triage_flags?.length ?? 0) > 0;
+        if (gapCount === 0 && !scannerOutput && !hasTriageFlags) {
           // Nothing to decide AND the scanner reported nothing -> no review
           // checkpoint. Tailor straight away; pass data.session directly
           // because setSession is async.
@@ -1270,6 +1285,7 @@ export function App() {
                       userNotes={userNotes}
                       setUserNotes={setUserNotes}
                       gapTriage={gapTriage}
+                      triageFlags={triageFlags}
                       gapItems={gapItems}
                       maxNotesChars={providerLimits?.notes_chars ?? 4000}
                       onSubmit={(notes, decisions, meta) =>

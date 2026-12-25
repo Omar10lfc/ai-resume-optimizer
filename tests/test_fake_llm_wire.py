@@ -58,7 +58,7 @@ RESUME_TEXT = "Jane Roe\nPython developer with cloud exposure."
 # One entry per LLM-writing node; all seven stamps must reach the result
 # payload merged (QW1's snapshot-pull handles the concurrent cover/prep fan-out).
 EXPECTED_PROMPT_VERSIONS = {
-    "scanner": "scanner@1",
+    "scanner": "scanner@2",
     "improver": "improver@6",
     "polisher": "polisher-full@1",
     "reviewer": "reviewer@2",
