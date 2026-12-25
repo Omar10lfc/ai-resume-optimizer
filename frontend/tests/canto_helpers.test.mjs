@@ -2733,11 +2733,24 @@ test("Multi-provider BYOK headers, error classification, and SettingsModal provi
       React.createElement(SettingsModal, { isOpen: true, onClose: () => {} }),
     );
     assert.ok(html.includes("settings-llm-provider"));
+    assert.ok(html.includes('aria-describedby="settings-llm-provider-hint"'));
+    assert.ok(html.includes('id="settings-llm-provider-hint"'));
+    assert.ok(html.includes('aria-describedby="settings-llm-key-hint"'));
+    assert.ok(html.includes('id="settings-llm-key-hint"'));
     assert.ok(html.includes("Google Gemini (Free tier)"));
     assert.ok(html.includes("Ollama (Local)"));
     assert.ok(html.includes("OpenRouter"));
     assert.ok(html.includes("Canto license key (optional)"));
     assertCleanProse(html, "SettingsModal BYOK SSR");
+
+    const settingsSrc = fs.readFileSync(path.resolve("src/components/SettingsModal.tsx"), "utf8");
+    assert.ok(settingsSrc.includes("settings-llm-base-url-hint"));
+    assert.ok(settingsSrc.includes('id="settings-llm-local-disabled"'));
+    assert.ok(settingsSrc.includes('aria-describedby={localDisabledOnServer'));
+    assert.ok(settingsSrc.includes("setSettings((prev) => ({"));
+    assert.equal(settingsSrc.includes("setSettings({ ...settings, llmBaseUrl:"), false);
+    assert.equal(settingsSrc.includes("setSettings({ ...settings, llmModel:"), false);
+    assert.equal(settingsSrc.includes("llmApiKey: e.target.value"), false);
   } finally {
     await vite.close();
   }

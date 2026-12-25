@@ -442,6 +442,7 @@ const SettingsDialog: FC<{
                 </label>
                 <select
                   id="settings-llm-provider"
+                  aria-describedby="settings-llm-provider-hint"
                   value={settings.llmProvider ?? ""}
                   onChange={(e) => handleProviderChange(e.target.value as LlmProviderId)}
                   className="input input-sm"
@@ -452,7 +453,7 @@ const SettingsDialog: FC<{
                     </option>
                   ))}
                 </select>
-                <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                <p id="settings-llm-provider-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                   {activeProvider.setupHint}{" "}
                   {activeProvider.keyConsoleUrl && activeProvider.keyConsoleLabel && (
                     <a
@@ -479,21 +480,23 @@ const SettingsDialog: FC<{
                     id="settings-llm-key"
                     type="password"
                     autoComplete="off"
+                    aria-describedby="settings-llm-key-hint"
                     value={activeKeyValue}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        llmApiKey: e.target.value,
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setSettings((prev) => ({
+                        ...prev,
+                        llmApiKey: nextVal,
                         customGroqKey:
-                          (settings.llmProvider ?? "") === "" || settings.llmProvider === "groq"
-                            ? e.target.value
+                          (prev.llmProvider ?? "") === "" || prev.llmProvider === "groq"
+                            ? nextVal
                             : "",
-                      })
-                    }
+                      }));
+                    }}
                     placeholder={activeProvider.keyPlaceholder}
                     className="input input-sm"
                   />
-                  <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  <p id="settings-llm-key-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                     Sent per request only. Stored locally in this browser or extension.
                   </p>
                 </div>
@@ -508,16 +511,20 @@ const SettingsDialog: FC<{
                     id="settings-llm-base-url"
                     type="text"
                     inputMode="url"
+                    aria-describedby={localDisabledOnServer ? "settings-llm-base-url-hint settings-llm-local-disabled" : "settings-llm-base-url-hint"}
                     value={settings.llmBaseUrl ?? ""}
-                    onChange={(e) => setSettings({ ...settings, llmBaseUrl: e.target.value })}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setSettings((prev) => ({ ...prev, llmBaseUrl: nextVal }));
+                    }}
                     placeholder={activeProvider.defaultBaseUrl}
                     className="input input-sm"
                   />
-                  <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  <p id="settings-llm-base-url-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                     Loopback only (localhost or 127.0.0.1, port 1024 to 65535).
                   </p>
                   {localDisabledOnServer && (
-                    <p role="alert" className="text-xs text-warn mt-1 leading-relaxed">
+                    <p id="settings-llm-local-disabled" role="alert" className="text-xs text-warn mt-1 leading-relaxed">
                       This hosted server disables local model endpoints. Pick a cloud provider key above or connect to a local Canto backend.
                     </p>
                   )}
@@ -538,7 +545,7 @@ const SettingsDialog: FC<{
                         setCustomModelMode(true);
                       } else {
                         setCustomModelMode(false);
-                        setSettings({ ...settings, llmModel: val });
+                        setSettings((prev) => ({ ...prev, llmModel: val }));
                       }
                     }}
                     className="input input-sm"
@@ -562,7 +569,10 @@ const SettingsDialog: FC<{
                         autoComplete="off"
                         spellCheck={false}
                         value={settings.llmModel ?? ""}
-                        onChange={(e) => setSettings({ ...settings, llmModel: e.target.value })}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setSettings((prev) => ({ ...prev, llmModel: nextVal }));
+                        }}
                         placeholder="e.g. qwen2.5:14b or gpt-4.1-mini"
                         className="input input-sm"
                       />

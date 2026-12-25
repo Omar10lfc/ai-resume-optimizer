@@ -57,6 +57,7 @@ from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST,
 from agent import config as agent_config
 from agent import logging_config
 from agent.llm_gateway import (
+    LOCAL_CLIENT_PROVIDERS,
     ProviderOverride,
     ProviderValidationError,
     SUPPORTED_CLIENT_PROVIDERS,
@@ -965,6 +966,12 @@ def create_app() -> FastAPI:
                     step1_fields["llm_provider"] = llm_override.provider
                 if llm_override is not None and llm_override.model:
                     step1_fields["llm_model"] = llm_override.model
+                if (
+                    llm_override is not None
+                    and llm_override.provider in LOCAL_CLIENT_PROVIDERS
+                    and llm_override.base_url
+                ):
+                    step1_fields["llm_base_url"] = llm_override.base_url
                 req_hash = _hash_step_request(
                     "step1",
                     step1_fields,
@@ -1114,6 +1121,12 @@ def create_app() -> FastAPI:
                     step2_hash_fields["llm_provider"] = llm_override.provider
                 if llm_override is not None and llm_override.model:
                     step2_hash_fields["llm_model"] = llm_override.model
+                if (
+                    llm_override is not None
+                    and llm_override.provider in LOCAL_CLIENT_PROVIDERS
+                    and llm_override.base_url
+                ):
+                    step2_hash_fields["llm_base_url"] = llm_override.base_url
                 req_hash = _hash_step_request(
                     "step2",
                     step2_hash_fields,

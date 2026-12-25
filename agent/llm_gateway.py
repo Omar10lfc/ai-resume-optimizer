@@ -104,6 +104,7 @@ _LOCAL_PROVIDER_DEFAULT_URLS: dict[str, str] = {
 }
 _LOCAL_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class ProviderValidationError(ValueError):
@@ -127,6 +128,11 @@ class ProviderOverride:
 
 def _validate_local_loopback_url(raw_url: str) -> str:
     candidate = raw_url.strip()
+    if _CONTROL_CHAR_RE.search(candidate):
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint URL contains invalid control characters.",
+        )
     try:
         parsed = urlparse(candidate)
     except ValueError:
@@ -164,6 +170,11 @@ def _validate_local_loopback_url(raw_url: str) -> str:
             "LLM_BASE_URL_BLOCKED",
             "Local LLM endpoint must not include query parameters or fragments.",
         )
+    if ".." in parsed.path.split("/"):
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint URL must not contain path traversal segments.",
+        )
     path = parsed.path.rstrip("/")
     netloc_host = f"[{host}]" if ":" in host else host
     return f"{parsed.scheme}://{netloc_host}:{port}{path}"
@@ -179,7 +190,13 @@ def validate_client_provider_override(
 ) -> ProviderOverride | None:
     """Validate per-request BYOK headers with strict server-side SSRF allowlisting."""
     clean_provider = (provider or "").strip().lower()
-    clean_key = (api_key or "").strip()[:512]
+    raw_key = api_key or ""
+    if _CONTROL_CHAR_RE.search(raw_key):
+        raise ProviderValidationError(
+            "INVALID_INPUT",
+            "API key contains invalid control characters.",
+        )
+    clean_key = raw_key.strip()[:512]
     clean_model = (model or "").strip()
     clean_base = (base_url or "").strip()
 
@@ -782,7 +799,7 @@ def _run_models_status_check(
                 payload = raw.json() if status_code == 200 else None
         else:
             import httpx
-            with httpx.Client(timeout=timeout_seconds) as client:
+            with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
                 resp = client.get(url, headers=headers)
                 status_code = int(resp.status_code)
                 payload = resp.json() if status_code == 200 else None

@@ -186,3 +186,30 @@ def test_privacy_policy_reflects_erasure_and_click_only_capture():
     assert "\u2014" not in privacy
     assert " \u2013 " not in privacy
     assert scan_prohibited_terms(privacy) == []
+
+
+def test_store_docs_reflect_multi_provider_byok_and_visible_text_capture():
+    privacy = (ROOT / "extension" / "store" / "privacy_policy.md").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "llmProvider",
+        "llmApiKey",
+        "llmModel",
+        "llmBaseUrl",
+        "X-LLM-Provider",
+        "X-LLM-Api-Key",
+        "X-LLM-Model",
+        "X-LLM-Base-Url",
+        "X-Groq-Api-Key",
+        "hidden",
+    ):
+        assert token in privacy, token
+    assert scan_prohibited_terms(privacy) == []
+
+    listing = (ROOT / "extension" / "store" / "listing.md").read_text(
+        encoding="utf-8"
+    )
+    for token in ("Gemini", "Ollama"):
+        assert token in listing, token
+    assert scan_prohibited_terms(listing) == []

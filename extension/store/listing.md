@@ -32,7 +32,7 @@ Privacy and control
 - Cloud host access is opt-in: Chrome asks for permission only when you save a remote server URL. The extension installs without blanket web access.
 
 Before installing
-You need a running Canto backend (local or hosted) and a Groq API key. You can enter your own key (BYOK) in Settings; it stays in browser storage and is sent only to your configured backend.
+You need a running Canto backend (local or hosted) and your own model provider option in Settings: a free Groq or Gemini key, a paid OpenAI, Anthropic, or OpenRouter key, or a local Ollama or LM Studio model (when connected to a local backend). Keys stay in browser storage and are sent only to your configured backend.
 
 ## Assets
 - `promo-tile.png` (440 x 280): Canto store tile.

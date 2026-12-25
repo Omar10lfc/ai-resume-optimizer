@@ -437,3 +437,56 @@ def test_no_server_key_leak_when_client_omits_key(tmp_path, monkeypatch):
         ):
             with pytest.raises(EnvironmentError, match="API key is required for gemini"):
                 gw.get_model("strict")
+
+
+def test_validate_rejects_control_chars_and_local_path_traversal():
+    for bad_key in ("sk-bad\r\nX-Injected: 1", "sk-bad\x00key"):
+        with pytest.raises(ProviderValidationError) as exc_info:
+            validate_client_provider_override(provider="openai", api_key=bad_key)
+        assert exc_info.value.code == "INVALID_INPUT", repr(bad_key)
+
+    for bad_url in (
+        "http://localhost:11434/v1\r\nX: 1",
+        "http://localhost:11434/v1/../admin",
+    ):
+        with pytest.raises(ProviderValidationError) as exc_info:
+            validate_client_provider_override(
+                provider="ollama",
+                base_url=bad_url,
+                allow_local=True,
+            )
+        assert exc_info.value.code == "LLM_BASE_URL_BLOCKED", repr(bad_url)
+
+
+def test_idempotency_key_reused_with_different_local_base_url_fails_loudly(tmp_path, monkeypatch):
+    store, client = _client_with_tmp_store(tmp_path)
+
+    def stub_step1(job_description, resume_source, session, groq_api_key=None, llm_override=None):
+        yield {"type": "done", "session": "s-local-1", "missing_skills": ""}
+
+    monkeypatch.setattr(runners, "stream_step1", stub_step1)
+    monkeypatch.setattr(agent_config, "local_llm_providers_allowed", lambda: True)
+
+    with use_workspace_store(store), use_gateway(LLMGateway(adapter=FakeProviderAdapter())):
+        r1 = client.post(
+            "/api/v1/step1",
+            data={"job_description": JD, "resume_text": RESUME_TEXT},
+            headers={
+                "Idempotency-Key": "idem-local-1",
+                "X-LLM-Provider": "ollama",
+                "X-LLM-Base-Url": "http://localhost:11434/v1",
+            },
+        )
+        assert r1.status_code == 200
+
+        r2 = client.post(
+            "/api/v1/step1",
+            data={"job_description": JD, "resume_text": RESUME_TEXT},
+            headers={
+                "Idempotency-Key": "idem-local-1",
+                "X-LLM-Provider": "ollama",
+                "X-LLM-Base-Url": "http://localhost:11435/v1",
+            },
+        )
+        assert r2.status_code == 422
+        assert r2.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"

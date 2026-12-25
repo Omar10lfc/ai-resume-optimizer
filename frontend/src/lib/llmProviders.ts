@@ -31,7 +31,7 @@ export const LLM_PROVIDER_OPTIONS: ReadonlyArray<LlmProviderOption> = [
   {
     id: "groq",
     label: "Groq (Free tier)",
-    description: "Fast cloud inference with a generous free API key.",
+    description: "Fast cloud inference with a free API key tier.",
     isLocal: false,
     keyRequired: true,
     keyPlaceholder: "gsk_...",

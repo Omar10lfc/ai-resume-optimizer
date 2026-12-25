@@ -251,7 +251,7 @@ def _clean_invisible(text: str) -> tuple[str, dict]:
     strip_chars = set(_ZERO_WIDTH + _BIDI + _FORMAT + _BOM) | {
         chr(c) for c in range(0xE0000, 0xE0080)
     }
-    if protected or flags or counts:
+    if counts:
         text = "".join(
             ch for i, ch in enumerate(text)
             if i in protected or (ch not in strip_chars and not _VARIATION.match(ch))
