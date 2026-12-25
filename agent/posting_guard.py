@@ -66,8 +66,8 @@ _HIDDEN_STYLE = re.compile(
     r"(?:^|;)\s*(?:display\s*:\s*none"
     r"|visibility\s*:\s*hidden"
     r"|opacity\s*:\s*0(?![.\d]*[1-9])"
-    r"|font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?(?![\d.])"
-    r"|color\s*:\s*transparent"
+    r"|font-size\s*:\s*(?:0(?:\.0+)?(?:px|pt|em|rem|%)?|(?:0?\.\d+|1(?:\.0+)?)(?:px|pt))(?![\d.])"
+    r"|color\s*:\s*(?:transparent|rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\))"
     r"|clip\s*:\s*rect\(\s*0"
     r"|clip-path\s*:\s*inset\(\s*100%"
     r"|(?:(?:margin-)?(?:left|top)|text-indent)\s*:\s*-\d{4,}px)",
@@ -77,6 +77,14 @@ _HIDDEN_STYLE = re.compile(
 # display:none. Either half alone is everyday layout CSS, so both are required.
 _COLLAPSED_BOX = re.compile(
     r"\b(?:max-)?(?:height|width)\s*:\s*0(?:\.0+)?(?:px|em|rem|%|pt)?(?![\d.])",
+    re.IGNORECASE,
+)
+_TINY_HEIGHT = re.compile(
+    r"\b(?:max-)?height\s*:\s*(?:0(?:\.\d+)?|1(?:\.0+)?)(?:px|pt)(?![\d.])",
+    re.IGNORECASE,
+)
+_TINY_WIDTH = re.compile(
+    r"\b(?:max-)?width\s*:\s*(?:0(?:\.\d+)?|1(?:\.0+)?)(?:px|pt)(?![\d.])",
     re.IGNORECASE,
 )
 _CLIPPED = re.compile(r"\boverflow(?:-[xy])?\s*:\s*hidden\b", re.IGNORECASE)
@@ -157,18 +165,44 @@ def _excerpt(line: str, at: int = 0) -> str:
     return f"{head}{line[start:end]}{tail}"
 
 
+def _is_arabic_indic_char(ch: str) -> bool:
+    """True for Arabic and Indic script code points where ZWNJ/ZWJ are orthographic."""
+    return (
+        "\u0600" <= ch <= "\u06ff"
+        or "\u0750" <= ch <= "\u077f"
+        or "\u08a0" <= ch <= "\u08ff"
+        or "\ufb50" <= ch <= "\ufdff"
+        or "\ufe70" <= ch <= "\ufeff"
+        or "\u0900" <= ch <= "\u0dff"
+    )
+
+
+def _is_legitimate_joiner(text: str, idx: int) -> bool:
+    """Preserve orthographic ZWNJ/ZWJ between Arabic or Indic letters."""
+    if text[idx] not in ("\u200c", "\u200d"):
+        return False
+    if idx <= 0 or idx + 1 >= len(text):
+        return False
+    return _is_arabic_indic_char(text[idx - 1]) and _is_arabic_indic_char(text[idx + 1])
+
+
 def _clean_invisible(text: str) -> tuple[str, dict]:
     """Remove invisible character classes; decode what the payloads spell.
 
     Returns ``(cleaned, info)`` where info holds the per-category counts, the
     count of tampering signals (a zero-width/BOM character between two
     letters, or a bidi override/isolate), and the decoded strings. The
-    RGI flag emoji are preserved; every other tag character is removed.
+    RGI flag emoji and orthographic Arabic/Indic ZWNJ/ZWJ joiners are
+    preserved; every other invisible tampering character is removed.
     """
+    legit_joiners = {i for i in range(len(text)) if _is_legitimate_joiner(text, i)}
     counts: dict[str, int] = {}
     for key, chars in (("zero_width", _ZERO_WIDTH), ("bidi", _BIDI),
                        ("format", _FORMAT), ("bom", _BOM)):
-        n = sum(text.count(ch) for ch in chars)
+        if key == "zero_width":
+            n = sum(1 for i, ch in enumerate(text) if ch in chars and i not in legit_joiners)
+        else:
+            n = sum(text.count(ch) for ch in chars)
         if n:
             counts[key] = n
 
@@ -183,6 +217,8 @@ def _clean_invisible(text: str) -> tuple[str, dict]:
 
     flagged = 0
     for i, ch in enumerate(text):
+        if i in legit_joiners:
+            continue
         if ch in _BIDI_TAMPER:
             flagged += 1
         elif ch in _ZERO_WIDTH or ch == _BOM:
@@ -209,24 +245,17 @@ def _clean_invisible(text: str) -> tuple[str, dict]:
         if spelled:
             decoded.append(spelled[:_MAX_EXCERPT])
 
-    text = _VARIATION.sub("", text)
-    if flags:
-        # Strip around the flags so the visible emoji survive intact.
-        strip = {ord(ch): None for ch in (
-            _ZERO_WIDTH + _BIDI + _FORMAT + _BOM + "".join(
-                chr(c) for c in range(0xE0000, 0xE0080)))}
-        pieces: list[str] = []
-        last = 0
-        for match in _RGI_TAG_FLAG.finditer(text):
-            pieces.append(text[last:match.start()].translate(strip))
-            pieces.append(match.group(0))
-            last = match.end()
-        pieces.append(text[last:].translate(strip))
-        text = "".join(pieces)
-    else:
-        text = text.translate({ord(ch): None for ch in (
-            _ZERO_WIDTH + _BIDI + _FORMAT + _BOM + "".join(
-                chr(c) for c in range(0xE0000, 0xE0080)))})
+    protected = set(legit_joiners)
+    for match in _RGI_TAG_FLAG.finditer(text):
+        protected.update(range(match.start(), match.end()))
+    strip_chars = set(_ZERO_WIDTH + _BIDI + _FORMAT + _BOM) | {
+        chr(c) for c in range(0xE0000, 0xE0080)
+    }
+    if protected or flags or counts:
+        text = "".join(
+            ch for i, ch in enumerate(text)
+            if i in protected or (ch not in strip_chars and not _VARIATION.match(ch))
+        )
     return _fold(text), {"counts": counts, "flagged": flagged,
                          "decoded": decoded}
 
@@ -244,7 +273,10 @@ def _hidden_reason(tag) -> str | None:
     style = _CSS_COMMENT.sub("", html.unescape(str(attrs.get("style") or "")))
     if _HIDDEN_STYLE.search(style):
         return "hidden by CSS"
-    if _COLLAPSED_BOX.search(style) and _CLIPPED.search(style):
+    if (
+        _COLLAPSED_BOX.search(style)
+        or (_TINY_HEIGHT.search(style) and _TINY_WIDTH.search(style))
+    ) and _CLIPPED.search(style):
         return "collapsed box"
     return None
 
@@ -412,3 +444,23 @@ def summarize_findings(findings: list) -> str:
         if n:
             parts.append(f"{n} {one if n == 1 else many}")
     return ", ".join(parts)
+
+
+def build_posting_integrity(findings: list | None) -> dict:
+    """Build the structured verdict payload from posting_guard findings."""
+    rows = [dict(item) for item in (findings or []) if isinstance(item, dict)]
+    return {
+        "verdict": "flagged" if rows else "clean",
+        "summary": summarize_findings(rows),
+        "flags": rows,
+    }
+
+
+def guard_posting(text: str, is_html: bool = False) -> dict:
+    """Clean a posting and return ``{cleaned_text, verdict, summary, flags}``."""
+    res = scan_posting(text, is_html=is_html)
+    integrity = build_posting_integrity(res["findings"])
+    return {
+        "cleaned_text": res["clean_text"],
+        **integrity,
+    }

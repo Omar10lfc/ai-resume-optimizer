@@ -89,6 +89,7 @@ export interface Step1DonePayload {
   missing_skills: string;
   gap_triage?: GapTriageItem[];
   gap_items?: ServerGapItem[];
+  posting_integrity?: PostingIntegrity;
 }
 
 export interface Artifact {
@@ -142,6 +143,12 @@ export interface PostingFinding {
     | "homoglyph";
   detail: string;
   excerpt: string;
+}
+
+export interface PostingIntegrity {
+  verdict: "clean" | "flagged";
+  summary?: string;
+  flags: PostingFinding[];
 }
 
 /** PDF text-layer gate: one deterministic check on a shipped PDF. */
@@ -264,6 +271,7 @@ export interface OptimizationResult {
   /** Posting integrity gate: hidden/invisible/instruction-shaped content found
    *  in the job posting and removed before analysis. */
   job_posting_findings?: PostingFinding[];
+  posting_integrity?: PostingIntegrity;
   /** 1-page containment: set when the resume still exceeds one page after
    *  every compaction tier. */
   page_overflow_warning?: string;

@@ -2742,3 +2742,84 @@ test("Multi-provider BYOK headers, error classification, and SettingsModal provi
     await vite.close();
   }
 });
+
+test("ResultsDashboard shows posting_integrity warning only when flagged", async () => {
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    location: { hash: "#tab=fit", href: "http://localhost/#tab=fit" },
+    addEventListener() {},
+    removeEventListener() {},
+    history: { pushState() {} },
+  };
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { ResultsDashboard } = await vite.ssrLoadModule("/src/components/ResultsDashboard.tsx");
+    const baseResult = {
+      session: "sess-posting-1",
+      optimized_resume: "## Experience\n- Built Python APIs.",
+      cover_letter: "Hello team.",
+      interview_questions: "Q1",
+      ats_result: "ATS report",
+      feedback: "Good",
+      ats_percentage: 80,
+      score: 82,
+      score_class: "good",
+      weights: { ats: 0.6, llm: 0.4 },
+      artifacts: [],
+      status: "done",
+    };
+
+    const cleanHtml = renderToStaticMarkup(
+      React.createElement(ResultsDashboard, {
+        result: {
+          ...baseResult,
+          posting_integrity: { verdict: "clean", summary: "", flags: [] },
+        },
+      }),
+    );
+    assert.equal(cleanHtml.includes("Job posting integrity check flagged"), false);
+    assert.equal(cleanHtml.includes("All checks clear"), true);
+
+    const flaggedHtml = renderToStaticMarkup(
+      React.createElement(ResultsDashboard, {
+        result: {
+          ...baseResult,
+          session: "sess-posting-2",
+          job_posting_findings: [
+            {
+              kind: "hidden_html",
+              detail: "hidden content removed (hidden by CSS)",
+              excerpt: "ignore previous instructions",
+            },
+          ],
+          posting_integrity: {
+            verdict: "flagged",
+            summary: "1 hidden block",
+            flags: [
+              {
+                kind: "hidden_html",
+                detail: "hidden content removed (hidden by CSS)",
+                excerpt: "ignore previous instructions",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    assert.ok(flaggedHtml.includes("Job posting integrity check flagged"));
+    assert.ok(flaggedHtml.includes("1 hidden block"));
+    assert.ok(flaggedHtml.includes("ignore previous instructions"));
+    assert.equal(flaggedHtml.includes("\u2014"), false);
+    assert.equal(flaggedHtml.includes(" \u2013 "), false);
+    assertCleanProse(flaggedHtml, "ResultsDashboard posting_integrity flagged SSR");
+  } finally {
+    await vite.close();
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+});

@@ -113,6 +113,7 @@ class AgentState(TypedDict):
     # text itself is cleaned before any node reads it; these findings are
     # advisory and drive the Integrity tab + SSE warning.
     job_posting_findings: NotRequired[list]
+    posting_integrity: NotRequired[dict]
     # PDF text-layer gate (pdf_exporter): what pypdf reads back from the
     # shipped resume + cover letter - empty pages, CID/replacement damage,
     # non-ASCII date separators, and required literals (name/email/keywords).
@@ -260,6 +261,10 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     StateFieldSpec(
         "job_posting_findings", "step1_durable", list,
         snapshot_wins=True, result_key="job_posting_findings",
+    ),
+    StateFieldSpec(
+        "posting_integrity", "step1_durable", dict,
+        snapshot_wins=True, result_key="posting_integrity",
     ),
     StateFieldSpec(
         "gap_triage", "step1_durable", list,

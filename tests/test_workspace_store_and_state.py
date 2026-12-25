@@ -115,7 +115,7 @@ def test_agent_state_schema_and_lifecycle_parity():
         "score_label",
     }
     assert drifted_before <= set(reset.keys())
-    for kept in ("job_description", "resume_text", "gap_triage", "prompt_versions", "resume_theme"):
+    for kept in ("job_description", "resume_text", "gap_triage", "posting_integrity", "prompt_versions", "resume_theme"):
         assert kept not in reset
 
     # Mutable defaults are freshly allocated per call.
@@ -129,6 +129,7 @@ def test_merge_step2_snapshot_and_project_result_fields():
         {"optimized_resume": "Draft", "guardrail_warnings": ["stream-only"]},
         {
             "job_posting_findings": [{"kind": "hidden", "detail": "x"}],
+            "posting_integrity": {"verdict": "flagged", "summary": "1 hidden block", "flags": [{"kind": "hidden", "detail": "x"}]},
             "guardrail_warnings": ["stream-only", "snapshot-accumulated"],
             "prompt_versions": {"improver": "v2"},
             "input_pages": 2,
@@ -138,6 +139,7 @@ def test_merge_step2_snapshot_and_project_result_fields():
     )
     assert merged["guardrail_warnings"] == ["stream-only", "snapshot-accumulated"]
     assert merged["job_posting_findings"] == [{"kind": "hidden", "detail": "x"}]
+    assert merged["posting_integrity"]["verdict"] == "flagged"
     assert merged["prompt_versions"] == {"improver": "v2"}
     assert merged["resume_theme"] == "modern"
 
@@ -145,10 +147,16 @@ def test_merge_step2_snapshot_and_project_result_fields():
     fallback_merged = merge_step2_snapshot({}, {"score": 77, "ats_percentage": 55.0})
     assert fallback_merged["score"] == 77
 
-    projected = project_result_fields({"review_failed": True, "score": 60, "ats_percentage": 60.0})
+    projected = project_result_fields({
+        "review_failed": True,
+        "score": 60,
+        "ats_percentage": 60.0,
+        "posting_integrity": {"verdict": "clean", "summary": "", "flags": []},
+    })
     assert projected["optimized_resume"] == RESULT_PLACEHOLDERS["optimized_resume"]
     assert projected["cover_letter"] == RESULT_PLACEHOLDERS["cover_letter"]
     assert projected["score_label"] == "ATS-only (review unavailable)"
+    assert projected["posting_integrity"] == {"verdict": "clean", "summary": "", "flags": []}
     assert projected["target_pages"] == 1
     assert "resume-pdf" in ARTIFACT_KIND_STATE_KEYS
 

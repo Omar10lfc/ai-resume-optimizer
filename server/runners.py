@@ -50,7 +50,7 @@ from agent.llm_gateway import (
     provider_override,
 )
 from agent.nodes.interview_prep import parse_bullet_talking_points
-from agent.posting_guard import summarize_findings
+from agent.posting_guard import build_posting_integrity, summarize_findings
 from agent.review_intake import (
     parse_gap_items,
     parse_review_decisions,
@@ -321,9 +321,14 @@ def _stream_step1(job_description: str, resume_source: str,
 
         log_rate_limit_metadata(step1_run_id, rate_limits.totals())
         gap_triage = (snapshot.values or {}).get("gap_triage") or []
+        posting_integrity = (
+            (snapshot.values or {}).get("posting_integrity")
+            or build_posting_integrity(posting_findings)
+        )
         yield {"type": "done", "session": session, "missing_skills": missing,
                "gap_items": parse_gap_items(missing),
                "gap_triage": gap_triage,
+               "posting_integrity": posting_integrity,
                "token_usage": usage.totals(),
                "task_usage": usage.task_totals(),
                "rate_limits": rate_limits.totals(),
@@ -348,6 +353,10 @@ def _extract_results(final_state: dict) -> dict:
                 print(f"[Warning] Artifact path does not exist: {path}")
 
     projected = project_result_fields(final_state)
+    if not projected.get("posting_integrity"):
+        projected["posting_integrity"] = build_posting_integrity(
+            projected.get("job_posting_findings")
+        )
     score_val = projected["score"]
     ats_pct = projected["ats_percentage"]
     review_failed = projected["review_failed"]

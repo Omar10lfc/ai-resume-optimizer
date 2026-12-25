@@ -236,13 +236,19 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
     )
     : null;
 
+  const postingFindings = (result.posting_integrity?.flags ??
+    result.job_posting_findings ??
+    []) as PostingFinding[];
+  const postingFlagged =
+    result.posting_integrity?.verdict === "flagged" ||
+    (!result.posting_integrity && postingFindings.length > 0);
   const integrityIssueCount =
     (result.removals ?? []).length +
     (result.declined_requests ?? []).length +
     (result.unevidenced_metrics ?? []).length +
     (result.cover_letter_metrics ?? []).length +
     (result.cover_letter_unevidenced_tools ?? []).length +
-    (result.job_posting_findings ?? []).length +
+    postingFindings.length +
     (result.prompt_prevention_failures ?? []).length +
     proseGuardHits.length +
     pdfChecks.filter((c) => !c.ok).length;
@@ -717,6 +723,23 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         {activeTab === "fit" && (
           <div id="panel-fit" role="tabpanel" aria-labelledby="tab-fit" tabIndex={0}>
             <div className="bg-surface border border-line rounded-lg2 px-5 sm:px-7 py-2 divide-y divide-line">
+              {postingFlagged && (
+                <div role="status" className="py-4">
+                  <div className="p-3.5 rounded-md2 bg-warn-tint border border-warn/25 text-[13px] text-warn space-y-1.5">
+                    <div className="flex items-start gap-2">
+                      <ShieldWarning weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <p className="font-semibold leading-relaxed">
+                        Job posting integrity check flagged{" "}
+                        {result.posting_integrity?.summary || plural(postingFindings.length, "item")}
+                      </p>
+                    </div>
+                    <p className="pl-6 text-ink-2 leading-relaxed">
+                      Hidden or suspicious content was cleaned before analysis. Review the items in Integrity below before trusting unusual requirements.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Section 1: ATS & score breakdown */}
               <details open className="group py-4">
                 <summary className="list-none flex items-center justify-between gap-3 cursor-pointer select-none min-h-9">
@@ -1309,14 +1332,14 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     </div>
                   )}
 
-                  {(result.job_posting_findings?.length ?? 0) > 0 && (
+                  {postingFindings.length > 0 && (
                     <div className="space-y-1.5">
                       <h2 className="text-[14px] font-semibold text-ink">Job posting findings</h2>
                       <p className="text-[13px] text-ink-2">
-                        Hidden text removed from the posting before analysis:
+                        Hidden or suspicious content cleaned or flagged before analysis:
                       </p>
                       <ul className="list-disc pl-5 space-y-1">
-                        {result.job_posting_findings!.map((finding, i) => (
+                        {postingFindings.map((finding, i) => (
                           <li key={`pf-${i}`} className="text-[13px] text-warn leading-relaxed [overflow-wrap:anywhere]">
                             <span className="font-semibold">{POSTING_KIND_LABELS[finding.kind] ?? finding.kind}</span>
                             {": "}{sanitizeUiText(finding.detail)}

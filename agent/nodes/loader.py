@@ -6,7 +6,7 @@ import zipfile
 from ..config import OUTPUT_ROOT, MAX_JOB_CHARS, MAX_RESUME_CHARS
 from ..state import AgentState
 from ..helpers import _safe_print, _safe_truncate
-from ..posting_guard import scan_posting
+from ..posting_guard import build_posting_integrity, scan_posting
 from ..tracing import register_known_name, candidate_name_hint
 from ..url_fetch import (
     _fetch_job_description,
@@ -91,6 +91,7 @@ def loader_node(state: AgentState):
         "job_text": job_content,
         "resume_text": resume_content,
         "job_posting_findings": posting["findings"],
+        "posting_integrity": build_posting_integrity(posting["findings"]),
         "input_pages": input_pages,
         "target_pages": target_pages,
         "request_id": request_id,

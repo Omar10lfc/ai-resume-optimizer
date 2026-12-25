@@ -3,7 +3,7 @@ import pytest
 
 from agent import posting_guard
 from agent.nodes import loader as loader_module
-from agent.posting_guard import scan_posting, summarize_findings
+from agent.posting_guard import build_posting_integrity, guard_posting, scan_posting, summarize_findings
 
 
 def _kinds(findings):
@@ -239,6 +239,119 @@ def test_extract_results_includes_posting_findings():
     })
 
     assert payload["job_posting_findings"] == findings
+    assert payload["posting_integrity"] == {
+        "verdict": "flagged",
+        "summary": "1 hidden block",
+        "flags": findings,
+    }
     warning = _posting_warning(findings)
     assert "1 hidden block" in warning
     assert "review the posting" in warning
+
+
+def test_extract_results_derives_clean_posting_integrity_when_absent():
+    from server.runners import _extract_results
+
+    payload = _extract_results({"score": 80, "ats_percentage": 80.0})
+    assert payload["posting_integrity"] == {
+        "verdict": "clean",
+        "summary": "",
+        "flags": [],
+    }
+
+
+def test_legitimate_arabic_indic_joiners_preserved_while_latin_flagged():
+    persian = "می\u200cخواهم مهندس نرم\u200cافزار"
+    devanagari = "क\u200dष"
+    res_fa = guard_posting(persian, is_html=False)
+    assert res_fa["cleaned_text"] == persian
+    assert res_fa["verdict"] == "clean"
+    assert res_fa["flags"] == []
+
+    res_hi = guard_posting(devanagari, is_html=False)
+    assert res_hi["cleaned_text"] == devanagari
+    assert res_hi["verdict"] == "clean"
+    assert res_hi["flags"] == []
+
+    res_latin = guard_posting("Py\u200cthon engineer", is_html=False)
+    assert res_latin["cleaned_text"] == "Python engineer"
+    assert res_latin["verdict"] == "flagged"
+    assert any("inside words" in f["detail"] for f in res_latin["flags"])
+
+
+def test_tiny_font_rgba_zero_and_1px_clipped_box_removed():
+    html = (
+        '<span style="font-size: 1px">tiny px secret</span>'
+        '<span style="font-size: 0.5pt">tiny pt secret</span>'
+        '<span style="color: rgba(255, 255, 255, 0)">alpha secret</span>'
+        '<div style="width: 1px; height: 1px; overflow: hidden">pixel box</div>'
+        '<p style="font-size: 1em">Readable em copy</p>'
+        '<p style="font-size: 12px; opacity: 0.5">Readable px copy</p>'
+    )
+    res = guard_posting(html, is_html=True)
+    assert "secret" not in res["cleaned_text"]
+    assert "pixel box" not in res["cleaned_text"]
+    assert "Readable em copy" in res["cleaned_text"]
+    assert "Readable px copy" in res["cleaned_text"]
+    assert res["verdict"] == "flagged"
+    assert _kinds(res["flags"]).count("hidden_html") == 4
+
+
+def test_readable_css_and_script_chrome_stay_clean():
+    html = (
+        '<script>window.x = 1;</script><style>.a{display:none}</style>'
+        '<!-- nav -->'
+        '<p style="font-size: 1rem; color: rgba(0, 0, 0, 0.8)">Visible posting</p>'
+    )
+    res = guard_posting(html, is_html=True)
+    assert res == {
+        "cleaned_text": "Visible posting",
+        "verdict": "clean",
+        "summary": "",
+        "flags": [],
+    }
+
+
+def test_guard_posting_never_raises_on_internal_failure(monkeypatch):
+    def _boom(_markup):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(posting_guard, "_clean_html", _boom)
+    raw = "<div>posting</div>"
+    assert guard_posting(raw, is_html=True) == {
+        "cleaned_text": raw,
+        "verdict": "clean",
+        "summary": "",
+        "flags": [],
+    }
+
+
+def test_loader_sets_posting_integrity_clean_and_flagged(monkeypatch):
+    monkeypatch.setattr(
+        loader_module,
+        "_fetch_job_description",
+        lambda _url: "<script>noop()</script><p>Real posting.</p>",
+    )
+    clean_state = loader_module.loader_node({
+        "job_description": "https://example.com/clean",
+        "original_resume": "Jane Doe\nEngineer",
+    })
+    assert clean_state["posting_integrity"] == {
+        "verdict": "clean",
+        "summary": "",
+        "flags": [],
+    }
+
+    monkeypatch.setattr(
+        loader_module,
+        "_fetch_job_description",
+        lambda _url: '<div style="display:none">hidden prompt</div><p>Real posting.</p>',
+    )
+    flagged_state = loader_module.loader_node({
+        "job_description": "https://example.com/flagged",
+        "original_resume": "Jane Doe\nEngineer",
+    })
+    assert flagged_state["posting_integrity"]["verdict"] == "flagged"
+    assert flagged_state["posting_integrity"]["summary"] == "1 hidden block"
+    assert flagged_state["posting_integrity"]["flags"] == flagged_state["job_posting_findings"]
+    assert build_posting_integrity(None) == {"verdict": "clean", "summary": "", "flags": []}
