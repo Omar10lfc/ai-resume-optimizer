@@ -23,6 +23,7 @@ What you can do
 - Craft your application: export a tailored one-page PDF, DOCX, and editable LaTeX resume, generate a short cover letter, and inspect the authorship provenance view to see what changed and why.
 - Track your Journey: save application chapters across stages, spot recurring field gaps across roles, re-download past PDFs, and open an interview pocket card with tailored talking points and STAR stories.
 - Reuse your Vault: save Proof Vault stories once and pull matching examples into future applications.
+- Draft application form answers: click **"Scan form questions"** on Greenhouse, Lever, Ashby, Workday, or LinkedIn forms to spot knockout questions (years, degree, visa, salary floor) and copy draft-only answers grounded in your active chapter and Proof Vault. Canto never auto-fills or submits forms.
 
 Privacy and control
 - Your saved resume draft, notes, captured posting, and settings stay stored locally in your browser.

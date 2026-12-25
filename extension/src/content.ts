@@ -1,4 +1,5 @@
 import { scrapeCurrentPage, type ScrapedJob } from "./sites";
+import { scanApplicationForm } from "./formScanner";
 
 const CONTAINER_ID = "canto-trigger-container";
 const BUTTON_ID = "canto-trigger-btn";
@@ -234,4 +235,13 @@ if (document.body) {
     scheduleSpaUrlCheck(450);
   });
   observer.observe(document.body, { childList: true, subtree: true });
+}
+
+if (typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (sender?.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return;
+    if (!message || typeof message !== "object") return;
+    if ((message as { type?: unknown }).type !== "SCAN_FORM_QUESTIONS") return;
+    sendResponse(scanApplicationForm());
+  });
 }

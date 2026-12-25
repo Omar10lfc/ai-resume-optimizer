@@ -213,3 +213,49 @@ def test_store_docs_reflect_multi_provider_byok_and_visible_text_capture():
     for token in ("Gemini", "Ollama"):
         assert token in listing, token
     assert scan_prohibited_terms(listing) == []
+
+
+def test_form_helper_is_draft_only_click_only_and_disclosed():
+    manifest = _manifest()
+    assert set(manifest.get("permissions", [])) == {"sidePanel", "storage"}
+    host = manifest.get("host_permissions", [])
+    assert not any("https://*/*" in p or "http://*/*" in p for p in host)
+
+    scanner_ts = (ROOT / "extension" / "src" / "formScanner.ts").read_text(
+        encoding="utf-8"
+    )
+    content_ts = (ROOT / "extension" / "src" / "content.ts").read_text(
+        encoding="utf-8"
+    )
+    background_ts = (ROOT / "extension" / "src" / "background.ts").read_text(
+        encoding="utf-8"
+    )
+
+    assert "SCAN_FORM_QUESTIONS" in content_ts
+    assert "sender?.id" in content_ts or "sender.id" in content_ts
+    assert "REQUEST_FORM_SCAN" in background_ts
+    assert "SCAN_FORM_QUESTIONS" in background_ts
+    assert "sender.id" in background_ts
+
+    for name, src in (
+        ("formScanner.ts", scanner_ts),
+        ("content.ts", content_ts),
+        ("background.ts", background_ts),
+    ):
+        for forbidden in (".submit(", ".value =", ".checked =", ".selectedIndex ="):
+            assert forbidden not in src, f"{name} must stay draft-only (found {forbidden})"
+
+    privacy = (ROOT / "extension" / "store" / "privacy_policy.md").read_text(
+        encoding="utf-8"
+    )
+    listing = (ROOT / "extension" / "store" / "listing.md").read_text(
+        encoding="utf-8"
+    )
+    for token in ("Scan form questions", "draft", "auto-fill"):
+        assert token.lower() in privacy.lower(), f"privacy missing {token}"
+    assert "Scan form questions" in listing or "application form questions" in listing.lower()
+    assert "draft" in listing.lower()
+    for doc_name, doc in (("privacy_policy.md", privacy), ("listing.md", listing)):
+        assert "\u2014" not in doc, doc_name
+        assert " \u2013 " not in doc, doc_name
+        assert scan_prohibited_terms(doc) == [], doc_name

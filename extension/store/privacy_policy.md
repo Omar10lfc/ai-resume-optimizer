@@ -33,8 +33,10 @@ Nothing is stored on developer-operated servers by the extension itself. Applica
 - `http://localhost/*` and `http://127.0.0.1/*`: lets the extension reach your default local backend on any port without a permission prompt.
 - Optional `https://*/*` and `http://*/*`: requested at runtime only when you save a non-local cloud backend URL in Settings. The extension installs without blanket host access.
 
-## Job board scraping
-The content script checks whether a supported posting is open so it can offer the "Craft in Canto" button, and extracts the visible job title, company, location (when present), description, and URL only when you click the button. Hidden page elements (such as `hidden`, `aria-hidden`, or CSS-hidden blocks) are excluded so only visible posting text is captured. It does not scrape in the background, collect browsing history, or transmit page content anywhere except your configured backend.
+## Job board scraping and form helper
+The content script checks whether a supported posting is open so it can offer the "Craft in Canto" button, and extracts the visible job title, company, location (when present), description, and URL only when you click the button. Hidden page elements (such as `hidden`, `aria-hidden`, or CSS-hidden blocks) are excluded so only visible posting text is captured.
+
+On Greenhouse, Lever, Ashby, Workday, and LinkedIn application pages, clicking **"Scan form questions"** inside the side panel reads visible form question labels on that click only. Hidden labels, password, file, hidden, submit, SSN, card, and CAPTCHA or anti-bot fields are skipped. Scanned questions are held in memory in the side panel to draft copy-ready answers from your active chapter and local Proof Vault; they are not saved to extension storage or sent to remote servers, and Canto never auto-fills or submits any form field. It does not scrape in the background, collect browsing history, or transmit page content anywhere except your configured backend.
 
 ## Changes to this policy
 If Canto changes what it stores, transmits, or requests in permissions, we will update this policy in the repository and update the "Last updated" date above before publishing a new version.

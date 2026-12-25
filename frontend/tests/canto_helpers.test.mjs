@@ -3071,3 +3071,136 @@ test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and Huma
     await vite.close();
   }
 });
+
+test("Task V2.2-2: classifyKnockoutQuestion, draftFormAnswers, and FormHelperPanel SSR", async () => {
+  const { classifyKnockoutQuestion, draftFormAnswers } = await import("../src/lib/formHelper.ts");
+
+  assert.equal(classifyKnockoutQuestion("How many years of Python experience do you have?"), "years");
+  assert.equal(classifyKnockoutQuestion("Highest degree completed"), "degree");
+  assert.equal(classifyKnockoutQuestion("Will you require visa sponsorship?"), "visa");
+  assert.equal(classifyKnockoutQuestion("What are your salary expectations?"), "salary");
+  assert.equal(classifyKnockoutQuestion("Why do you want to join Acme?"), null);
+
+  const resumeText = [
+    "# Omar Example",
+    "## Experience",
+    "- Built FastAPI services handling 12k req/s with Redis caching for 3 years.",
+    "- Cut CI build times by 40% across 8 Python repos.",
+    "## Education",
+    "B.Sc. in Computer Engineering, Alexandria University",
+  ].join("\n");
+  const coverLetter = "I am excited to join Acme because your reliability team builds pragmatic backend systems.\n\nHappy to discuss my FastAPI work.";
+  const vaultItems = [
+    {
+      id: 1,
+      title: "FastAPI scaling",
+      story: "Led a FastAPI and Redis read-through cache rollout that cut p95 latency by 42%.",
+      skills: ["FastAPI", "Redis"],
+      source_app_id: null,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    },
+  ];
+
+  const questions = [
+    { id: "q1", label: "Describe your FastAPI scaling work", fieldKind: "text", required: true },
+    { id: "q2", label: "How many years of Python experience do you have?", fieldKind: "text", required: true },
+    { id: "q3", label: "Highest degree completed", fieldKind: "select", required: true },
+    { id: "q4", label: "Will you require visa sponsorship?", fieldKind: "choice", required: true },
+    { id: "q5", label: "What are your salary expectations?", fieldKind: "text", required: true },
+    { id: "q6", label: "Why do you want to join Acme?", fieldKind: "text", required: false },
+    { id: "q7", label: "Share a favorite hobby outside engineering", fieldKind: "text", required: false },
+  ];
+
+  const drafted = draftFormAnswers(questions, {
+    resumeText,
+    coverLetter,
+    vaultItems,
+    roleTitle: "Backend Engineer",
+  });
+  assert.equal(drafted.length, 7);
+
+  // Proof Vault preferred over resume bullets
+  assert.match(drafted[0].draft, /42%/);
+  assert.match(drafted[0].source, /Proof Vault/);
+  assert.equal(drafted[0].needsUserInput, false);
+
+  // Years grounded from resume bullet without inventing counts
+  assert.equal(drafted[1].knockout, "years");
+  assert.match(drafted[1].draft, /3 years|Python/i);
+
+  // Degree grounded verbatim from Education line, select marked manualOnly
+  assert.equal(drafted[2].knockout, "degree");
+  assert.equal(drafted[2].manualOnly, true);
+  assert.match(drafted[2].draft, /B\.Sc\. in Computer Engineering/);
+
+  // Visa and salary MUST NEVER fabricate answers
+  assert.equal(drafted[3].knockout, "visa");
+  assert.equal(drafted[3].manualOnly, true);
+  assert.equal(drafted[3].draft, "");
+  assert.equal(drafted[3].needsUserInput, true);
+
+  assert.equal(drafted[4].knockout, "salary");
+  assert.equal(drafted[4].draft, "");
+  assert.equal(drafted[4].needsUserInput, true);
+
+  // Motivation uses cover letter
+  assert.match(drafted[5].draft, /excited to join Acme/);
+  assert.equal(drafted[5].source, "Active cover letter");
+
+  // Unmatched leaves draft empty
+  assert.equal(drafted[6].draft, "");
+  assert.equal(drafted[6].needsUserInput, true);
+
+  // Missing degree line leaves draft empty and asks for user input
+  const noEdu = draftFormAnswers(
+    [{ id: "d1", label: "Highest degree completed", fieldKind: "text", required: true }],
+    { resumeText: "- Built REST APIs.", coverLetter: "", vaultItems: [] },
+  );
+  assert.equal(noEdu[0].draft, "");
+  assert.equal(noEdu[0].needsUserInput, true);
+
+  // App.tsx must lazy-load FormHelperPanel and gate it on isExtension()
+  const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+  assert.match(appSrc, /const\s+FormHelperPanel\s*=\s*lazy\(\(\)\s*=>/);
+  assert.match(appSrc, /isExtension\(\)\s*&&/);
+
+  // SSR render FormHelperPanel with initialScanResult
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { FormHelperPanel } = await vite.ssrLoadModule("/src/components/FormHelperPanel.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(FormHelperPanel, {
+        resumeText,
+        coverLetter,
+        roleTitle: "Backend Engineer",
+        initialVaultItems: vaultItems,
+        initialScanResult: {
+          ok: true,
+          site: "Greenhouse",
+          url: "https://boards.greenhouse.io/acme/jobs/1",
+          questions,
+        },
+      }),
+    );
+    assert.ok(html.includes("Scan form questions"));
+    assert.ok(html.includes("Draft only"));
+    assert.ok(html.includes("Years"));
+    assert.ok(html.includes("Degree"));
+    assert.ok(html.includes("Visa"));
+    assert.ok(html.includes("Salary floor"));
+    assert.ok(html.includes("Manual selection"));
+    assert.ok(html.includes("Copy draft"));
+    assert.ok(html.includes('aria-label="Copy draft for Describe your FastAPI scaling work"'));
+    assert.equal(html.includes("\u2014"), false);
+    assert.equal(html.includes(" \u2013 "), false);
+    assertCleanProse(html, "FormHelperPanel SSR");
+  } finally {
+    await vite.close();
+  }
+});

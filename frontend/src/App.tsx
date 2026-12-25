@@ -66,6 +66,9 @@ const ResultsDashboard = lazy(() =>
 const Onboarding = lazy(() =>
   import("./components/Onboarding").then((m) => ({ default: m.Onboarding })),
 );
+const FormHelperPanel = lazy(() =>
+  import("./components/FormHelperPanel").then((m) => ({ default: m.FormHelperPanel })),
+);
 const JourneyView = lazy(() => import("./components/JourneyView"));
 const VaultView = lazy(() => import("./components/VaultView"));
 const SettingsModal = lazy(() =>
@@ -1326,6 +1329,16 @@ export function App() {
                     />
                   </Suspense>
                 </div>
+              )}
+
+              {isExtension() && (
+                <Suspense fallback={null}>
+                  <FormHelperPanel
+                    resumeText={result?.optimized_resume || resumeText}
+                    coverLetter={result?.cover_letter || ""}
+                    roleTitle={jobMeta?.title?.trim() || savedChapterTitle || ""}
+                  />
+                </Suspense>
               )}
           </div>
 

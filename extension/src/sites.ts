@@ -137,7 +137,7 @@ function isHiddenByComputedStyle(elem: Element): boolean {
   return false;
 }
 
-function isHiddenElement(elem: Element): boolean {
+export function isHiddenElement(elem: Element): boolean {
   const tag = (elem.tagName || "").toUpperCase();
   if (tag && DROP_TAGS.has(tag)) return true;
   if ((elem as { hidden?: unknown }).hidden === true) return true;

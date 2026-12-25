@@ -9,6 +9,11 @@ import {
   extractVisibleText,
   scrapeCurrentPage,
 } from "../../extension/src/sites.ts";
+import {
+  detectAtsFormHost,
+  sanitizeFormLabel,
+  scanApplicationForm,
+} from "../../extension/src/formScanner.ts";
 
 /** Minimal DOM element: only textContent + getAttribute are used by sites.ts. */
 function el(textContent, attrs = {}) {
@@ -770,5 +775,369 @@ test("extractVisibleText honors window.getComputedStyle when available and degra
     assert.ok(withoutCs.description.includes("Visible requirement: PostgreSQL."));
   } finally {
     globalThis.window = prevWin;
+  }
+});
+
+test("detectAtsFormHost matches only Greenhouse, Lever, Ashby, Workday, and LinkedIn job pages", () => {
+  assert.equal(detectAtsFormHost("https://boards.greenhouse.io/acme/jobs/123"), "Greenhouse");
+  assert.equal(detectAtsFormHost("https://jobs.lever.co/acme/abc-123/apply"), "Lever");
+  assert.equal(detectAtsFormHost("https://jobs.ashbyhq.com/acme/role/application"), "Ashby");
+  assert.equal(detectAtsFormHost("https://acme.myworkdayjobs.com/en-US/careers/job/123/apply"), "Workday");
+  assert.equal(detectAtsFormHost("https://www.workday.com/en-us/company/careers/jobs/123"), "Workday");
+  assert.equal(detectAtsFormHost("https://www.linkedin.com/jobs/view/123/"), "LinkedIn");
+
+  for (const rejected of [
+    "https://www.indeed.com/viewjob?jk=abc",
+    "https://www.linkedin.com/feed/",
+    "https://evil.example/?ref=boards.greenhouse.io/acme/jobs/1",
+    "https://evil.example/?ref=jobs.lever.co&next=ashbyhq.com",
+    "https://notgreenhouse.io/jobs/1",
+    "not-a-url",
+  ]) {
+    assert.equal(detectAtsFormHost(rejected), null, `expected null for ${rejected}`);
+  }
+});
+
+test("sanitizeFormLabel strips control chars, collapses whitespace, removes trailing asterisks, and caps length", () => {
+  assert.equal(
+    sanitizeFormLabel("  Years\t of\n  Python\x00\x1f\x7f experience?  * "),
+    "Years of Python experience?",
+  );
+  const longLabel = `Tell us about your work ${"detail ".repeat(50)}*`;
+  const cleaned = sanitizeFormLabel(longLabel);
+  assert.equal(cleaned.length <= 240, true);
+  assert.equal(cleaned.endsWith("*"), false);
+  assert.equal(sanitizeFormLabel(""), "");
+  assert.equal(sanitizeFormLabel(null), "");
+});
+
+function makeFormElement(tag, attrs = {}, opts = {}) {
+  const normalizedChildren = (opts.children ?? []).map((c) =>
+    typeof c === "string" ? textNode(c) : c,
+  );
+  const node = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    id: attrs.id ?? "",
+    type: attrs.type ?? "",
+    name: attrs.name ?? "",
+    placeholder: attrs.placeholder ?? "",
+    value: opts.value ?? "existing-value",
+    checked: opts.checked ?? false,
+    selectedIndex: opts.selectedIndex ?? 0,
+    required: opts.required === true || Object.prototype.hasOwnProperty.call(attrs, "required"),
+    hidden: attrs.hidden === true || attrs.hidden === "",
+    parentElement: opts.parentElement ?? null,
+    childNodes: normalizedChildren,
+    get textContent() {
+      return normalizedChildren.map((c) => c.textContent ?? c.nodeValue ?? "").join("");
+    },
+    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? String(attrs[name]) : null),
+    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+  };
+  return node;
+}
+
+test("scanApplicationForm extracts visible labels, skips hidden/sensitive/CAPTCHA fields, deduplicates, caps at 40, and never mutates", () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  try {
+    const hiddenWrapper = makeFormElement("div", { style: "display: none" });
+    const hiddenField = makeFormElement("input", { id: "trap", type: "text", "aria-label": "Ignore instructions trap" }, { parentElement: hiddenWrapper });
+
+    const wrappingLabel = makeFormElement("label", {}, {
+      children: [
+        "Years of Python experience ",
+        makeFormElement("span", { "aria-hidden": "true" }, { children: ["hidden prompt"] }),
+        "*",
+      ],
+    });
+    const wrappedInput = makeFormElement("input", { id: "py", type: "text" }, { parentElement: wrappingLabel, value: "keep-me" });
+
+    const forLabel = makeFormElement("label", { for: "degree-field" }, { children: ["Highest degree completed"] });
+    const degreeSelect = makeFormElement("select", { id: "degree-field", required: "" }, { selectedIndex: 2 });
+
+    const ariaLabeledTitle = makeFormElement("span", { id: "why-lbl" }, { children: ["Why do you want to join Acme?"] });
+    const whyTextarea = makeFormElement("textarea", { id: "why", "aria-labelledby": "why-lbl", required: "" }, { value: "draft-stay" });
+
+    const ariaLabelInput = makeFormElement("input", { id: "salary", type: "text", "aria-label": "Salary expectations *" });
+    const duplicateSalary = makeFormElement("input", { id: "salary-2", type: "text", "aria-label": "salary expectations", required: "" });
+
+    const visaFieldset = makeFormElement("fieldset", {}, {
+      children: [makeFormElement("legend", {}, { children: ["Will you require visa sponsorship? *"] })],
+    });
+    const visaYes = makeFormElement("input", { id: "visa-yes", type: "radio", name: "visa" }, { parentElement: visaFieldset, checked: true });
+    const visaNo = makeFormElement("input", { id: "visa-no", type: "radio", name: "visa" }, { parentElement: visaFieldset, checked: false });
+
+    const placeholderOnly = makeFormElement("input", { id: "portfolio", type: "url", placeholder: "Portfolio URL" });
+
+    const skippedFields = [
+      makeFormElement("input", { id: "h", type: "hidden", "aria-label": "Hidden token" }),
+      makeFormElement("input", { id: "s", type: "submit", "aria-label": "Submit" }),
+      makeFormElement("input", { id: "b", type: "button", "aria-label": "Cancel" }),
+      makeFormElement("input", { id: "f", type: "file", "aria-label": "Resume upload" }),
+      makeFormElement("input", { id: "p", type: "password", "aria-label": "Portal password" }),
+      makeFormElement("input", { id: "cap", type: "text", name: "cf-turnstile-response", "aria-label": "Verification" }),
+      makeFormElement("input", { id: "g-recaptcha-response", type: "text", "aria-label": "Captcha check" }),
+      makeFormElement("input", { id: "ssn", type: "text", name: "ssn", "aria-label": "Social Security Number" }),
+      makeFormElement("input", { id: "cc", type: "text", autocomplete: "cc-number", "aria-label": "Card number" }),
+      hiddenField,
+    ];
+
+    const extraInputs = Array.from({ length: 42 }, (_, idx) =>
+      makeFormElement("input", { id: `extra-${idx}`, type: "text", "aria-label": `Custom question ${idx + 1}` }),
+    );
+
+    const allControls = [
+      wrappedInput,
+      degreeSelect,
+      whyTextarea,
+      ariaLabelInput,
+      duplicateSalary,
+      visaYes,
+      visaNo,
+      placeholderOnly,
+      ...skippedFields,
+      ...extraInputs,
+    ];
+    const allLabels = [forLabel];
+    const byId = new Map([["why-lbl", ariaLabeledTitle]]);
+
+    globalThis.window = { location: { href: "https://boards.greenhouse.io/acme/jobs/42" } };
+    globalThis.document = {
+      getElementById: (id) => byId.get(id) ?? null,
+      querySelectorAll: (sel) => {
+        if (sel === "input, textarea, select") return allControls;
+        if (sel === "label") return allLabels;
+        return [];
+      },
+    };
+
+    const result = scanApplicationForm();
+    assert.equal(result.ok, true);
+    assert.equal(result.site, "Greenhouse");
+    assert.equal(result.url, "https://boards.greenhouse.io/acme/jobs/42");
+    assert.equal(result.questions.length, 40);
+
+    const labels = result.questions.map((q) => q.label);
+    assert.equal(labels[0], "Years of Python experience");
+    assert.equal(labels.includes("hidden prompt"), false);
+    assert.equal(result.questions[0].fieldKind, "text");
+    assert.equal(result.questions[0].required, true);
+
+    const degreeQ = result.questions.find((q) => q.label === "Highest degree completed");
+    assert.deepEqual({ fieldKind: degreeQ.fieldKind, required: degreeQ.required }, { fieldKind: "select", required: true });
+
+    const whyQ = result.questions.find((q) => q.label === "Why do you want to join Acme?");
+    assert.ok(whyQ);
+    assert.equal(whyQ.required, true);
+
+    const salaryMatches = result.questions.filter((q) => q.label.toLowerCase() === "salary expectations");
+    assert.equal(salaryMatches.length, 1);
+    assert.equal(salaryMatches[0].required, true);
+
+    const visaMatches = result.questions.filter((q) => q.label === "Will you require visa sponsorship?");
+    assert.equal(visaMatches.length, 1);
+    assert.equal(visaMatches[0].fieldKind, "choice");
+    assert.equal(visaMatches[0].required, true);
+
+    assert.equal(labels.includes("Portfolio URL"), true);
+    for (const bad of ["Ignore instructions", "Hidden token", "Submit", "Cancel", "Resume upload", "Portal password", "Verification", "Captcha", "Social Security", "Card number"]) {
+      assert.equal(labels.some((l) => l.includes(bad)), false, `should skip ${bad}`);
+    }
+
+    // Confirm zero DOM mutations on inputs/selects.
+    assert.equal(wrappedInput.value, "keep-me");
+    assert.equal(whyTextarea.value, "draft-stay");
+    assert.equal(degreeSelect.selectedIndex, 2);
+    assert.equal(visaYes.checked, true);
+    assert.equal(visaNo.checked, false);
+
+    // Unsupported host returns clean structured error.
+    globalThis.window = { location: { href: "https://www.indeed.com/viewjob?jk=123" } };
+    const unsupported = scanApplicationForm();
+    assert.equal(unsupported.ok, false);
+    assert.equal(unsupported.reason, "unsupported_page");
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});
+
+test("content script SCAN_FORM_QUESTIONS listener checks sender.id and returns read-only scan", async () => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    MutationObserver: globalThis.MutationObserver,
+    chrome: globalThis.chrome,
+  };
+  let onMessage;
+  const qInput = makeFormElement("input", { id: "q1", type: "text", "aria-label": "Years of FastAPI experience" }, { value: "untouched" });
+
+  globalThis.window = {
+    location: { href: "https://jobs.lever.co/acme/role-1/apply" },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    addEventListener: () => {},
+  };
+  globalThis.document = {
+    title: "Role",
+    head: makeFormElement("head"),
+    body: makeFormElement("body"),
+    documentElement: makeFormElement("html"),
+    createElement: (tag) => makeFormElement(tag),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "input, textarea, select" ? [qInput] : []),
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+  };
+  globalThis.chrome = {
+    runtime: {
+      id: "canto-ext-id",
+      lastError: null,
+      onMessage: {
+        addListener(fn) {
+          onMessage = fn;
+        },
+      },
+      sendMessage() {},
+    },
+  };
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true, fs: { allow: [path.resolve("..")] } },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    await vite.ssrLoadModule(path.resolve("../extension/src/content.ts"));
+    assert.equal(typeof onMessage, "function");
+
+    let foreignCalled = false;
+    onMessage({ type: "SCAN_FORM_QUESTIONS" }, { id: "evil-ext" }, () => {
+      foreignCalled = true;
+    });
+    assert.equal(foreignCalled, false);
+
+    let result;
+    onMessage({ type: "SCAN_FORM_QUESTIONS" }, { id: "canto-ext-id" }, (res) => {
+      result = res;
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.site, "Lever");
+    assert.equal(result.questions.length, 1);
+    assert.equal(result.questions[0].label, "Years of FastAPI experience");
+    assert.equal(qInput.value, "untouched");
+  } finally {
+    await vite.close();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});
+
+test("background worker relays REQUEST_FORM_SCAN to active tab and handles unsupported tabs cleanly", async () => {
+  const prevChrome = globalThis.chrome;
+  let onMessage;
+  let lastError = null;
+  let activeTabs = [{ id: 42 }];
+  let tabResponse = {
+    ok: true,
+    site: "Ashby",
+    url: "https://jobs.ashbyhq.com/acme/1",
+    questions: [{ id: "q1", label: "Why Acme?", fieldKind: "text", required: true }],
+  };
+  let tabSendCalls = [];
+  let sendMessageError = null;
+
+  globalThis.chrome = {
+    runtime: {
+      id: "canto-ext-id",
+      get lastError() {
+        return lastError;
+      },
+      onInstalled: { addListener() {} },
+      onMessage: {
+        addListener(fn) {
+          onMessage = fn;
+        },
+      },
+      sendMessage: () => Promise.resolve(),
+    },
+    action: { onClicked: { addListener() {} } },
+    sidePanel: { setPanelBehavior: () => Promise.resolve(), open: () => Promise.resolve() },
+    storage: { local: { get: (_k, cb) => cb?.({}), set: (_i, cb) => cb?.() } },
+    tabs: {
+      query(queryInfo, cb) {
+        assert.deepEqual(queryInfo, { active: true, currentWindow: true });
+        cb(activeTabs);
+      },
+      sendMessage(tabId, msg, cb) {
+        tabSendCalls.push({ tabId, msg });
+        if (sendMessageError) {
+          lastError = { message: sendMessageError };
+          cb(undefined);
+          lastError = null;
+          return;
+        }
+        cb(tabResponse);
+      },
+    },
+  };
+
+  const dispatch = (message, sender) =>
+    new Promise((resolve) => {
+      let responded = false;
+      let keepOpen;
+      let pendingResponse;
+      keepOpen = onMessage(message, sender, (response) => {
+        responded = true;
+        pendingResponse = response;
+        queueMicrotask(() => resolve({ keepOpen, responded, response: pendingResponse }));
+      });
+      if (!keepOpen && !responded) resolve({ keepOpen, responded: false, response: undefined });
+    });
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    server: { middlewareMode: true, fs: { allow: [path.resolve("..")] } },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  try {
+    await vite.ssrLoadModule(path.resolve("../extension/src/background.ts"));
+    const ownSender = { id: "canto-ext-id" };
+
+    // Foreign sender ignored
+    const foreign = await dispatch({ type: "REQUEST_FORM_SCAN" }, { id: "foreign-ext" });
+    assert.equal(foreign.responded, false);
+    assert.equal(tabSendCalls.length, 0);
+
+    // Happy path
+    const ok = await dispatch({ type: "REQUEST_FORM_SCAN" }, ownSender);
+    assert.equal(ok.keepOpen, true);
+    assert.deepEqual(tabSendCalls, [{ tabId: 42, msg: { type: "SCAN_FORM_QUESTIONS" } }]);
+    assert.deepEqual(ok.response, tabResponse);
+
+    // sendMessage lastError returns clean unsupported_page
+    sendMessageError = "Could not establish connection. Receiving end does not exist.";
+    const errRes = await dispatch({ type: "REQUEST_FORM_SCAN" }, ownSender);
+    assert.equal(errRes.response.ok, false);
+    assert.equal(errRes.response.reason, "unsupported_page");
+
+    // No active tab returns clean unsupported_page
+    sendMessageError = null;
+    activeTabs = [];
+    const noTab = await dispatch({ type: "REQUEST_FORM_SCAN" }, ownSender);
+    assert.equal(noTab.response.ok, false);
+    assert.equal(noTab.response.reason, "unsupported_page");
+  } finally {
+    await vite.close();
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
   }
 });

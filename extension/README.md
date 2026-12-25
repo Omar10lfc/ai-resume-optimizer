@@ -10,7 +10,8 @@ extension/
 ├── manifest.json          # MV3 spec (sidePanel, storage, least-privilege host permissions)
 ├── src/
 │   ├── background.ts      # Service worker: side panel lifecycle + message relay
-│   ├── content.ts         # Floating "Craft in Canto" button + page messaging
+│   ├── content.ts         # Floating "Craft in Canto" button + click-only form scan handler
+│   ├── formScanner.ts     # Read-only visible form label scanner (Greenhouse, Lever, Ashby, Workday, LinkedIn)
 │   └── sites.ts           # Per-site CSS selector registry + generic fallback
 ├── index.html / sidepanel.html / background.js / content.js / assets/
 │                          # Build artifacts mirrored from extension/dist (gitignored)
