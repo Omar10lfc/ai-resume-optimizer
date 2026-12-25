@@ -56,7 +56,14 @@ from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST,
 
 from agent import config as agent_config
 from agent import logging_config
-from agent.llm_gateway import check_models_status, check_provider_health
+from agent.llm_gateway import (
+    ProviderOverride,
+    ProviderValidationError,
+    SUPPORTED_CLIENT_PROVIDERS,
+    check_models_status,
+    check_provider_health,
+    validate_client_provider_override,
+)
 from agent.document_export import export_documents
 from agent.review_intake import classify_note_lines, parse_review_decisions
 from agent.state import ARTIFACT_KIND_STATE_KEYS, RESULT_PLACEHOLDERS
@@ -127,8 +134,12 @@ def _load_auth() -> tuple[str, str] | None:
 AUTH_CREDENTIALS = _load_auth()
 
 
-# Header carrying a client's own Groq key (browser-extension BYOK support).
+# Headers carrying client-supplied BYOK credentials and provider selection.
 _CLIENT_GROQ_KEY_HEADER = "X-Groq-Api-Key"
+_CLIENT_LLM_PROVIDER_HEADER = "X-LLM-Provider"
+_CLIENT_LLM_API_KEY_HEADER = "X-LLM-Api-Key"
+_CLIENT_LLM_MODEL_HEADER = "X-LLM-Model"
+_CLIENT_LLM_BASE_URL_HEADER = "X-LLM-Base-Url"
 _IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
 
 _STATUS_DEFAULT_CODES = {
@@ -268,6 +279,30 @@ def _client_groq_key(request: Request) -> str | None:
     # Cap beyond any realistic key length: untrusted input should never reach
     # the LLM client constructor unchecked.
     return key[:512] if key else None
+
+
+def _client_llm_override(request: Request) -> ProviderOverride | None:
+    """Validate optional multi-provider BYOK headers with SSRF allowlisting."""
+    raw_provider = request.headers.get(_CLIENT_LLM_PROVIDER_HEADER)
+    clean_provider = (raw_provider or "").strip().lower()
+    raw_key = request.headers.get(_CLIENT_LLM_API_KEY_HEADER)
+    if not (raw_key or "").strip() and clean_provider in ("", "groq"):
+        raw_key = request.headers.get(_CLIENT_GROQ_KEY_HEADER)
+    raw_model = request.headers.get(_CLIENT_LLM_MODEL_HEADER)
+    raw_base_url = request.headers.get(_CLIENT_LLM_BASE_URL_HEADER)
+    try:
+        return validate_client_provider_override(
+            provider=raw_provider,
+            api_key=raw_key,
+            model=raw_model,
+            base_url=raw_base_url,
+        )
+    except ProviderValidationError as exc:
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            exc.message,
+            code=exc.code,
+        ) from None
 
 
 def _client_license_key(request: Request) -> str | None:
@@ -429,6 +464,11 @@ def _health_with_url_import(payload: dict) -> dict:
             "checkout_url": cfg.checkout_url,
             "organization_id": cfg.organization_id,
             "environment": cfg.environment,
+        },
+        "llm": {
+            "default_provider": agent_config.LLM_PROVIDER,
+            "local_providers_enabled": agent_config.local_llm_providers_allowed(),
+            "supported_providers": list(SUPPORTED_CLIENT_PROVIDERS),
         },
     }
 
@@ -860,11 +900,24 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/health", response_model=HealthResponse)
     def get_health(request: Request) -> dict:
-        # BYOK clients verify THEIR key, not the server's (one cheap /models
-        # call, zero generation tokens).
-        user_key = _client_groq_key(request)
-        if user_key:
-            ok, message = check_models_status(user_key)
+        # BYOK clients verify THEIR key/provider, not the server's (one cheap
+        # /models call, zero generation tokens).
+        override = _client_llm_override(request)
+        if override is not None:
+            if (
+                override.api_key
+                and not override.provider
+                and not override.base_url
+                and not override.model
+            ):
+                ok, message = check_models_status(override.api_key)
+            else:
+                ok, message = check_provider_health(
+                    api_key=override.api_key,
+                    provider=override.provider,
+                    base_url=override.base_url,
+                    model=override.model,
+                )
             return _health_with_url_import({"ok": ok, "message": message})
         health = getattr(request.app.state, "health", None)
         if health is None:
@@ -895,6 +948,7 @@ def create_app() -> FastAPI:
               resume_file: UploadFile | None = File(None),
               session: str = Form("")) -> StreamingResponse:
         idem_key = _parse_idempotency_key(request)
+        llm_override = _client_llm_override(request)
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
@@ -902,13 +956,18 @@ def create_app() -> FastAPI:
         try:
             session = _safeguard_session(session)
             if idem_key:
+                step1_fields: dict[str, Any] = {
+                    "job_description": job_description,
+                    "resume_text": "" if resume_path else resume_text,
+                    "session": session or "",
+                }
+                if llm_override is not None and llm_override.provider:
+                    step1_fields["llm_provider"] = llm_override.provider
+                if llm_override is not None and llm_override.model:
+                    step1_fields["llm_model"] = llm_override.model
                 req_hash = _hash_step_request(
                     "step1",
-                    {
-                        "job_description": job_description,
-                        "resume_text": "" if resume_path else resume_text,
-                        "session": session or "",
-                    },
+                    step1_fields,
                     resume_path,
                 )
                 replay = _claim_or_replay_idempotency(
@@ -917,9 +976,19 @@ def create_app() -> FastAPI:
                 if replay is not None:
                     return replay
                 idem_claimed = True
-            gen = runners.stream_step1(job_description,
-                                       runners.resolve_resume_source(resume_path, resume_text),
-                                       session, groq_api_key=_client_groq_key(request))
+            step1_params = inspect.signature(runners.stream_step1).parameters
+            step1_kwargs: dict[str, Any] = {}
+            if "llm_override" in step1_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in step1_params.values()
+            ):
+                step1_kwargs["llm_override"] = llm_override
+            gen = runners.stream_step1(
+                job_description,
+                runners.resolve_resume_source(resume_path, resume_text),
+                session,
+                groq_api_key=(llm_override.api_key if llm_override else None),
+                **step1_kwargs,
+            )
         except BaseException:
             if idem_claimed and idem_key:
                 default_workspace_store().fail_idempotency_key(
@@ -975,6 +1044,7 @@ def create_app() -> FastAPI:
         # resume_theme (round 14): the resume look (classic | serif | modern);
         # empty = the RESUME_THEME env knob, else the default.
         idem_key = _parse_idempotency_key(request)
+        llm_override = _client_llm_override(request)
         effective_include_diff = (include_diff or include_diff_form or "").strip()
         if effective_include_diff not in ("", "original"):
             raise APIHTTPException(
@@ -1040,6 +1110,10 @@ def create_app() -> FastAPI:
                     step2_hash_fields["vault_item_ids"] = parsed_vault_ids
                 if application_id is not None:
                     step2_hash_fields["application_id"] = application_id
+                if llm_override is not None and llm_override.provider:
+                    step2_hash_fields["llm_provider"] = llm_override.provider
+                if llm_override is not None and llm_override.model:
+                    step2_hash_fields["llm_model"] = llm_override.model
                 req_hash = _hash_step_request(
                     "step2",
                     step2_hash_fields,
@@ -1069,12 +1143,18 @@ def create_app() -> FastAPI:
                 stream_kwargs["vault_item_ids"] = parsed_vault_ids
             if "application_id" in step2_params or accepts_varkw:
                 stream_kwargs["application_id"] = application_id
-            gen = runners.stream_step2(job_description,
-                                       runners.resolve_resume_source(resume_path, resume_text),
-                                       notes, session, groq_api_key=_client_groq_key(request),
-                                       include_original=effective_include_diff == "original",
-                                       resume_theme=resume_theme,
-                                       **stream_kwargs)
+            if "llm_override" in step2_params or accepts_varkw:
+                stream_kwargs["llm_override"] = llm_override
+            gen = runners.stream_step2(
+                job_description,
+                runners.resolve_resume_source(resume_path, resume_text),
+                notes,
+                session,
+                groq_api_key=(llm_override.api_key if llm_override else None),
+                include_original=effective_include_diff == "original",
+                resume_theme=resume_theme,
+                **stream_kwargs,
+            )
         except BaseException:
             if on_trial_released is not None:
                 on_trial_released()

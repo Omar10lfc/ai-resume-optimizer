@@ -46,6 +46,8 @@ ErrorCode = Literal[
     "LICENSE_REQUIRED",
     "LICENSE_INVALID",
     "LICENSE_VERIFICATION_UNAVAILABLE",
+    "INVALID_LLM_PROVIDER",
+    "LLM_BASE_URL_BLOCKED",
 ]
 
 ApplicationStatusFilter = Literal[
@@ -103,6 +105,14 @@ class LicenseHealthSummary(BaseModel):
     environment: Literal["production", "sandbox"]
 
 
+class LlmHealthSummary(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    default_provider: str
+    local_providers_enabled: bool
+    supported_providers: list[str]
+
+
 class HealthResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -111,6 +121,7 @@ class HealthResponse(BaseModel):
     url_import: UrlImportConfig
     limits: EdgeLimits
     license: LicenseHealthSummary | None = None
+    llm: LlmHealthSummary | None = None
 
 
 class LicenseValidateRequest(BaseModel):

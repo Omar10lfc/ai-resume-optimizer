@@ -30,7 +30,8 @@ import {
   type ExtensionSettings,
   type ProviderHealth,
 } from "../api";
-import type { LicenseStatus } from "../types";
+import type { LicenseStatus, LlmProviderId } from "../types";
+import { LLM_PROVIDER_OPTIONS, getProviderOption } from "../lib/llmProviders";
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
 import { useFocusTrap } from "../lib/useFocusTrap";
@@ -81,9 +82,15 @@ const SettingsDialog: FC<{
     appAuthPass: "",
     customGroqKey: "",
     licenseKey: "",
+    llmProvider: "",
+    llmApiKey: "",
+    llmModel: "",
+    llmBaseUrl: "",
   });
+  const [customModelMode, setCustomModelMode] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProviderHealth | null>(null);
+  const [serverLocalAllowed, setServerLocalAllowed] = useState<boolean | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const [licenseBusy, setLicenseBusy] = useState(false);
   const [licenseError, setLicenseError] = useState<string | null>(null);
@@ -115,6 +122,10 @@ const SettingsDialog: FC<{
     void getSettings().then((loaded) => {
       if (!active) return;
       setSettings(loaded);
+      const loadedOpt = getProviderOption(loaded.llmProvider);
+      if (loaded.llmModel && !loadedOpt.models.includes(loaded.llmModel)) {
+        setCustomModelMode(true);
+      }
       licenseKeyRef.current = loaded.licenseKey;
       void fetchLicenseStatus(loaded).then((status) => {
         if (active && status) setLicenseStatus(status);
@@ -153,6 +164,9 @@ const SettingsDialog: FC<{
       const result = await checkProviderHealthWithSettings(settings);
       if (unmountedRef.current) return;
       setTestResult(result);
+      if (result.llm && typeof result.llm.local_providers_enabled === "boolean") {
+        setServerLocalAllowed(result.llm.local_providers_enabled);
+      }
     } finally {
       if (!unmountedRef.current) {
         setTesting(false);
@@ -191,9 +205,55 @@ const SettingsDialog: FC<{
       ? licenseStatus.checkout_url
       : null;
 
+  const activeProvider = getProviderOption(settings.llmProvider);
+  const localDisabledOnServer =
+    activeProvider.isLocal &&
+    (testResult?.llm?.local_providers_enabled === false || serverLocalAllowed === false);
+  const activeKeyValue = settings.llmApiKey ?? settings.customGroqKey;
+  const selectedModelPreset = customModelMode
+    ? "__custom__"
+    : (settings.llmModel && activeProvider.models.includes(settings.llmModel)
+      ? settings.llmModel
+      : "");
+
+  const handleProviderChange = (nextId: LlmProviderId) => {
+    const nextOpt = getProviderOption(nextId);
+    setCustomModelMode(false);
+    setTestResult(null);
+    setSettings((prev) => {
+      const prevId = prev.llmProvider ?? "";
+      const sameGroqFamily =
+        (prevId === "" || prevId === "groq") && (nextId === "" || nextId === "groq");
+      const nextKey = nextOpt.isLocal
+        ? ""
+        : sameGroqFamily
+          ? (prev.llmApiKey ?? prev.customGroqKey)
+          : "";
+      return {
+        ...prev,
+        llmProvider: nextId,
+        llmApiKey: nextKey,
+        customGroqKey: nextId === "" || nextId === "groq" ? nextKey : "",
+        llmModel: "",
+        llmBaseUrl: nextOpt.isLocal ? nextOpt.defaultBaseUrl : "",
+      };
+    });
+  };
+
   const handleSave = async (e: ReactFormEvent) => {
     e.preventDefault();
-    await saveSettings(settings);
+    const prov = settings.llmProvider ?? "";
+    const trimmedKey = (settings.llmApiKey ?? "").trim();
+    const isGroqSlot = prov === "" || prov === "groq";
+    const payload: ExtensionSettings = {
+      ...settings,
+      llmProvider: prov,
+      llmApiKey: activeProvider.isLocal ? "" : trimmedKey,
+      customGroqKey: isGroqSlot ? trimmedKey : "",
+      llmModel: (settings.llmModel ?? "").trim(),
+      llmBaseUrl: activeProvider.isLocal ? (settings.llmBaseUrl ?? "").trim() : "",
+    };
+    await saveSettings(payload);
     if (unmountedRef.current) return;
     setSavedSuccess(true);
     onSettingsSaved?.();
@@ -374,25 +434,142 @@ const SettingsDialog: FC<{
               </p>
             </div>
 
-            <div>
-              <label htmlFor="settings-groq-key" className="field-label flex items-center gap-1.5">
-                <Key weight="bold" className="w-3.5 h-3.5 text-warn" />
-                Your Groq API key (optional)
-              </label>
-              <input
-                id="settings-groq-key"
-                type="password"
-                autoComplete="off"
-                value={settings.customGroqKey}
-                onChange={(e) => setSettings({ ...settings, customGroqKey: e.target.value })}
-                placeholder="gsk_..."
-                className="input input-sm"
-              />
-              <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
-                Sent per request via{" "}
-                <code className="font-sans font-semibold text-ink-2">X-Groq-Api-Key</code> to use your
-                own quota. Stored locally in this browser or extension.
-              </p>
+            <div className="pt-3 border-t border-line space-y-3">
+              <div>
+                <label htmlFor="settings-llm-provider" className="field-label flex items-center gap-1.5">
+                  <Key weight="bold" className="w-3.5 h-3.5 text-warn" />
+                  AI provider &amp; key (BYOK)
+                </label>
+                <select
+                  id="settings-llm-provider"
+                  value={settings.llmProvider ?? ""}
+                  onChange={(e) => handleProviderChange(e.target.value as LlmProviderId)}
+                  className="input input-sm"
+                >
+                  {LLM_PROVIDER_OPTIONS.map((opt) => (
+                    <option key={opt.id || "default"} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  {activeProvider.setupHint}{" "}
+                  {activeProvider.keyConsoleUrl && activeProvider.keyConsoleLabel && (
+                    <a
+                      href={activeProvider.keyConsoleUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="text-accent font-medium underline underline-offset-2"
+                    >
+                      {activeProvider.keyConsoleLabel}
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </a>
+                  )}
+                </p>
+              </div>
+
+              {!activeProvider.isLocal && (
+                <div>
+                  <label htmlFor="settings-llm-key" className="field-label">
+                    {activeProvider.id
+                      ? `${activeProvider.label} API key`
+                      : "Your Groq API key (optional)"}
+                  </label>
+                  <input
+                    id="settings-llm-key"
+                    type="password"
+                    autoComplete="off"
+                    value={activeKeyValue}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        llmApiKey: e.target.value,
+                        customGroqKey:
+                          (settings.llmProvider ?? "") === "" || settings.llmProvider === "groq"
+                            ? e.target.value
+                            : "",
+                      })
+                    }
+                    placeholder={activeProvider.keyPlaceholder}
+                    className="input input-sm"
+                  />
+                  <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                    Sent per request only. Stored locally in this browser or extension.
+                  </p>
+                </div>
+              )}
+
+              {activeProvider.isLocal && (
+                <div>
+                  <label htmlFor="settings-llm-base-url" className="field-label">
+                    Local endpoint URL
+                  </label>
+                  <input
+                    id="settings-llm-base-url"
+                    type="text"
+                    inputMode="url"
+                    value={settings.llmBaseUrl ?? ""}
+                    onChange={(e) => setSettings({ ...settings, llmBaseUrl: e.target.value })}
+                    placeholder={activeProvider.defaultBaseUrl}
+                    className="input input-sm"
+                  />
+                  <p className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                    Loopback only (localhost or 127.0.0.1, port 1024 to 65535).
+                  </p>
+                  {localDisabledOnServer && (
+                    <p role="alert" className="text-xs text-warn mt-1 leading-relaxed">
+                      This hosted server disables local model endpoints. Pick a cloud provider key above or connect to a local Canto backend.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {activeProvider.models.length > 0 && (
+                <div className="space-y-2">
+                  <label htmlFor="settings-llm-model-select" className="field-label">
+                    Model (optional)
+                  </label>
+                  <select
+                    id="settings-llm-model-select"
+                    value={selectedModelPreset}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "__custom__") {
+                        setCustomModelMode(true);
+                      } else {
+                        setCustomModelMode(false);
+                        setSettings({ ...settings, llmModel: val });
+                      }
+                    }}
+                    className="input input-sm"
+                  >
+                    <option value="">Provider default</option>
+                    {activeProvider.models.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  {customModelMode && (
+                    <div>
+                      <label htmlFor="settings-llm-model-custom" className="sr-only">
+                        Custom model ID
+                      </label>
+                      <input
+                        id="settings-llm-model-custom"
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={settings.llmModel ?? ""}
+                        onChange={(e) => setSettings({ ...settings, llmModel: e.target.value })}
+                        placeholder="e.g. qwen2.5:14b or gpt-4.1-mini"
+                        className="input input-sm"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="pt-3 border-t border-line space-y-2">

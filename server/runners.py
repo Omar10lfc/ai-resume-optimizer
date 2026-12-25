@@ -43,7 +43,12 @@ from agent import config as agent_config
 from agent.ats_assessment import project_ats_metrics
 from agent.helpers import _safe_truncate
 from agent.html_render import DEFAULT_THEME, THEMES
-from agent.llm_gateway import RateLimitTracker, TokenUsageTracker, groq_key_override
+from agent.llm_gateway import (
+    ProviderOverride,
+    RateLimitTracker,
+    TokenUsageTracker,
+    provider_override,
+)
 from agent.nodes.interview_prep import parse_bullet_talking_points
 from agent.posting_guard import summarize_findings
 from agent.review_intake import (
@@ -243,12 +248,12 @@ def _posting_warning(findings: list) -> str:
 
 
 def _stream_step1(job_description: str, resume_source: str,
-                  session: str | None, groq_api_key: str | None = None) -> Iterator[dict]:
+                  session: str | None, groq_api_key: str | None = None,
+                  llm_override: ProviderOverride | None = None) -> Iterator[dict]:
     """Step 1: loader -> scanner, interrupt before the improver.
 
-    groq_api_key (optional) honors a client-supplied Groq key (browser
-    extension BYOK): every LLM call inside the segment binds to it instead of
-    the server's GROQ_API_KEY.
+    groq_api_key / llm_override (optional) honor client-supplied BYOK
+    credentials for the duration of this step.
 
     Yields dict events; the final one is
     ``{"type": "done", "session", "missing_skills"}``.
@@ -271,8 +276,13 @@ def _stream_step1(job_description: str, resume_source: str,
     # Item 8: pipeline-level deadline - the total run budget, checked at
     # each stream-event boundary.
     deadline = time.monotonic() + agent_config.MAX_PIPELINE_TIMEOUT_SECONDS
+    effective_override = (
+        llm_override
+        if llm_override is not None
+        else (ProviderOverride(api_key=groq_api_key) if groq_api_key else None)
+    )
 
-    with groq_key_override(groq_api_key), RateLimitTracker() as rate_limits:
+    with provider_override(effective_override), RateLimitTracker() as rate_limits:
         premask_resume_name(resume_source)
         session = session or str(uuid4())
         usage = TokenUsageTracker()
@@ -419,7 +429,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                   target_pages: int = 0,
                   review_decisions: dict | str | object | None = None,
                   vault_item_ids: list[int] | None = None,
-                  application_id: int | None = None) -> Iterator[dict]:
+                  application_id: int | None = None,
+                  llm_override: ProviderOverride | None = None) -> Iterator[dict]:
     """Step 2: resumes the interrupted session (or starts fresh).
 
     groq_api_key (optional) honors a client-supplied Groq key - see stream_step1.
@@ -471,8 +482,13 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
 
     parsed_decisions = parse_review_decisions(review_decisions)
     has_decisions = parsed_decisions is not None and not parsed_decisions.is_empty
+    effective_override = (
+        llm_override
+        if llm_override is not None
+        else (ProviderOverride(api_key=groq_api_key) if groq_api_key else None)
+    )
 
-    with groq_key_override(groq_api_key), RateLimitTracker() as rate_limits:
+    with provider_override(effective_override), RateLimitTracker() as rate_limits:
         premask_resume_name(resume_source)
 
         if (not notes or not notes.strip()) and not has_decisions:

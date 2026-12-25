@@ -11,7 +11,11 @@ Runtime schema routes (`/openapi.json`, `/docs`, `/redoc`) are intentionally dis
 | Header | Direction | Purpose |
 |---|---|---|
 | `Authorization: Basic ...` | Request | Required on every `/api/v1/*` route when both `APP_AUTH_USERNAME` and `APP_AUTH_PASSWORD` are set. Missing/invalid credentials return `401 Unauthorized` (`UNAUTHORIZED`) with `WWW-Authenticate: Basic realm=resume-optimizer`. |
-| `X-Groq-Api-Key` | Request | Optional client-supplied (BYOK) Groq API key for per-request inference or health check (`<= 512` chars trimmed). Never persisted server-side. |
+| `X-Groq-Api-Key` | Request | Legacy optional client-supplied (BYOK) Groq API key (`<= 512` chars trimmed). Never persisted server-side. |
+| `X-LLM-Provider` | Request | Optional per-request BYOK provider: `groq \| gemini \| openai \| anthropic \| openrouter \| ollama \| lmstudio`. |
+| `X-LLM-Api-Key` | Request | Optional per-request BYOK API key (`<= 512` chars trimmed); supersedes `X-Groq-Api-Key` when present. Never persisted or hashed in `idempotency_keys`. |
+| `X-LLM-Model` | Request | Optional per-request model override matching `[A-Za-z0-9._:/-]{1,128}`. |
+| `X-LLM-Base-Url` | Request | Optional loopback endpoint URL (`localhost`/`127.0.0.1`, port `1024..65535`) accepted only for `ollama` or `lmstudio` when local providers are enabled. Blocked on cloud providers and hosted servers. |
 | `X-Canto-License-Key` | Request | Optional Polar license key (`<= 256` chars trimmed) validated statelessly when `POLAR_LICENSE_REQUIRED=true` or via `POST /api/v1/license/validate`. Never persisted server-side. |
 | `X-Canto-Client-Id` | Request | Optional anonymous client identifier (`<= 128` chars) used with a SHA-256 digest to count free Step 2 trial runs (`POLAR_FREE_TRIAL_RUNS`, default `2`). |
 | `Idempotency-Key` | Request | Optional unique per-intent key (`1..255` non-whitespace chars) on `POST /api/v1/step1` and `POST /api/v1/step2`. |
@@ -43,6 +47,8 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 |---|---|---|
 | `UNAUTHORIZED` | HTTP `401` | Missing or invalid Basic Auth credentials |
 | `MISSING_JOB_DESCRIPTION` | HTTP `400` | `job_description` missing/blank |
+| `INVALID_LLM_PROVIDER` | HTTP `400` | `X-LLM-Provider` is not in the supported provider allowlist |
+| `LLM_BASE_URL_BLOCKED` | HTTP `400` | Custom `X-LLM-Base-Url` supplied for a cloud provider, non-loopback/privileged URL rejected, or local provider used on a hosted server |
 | `MISSING_RESUME` | HTTP `400` | Neither `resume_file` nor non-empty `resume_text` provided |
 | `UNSUPPORTED_FILE_TYPE` | HTTP `400` | Uploaded file extension is not `.pdf` or `.docx` |
 | `INVALID_SESSION_ID` | HTTP `400` | `session` is not a valid UUID |
@@ -78,7 +84,7 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 
 | Method & Path | Idempotent / Retry Safe | Request | Response (`200`) |
 |---|---|---|---|
-| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds }, license?: { required, trial_runs_limit, checkout_url, organization_id, environment } }` |
+| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` or `X-LLM-*` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds }, license?: { required, trial_runs_limit, checkout_url, organization_id, environment }, llm?: { default_provider, local_providers_enabled, supported_providers } }` |
 | `GET /api/v1/license/status` | Yes (`GET`) | Optional `X-Canto-License-Key`, `X-Canto-Client-Id` | `LicenseStatusResponse`: `{ required, environment, organization_id, unlocked, status, message, display_key, expires_at, trial_runs_used, trial_runs_limit, trial_runs_remaining, checkout_url }` |
 | `POST /api/v1/license/validate` | Yes (stateless validate) | `LicenseValidateRequest`: `{ license_key: string (1..256 trimmed) }` | `LicenseStatusResponse` (validates directly against Polar even when `POLAR_LICENSE_REQUIRED=false`; no local billing DB or webhooks required) |
 | `POST /api/v1/review/classify` | Yes (pure function) | `ClassifyNotesRequest`: `{ free_text, chip_labels, overrides }` (`chip_labels <= 200`, each `<= 300` chars; `overrides` keys are non-negative integers, values `"experience" \| "gap"`) | `ClassifyNotesResponse`: `{ lines: ClassifiedNoteLineModel[] }` |

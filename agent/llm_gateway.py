@@ -29,6 +29,7 @@ import re
 import threading
 import time
 from typing import Any, Callable, Generic, Iterator, Optional, Protocol, TypeVar
+from urllib.parse import urlparse
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
@@ -43,28 +44,203 @@ T = TypeVar("T")
 # --- Provider construction table -------------------------------------------
 _PROVIDER_MODEL_IDS = {
     "groq": "groq",
+    "gemini": "openai",
     "openai": "openai",
     "anthropic": "anthropic",
+    "openrouter": "openai",
+    "ollama": "openai",
+    "lmstudio": "openai",
     "openai-compatible": "groq",
 }
 _PROVIDER_KEY_FIELDS = {
     "groq": "groq_api_key",
+    "gemini": "openai_api_key",
     "openai": "openai_api_key",
     "anthropic": "anthropic_api_key",
+    "openrouter": "openai_api_key",
+    "ollama": "openai_api_key",
+    "lmstudio": "openai_api_key",
     "openai-compatible": "groq_api_key",
 }
 _PROVIDER_TIMEOUT_FIELDS = {
     "groq": "request_timeout",
+    "gemini": "request_timeout",
     "openai": "request_timeout",
     "anthropic": "default_request_timeout",
+    "openrouter": "request_timeout",
+    "ollama": "request_timeout",
+    "lmstudio": "request_timeout",
     "openai-compatible": "request_timeout",
 }
 _PROVIDER_PACKAGES = {
     "groq": "langchain-groq",
+    "gemini": "langchain-openai",
     "openai": "langchain-openai",
     "anthropic": "langchain-anthropic",
+    "openrouter": "langchain-openai",
+    "ollama": "langchain-openai",
+    "lmstudio": "langchain-openai",
     "openai-compatible": "langchain-groq",
 }
+
+SUPPORTED_CLIENT_PROVIDERS: tuple[str, ...] = (
+    "groq",
+    "gemini",
+    "openai",
+    "anthropic",
+    "openrouter",
+    "ollama",
+    "lmstudio",
+)
+CLOUD_CLIENT_PROVIDERS = frozenset({"groq", "gemini", "openai", "anthropic", "openrouter"})
+LOCAL_CLIENT_PROVIDERS = frozenset({"ollama", "lmstudio"})
+_CLOUD_PROVIDER_BASE_URLS: dict[str, str] = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+_LOCAL_PROVIDER_DEFAULT_URLS: dict[str, str] = {
+    "ollama": "http://localhost:11434/v1",
+    "lmstudio": "http://localhost:1234/v1",
+}
+_LOCAL_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+
+
+class ProviderValidationError(ValueError):
+    """Raised when a client-supplied LLM provider override fails validation or SSRF rules."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class ProviderOverride:
+    """Scoped per-request LLM provider, API key, model, and validated endpoint."""
+
+    provider: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+
+
+def _validate_local_loopback_url(raw_url: str) -> str:
+    candidate = raw_url.strip()
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint URL could not be parsed.",
+        ) from None
+    if parsed.scheme not in {"http", "https"}:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint must use http:// or https://.",
+        )
+    if parsed.username or parsed.password:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint URL must not include embedded credentials.",
+        )
+    host = (parsed.hostname or "").strip().lower().strip("[]")
+    if host not in _LOCAL_ALLOWED_HOSTS:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint must point to localhost or 127.0.0.1.",
+        )
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None or port < 1024 or port > 65535:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint must include a non-privileged port (1024 to 65535).",
+        )
+    if parsed.query or parsed.fragment:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM endpoint must not include query parameters or fragments.",
+        )
+    path = parsed.path.rstrip("/")
+    netloc_host = f"[{host}]" if ":" in host else host
+    return f"{parsed.scheme}://{netloc_host}:{port}{path}"
+
+
+def validate_client_provider_override(
+    *,
+    provider: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    allow_local: bool | None = None,
+) -> ProviderOverride | None:
+    """Validate per-request BYOK headers with strict server-side SSRF allowlisting."""
+    clean_provider = (provider or "").strip().lower()
+    clean_key = (api_key or "").strip()[:512]
+    clean_model = (model or "").strip()
+    clean_base = (base_url or "").strip()
+
+    if clean_model and not _MODEL_NAME_RE.fullmatch(clean_model):
+        raise ProviderValidationError(
+            "INVALID_INPUT",
+            "Requested model name contains unsupported characters or whitespace.",
+        )
+
+    if not clean_provider:
+        if clean_base:
+            raise ProviderValidationError(
+                "LLM_BASE_URL_BLOCKED",
+                "Custom base URLs are not allowed without a supported local provider.",
+            )
+        if not clean_key and not clean_model:
+            return None
+        return ProviderOverride(
+            provider=None,
+            api_key=clean_key or None,
+            model=clean_model or None,
+            base_url=None,
+        )
+
+    if clean_provider not in SUPPORTED_CLIENT_PROVIDERS:
+        supported = ", ".join(SUPPORTED_CLIENT_PROVIDERS)
+        raise ProviderValidationError(
+            "INVALID_LLM_PROVIDER",
+            f"Unsupported LLM provider '{clean_provider}'. Choose one of: {supported}.",
+        )
+
+    if clean_provider in CLOUD_CLIENT_PROVIDERS:
+        if clean_base:
+            raise ProviderValidationError(
+                "LLM_BASE_URL_BLOCKED",
+                "Custom base URLs are blocked for cloud providers. Use the built-in provider preset.",
+            )
+        return ProviderOverride(
+            provider=clean_provider,
+            api_key=clean_key or None,
+            model=clean_model or None,
+            base_url=_CLOUD_PROVIDER_BASE_URLS.get(clean_provider),
+        )
+
+    local_ok = _cfg.local_llm_providers_allowed() if allow_local is None else bool(allow_local)
+    if not local_ok:
+        raise ProviderValidationError(
+            "LLM_BASE_URL_BLOCKED",
+            "Local LLM providers (Ollama, LM Studio) are disabled on this hosted server.",
+        )
+    resolved_base = (
+        _validate_local_loopback_url(clean_base)
+        if clean_base
+        else _LOCAL_PROVIDER_DEFAULT_URLS[clean_provider]
+    )
+    return ProviderOverride(
+        provider=clean_provider,
+        api_key=clean_key or None,
+        model=clean_model or None,
+        base_url=resolved_base,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +347,13 @@ def resolve_model_name(chain: Any, *, default: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 
+def _is_keyless_endpoint(provider: str, base_url: str) -> bool:
+    """True when ``provider`` + ``base_url`` legitimately requires no API key."""
+    if provider in LOCAL_CLIENT_PROVIDERS or provider == "openai-compatible":
+        return True
+    return bool(base_url) and base_url != _CLOUD_PROVIDER_BASE_URLS.get(provider, "")
+
+
 def ensure_provider_configured(
     *,
     provider: str | None = None,
@@ -181,9 +364,18 @@ def ensure_provider_configured(
     active_provider = _cfg.LLM_PROVIDER if provider is None else provider
     active_base = _cfg.LLM_BASE_URL if base_url is None else base_url
     active_key = api_key if api_key is not None else os.environ.get("GROQ_API_KEY", "")
-    if active_base or active_provider == "openai-compatible":
+    if _is_keyless_endpoint(active_provider, active_base):
         return
     if not str(active_key or "").strip():
+        if (
+            provider is not None
+            and api_key is not None
+            and (active_provider != "groq" or bool(os.environ.get("GROQ_API_KEY", "").strip()))
+        ):
+            raise EnvironmentError(
+                f"API key is required for {active_provider}. "
+                f"Enter your {active_provider} API key in Settings."
+            )
         raise EnvironmentError(
             "GROQ_API_KEY is not set. "
             "Please set it in your .env file or as an environment variable.\n"
@@ -206,7 +398,8 @@ def _provider_kwargs(
     max_tokens: int | None = None,
 ) -> dict:
     """Single construction-point kwargs builder, per provider."""
-    active_base_url = _cfg.LLM_BASE_URL if base_url is None else base_url
+    raw_base = _cfg.LLM_BASE_URL if base_url is None else base_url
+    active_base_url = raw_base or _CLOUD_PROVIDER_BASE_URLS.get(provider, "") or _LOCAL_PROVIDER_DEFAULT_URLS.get(provider, "")
     active_timeout = _cfg.LLM_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
     active_max_tokens = _cfg.LLM_MAX_TOKENS if max_tokens is None else int(max_tokens)
 
@@ -222,8 +415,9 @@ def _provider_kwargs(
         kwargs["max_tokens"] = active_max_tokens
     if active_base_url:
         kwargs["base_url"] = active_base_url
-    if api_key:
-        kwargs[_PROVIDER_KEY_FIELDS[provider]] = api_key
+    effective_key = api_key or (provider if provider in LOCAL_CLIENT_PROVIDERS else "")
+    if effective_key:
+        kwargs[_PROVIDER_KEY_FIELDS[provider]] = effective_key
     return kwargs
 
 
@@ -232,7 +426,12 @@ _RETRYABLE_CACHE: dict[str, tuple] = {}
 
 def _retryable_exceptions(provider: str) -> tuple:
     """Per-provider retryable SDK exception tuple (imported lazily)."""
-    cache_key = provider if provider in ("openai", "anthropic") else "groq"
+    if provider in {"openai", "gemini", "openrouter", "ollama", "lmstudio"}:
+        cache_key = "openai"
+    elif provider == "anthropic":
+        cache_key = "anthropic"
+    else:
+        cache_key = "groq"
     cached = _RETRYABLE_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -262,9 +461,13 @@ def _retryable_exceptions(provider: str) -> tuple:
 
 
 def _is_real_api_key_for_limiter(chat_model) -> bool:
-    """Enable TPM limiter on real keys or PROACTIVE_TPM_LIMITER=1, zero sleep on gsk_test_*."""
+    """Enable TPM limiter on real Groq keys or PROACTIVE_TPM_LIMITER=1, zero sleep on non-Groq or gsk_test_*."""
     if os.environ.get("PROACTIVE_TPM_LIMITER", "").strip().lower() in {"1", "true", "yes", "on"}:
         return True
+    if type(chat_model).__name__ != "ChatGroq":
+        return False
+    if getattr(chat_model, "groq_api_base", None):
+        return False
     key = ""
     for attr in ("groq_api_key", "openai_api_key", "anthropic_api_key", "api_key"):
         val = getattr(chat_model, attr, None)
@@ -483,6 +686,10 @@ def _models_endpoint(provider: str | None = None, *, base_url: str | None = None
     active_base = _cfg.LLM_BASE_URL if base_url is None else base_url
     if active_base:
         return active_base.rstrip("/") + "/models", False
+    if active_provider in _CLOUD_PROVIDER_BASE_URLS:
+        return _CLOUD_PROVIDER_BASE_URLS[active_provider].rstrip("/") + "/models", False
+    if active_provider in _LOCAL_PROVIDER_DEFAULT_URLS:
+        return _LOCAL_PROVIDER_DEFAULT_URLS[active_provider].rstrip("/") + "/models", False
     if active_provider == "openai":
         return "https://api.openai.com/v1/models", False
     if active_provider == "anthropic":
@@ -525,26 +732,33 @@ def _run_models_status_check(
     *,
     provider: str | None = None,
     base_url: str | None = None,
+    model: str | None = None,
     http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
 ) -> tuple[bool, str]:
     """One cheap GET <provider>/models status probe with explicit ``http_get`` seam."""
     active_provider = _cfg.LLM_PROVIDER if provider is None else provider
     url, is_groq = _models_endpoint(active_provider, base_url=base_url)
-    key_label = "GROQ_API_KEY"
+    key_label = "GROQ_API_KEY" if active_provider == "groq" else "API key"
     provider_label = {
         "groq": "the Groq API",
+        "gemini": "the Google Gemini API",
         "openai": "the OpenAI API",
         "anthropic": "the Anthropic API",
+        "openrouter": "OpenRouter",
+        "ollama": "local Ollama",
+        "lmstudio": "local LM Studio",
         "openai-compatible": "the provider",
     }.get(active_provider, "the provider")
 
     def _finish(ok: bool, ids: list[int | str] | None, status: int | None,
                 err: str | None) -> tuple[bool, str]:
         if ids is not None:
-            if is_groq:
+            if is_groq and not model:
                 gap = _catalog_gap_warning(ids)
                 if gap:
                     return True, gap
+            if model and ids and model not in ids:
+                return True, f"API reachable ({len(ids)} models), though '{model}' was not listed in the catalog."
             return True, f"API reachable ({len(ids)} models)."
         if err is not None:
             return False, (
@@ -552,7 +766,7 @@ def _run_models_status_check(
                 "Nothing was spent (models list call, zero generation tokens)."
             )
         if status in (401, 403):
-            return False, f"{key_label} rejected by the API (HTTP {status}) - check the key in .env."
+            return False, f"{key_label} rejected by the API (HTTP {status}) - check the key."
         if status == 429:
             return True, "API rate-limited (HTTP 429) - the key is valid; free-tier quota resets shortly."
         return True, f"API reachable but returned HTTP {status} - key looks valid."
@@ -1243,16 +1457,36 @@ GLOBAL_TOKEN_LIMITER = ProactiveTokenLimiter(
 class ProviderAdapter(Protocol):
     """Seam swapping live LangChain provider chains vs hermetic test doubles."""
 
-    def get_model(self, profile: str, *, api_key: str | None = None) -> Any:
+    def get_model(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
         ...
 
-    def get_fallback_model(self, profile: str, *, api_key: str | None = None) -> Any:
+    def get_fallback_model(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
         ...
 
     def default_model_name(self, profile: str) -> str:
         ...
 
-    def check_health(self, timeout_seconds: float = 8.0, *, api_key: str | None = None) -> tuple[bool, str]:
+    def check_health(
+        self,
+        timeout_seconds: float = 8.0,
+        *,
+        api_key: str | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+    ) -> tuple[bool, str]:
         ...
 
     def check_models_status(
@@ -1260,6 +1494,9 @@ class ProviderAdapter(Protocol):
         key: str,
         timeout_seconds: float = 8.0,
         *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
         http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
     ) -> tuple[bool, str]:
         ...
@@ -1292,6 +1529,60 @@ class LiveProviderAdapter:
     def _active_base_url(self) -> str:
         return _cfg.LLM_BASE_URL if self._base_url is None else self._base_url
 
+    def _effective(
+        self,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> tuple[str, str, str | None, str | None]:
+        eff_provider = (
+            override.provider
+            if (override is not None and override.provider)
+            else self._active_provider()
+        )
+        if override is not None and override.base_url is not None:
+            eff_base = override.base_url
+        elif override is not None and override.provider:
+            eff_base = (
+                _CLOUD_PROVIDER_BASE_URLS.get(eff_provider, "")
+                or _LOCAL_PROVIDER_DEFAULT_URLS.get(eff_provider, "")
+            )
+        else:
+            eff_base = self._active_base_url()
+        eff_key = (
+            (override.api_key or "")
+            if (override is not None and override.provider)
+            else (
+                override.api_key
+                if (override is not None and override.api_key is not None)
+                else api_key
+            )
+        )
+        eff_model = override.model if (override is not None and override.model) else None
+        return eff_provider, eff_base, eff_key, eff_model
+
+    def _models_for(
+        self,
+        provider: str,
+        *,
+        has_provider_override: bool,
+        model_override: str | None,
+    ) -> tuple[str, str, str]:
+        if model_override:
+            if provider in LOCAL_CLIENT_PROVIDERS:
+                return (model_override, model_override, model_override)
+            defaults = _cfg._PROVIDER_MODEL_DEFAULTS.get(
+                provider,
+                (_cfg._PRIMARY_MODEL, _cfg._FALLBACK_MODEL, _cfg._EMERGENCY_MODEL),
+            )
+            return (model_override, defaults[1], defaults[2])
+        if has_provider_override:
+            return _cfg._PROVIDER_MODEL_DEFAULTS.get(
+                provider,
+                (_cfg._PRIMARY_MODEL, _cfg._FALLBACK_MODEL, _cfg._EMERGENCY_MODEL),
+            )
+        return (_cfg._PRIMARY_MODEL, _cfg._FALLBACK_MODEL, _cfg._EMERGENCY_MODEL)
+
     def _build_one(
         self,
         model: str,
@@ -1301,28 +1592,31 @@ class LiveProviderAdapter:
         api_key: str | None = None,
         timeout_seconds: float | None = None,
         max_retries: int | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
     ) -> Any:
-        provider = self._active_provider()
+        active_provider = self._active_provider() if provider is None else provider
+        active_base = self._active_base_url() if base_url is None else base_url
         if self._model_factory is not None:
             return self._model_factory(
-                provider=provider,
+                provider=active_provider,
                 model=model,
                 temperature=temperature,
                 reasoning_effort=reasoning_effort,
                 api_key=api_key,
                 timeout_seconds=timeout_seconds,
                 max_retries=max_retries,
-                base_url=self._active_base_url(),
+                base_url=active_base,
             )
         return _build_chat_model(
-            provider,
+            active_provider,
             model,
             temperature,
             reasoning_effort=reasoning_effort,
             api_key=api_key,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
-            base_url=self._active_base_url(),
+            base_url=active_base,
             token_limiter=self._token_limiter,
         )
 
@@ -1334,70 +1628,147 @@ class LiveProviderAdapter:
         api_key: str | None = None,
         timeout_seconds: float | None = None,
         max_retries: int | None = None,
+        override: ProviderOverride | None = None,
     ) -> Any:
-        provider = self._active_provider()
+        provider, base_url, eff_key, model_override = self._effective(
+            api_key=api_key, override=override
+        )
+        primary_m, fallback_m, emergency_m = self._models_for(
+            provider,
+            has_provider_override=bool(override and override.provider),
+            model_override=model_override,
+        )
         retryable = _retryable_exceptions(provider)
         emergency = self._build_one(
-            _cfg._EMERGENCY_MODEL,
+            emergency_m,
             temperature,
-            api_key=api_key,
+            api_key=eff_key,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
+            provider=provider,
+            base_url=base_url,
         )
         return self._build_one(
-            _cfg._PRIMARY_MODEL,
+            primary_m,
             temperature,
             reasoning_effort=reasoning_effort,
-            api_key=api_key,
+            api_key=eff_key,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
+            provider=provider,
+            base_url=base_url,
         ).with_fallbacks(
             [
                 self._build_one(
-                    _cfg._FALLBACK_MODEL,
+                    fallback_m,
                     temperature,
-                    api_key=api_key,
+                    api_key=eff_key,
                     timeout_seconds=timeout_seconds,
                     max_retries=max_retries,
+                    provider=provider,
+                    base_url=base_url,
                 ),
                 emergency,
             ],
             exceptions_to_handle=retryable,
         )
 
-    def _create_fast_chain(self, temperature: float, *, api_key: str | None = None) -> Any:
-        provider = self._active_provider()
+    def _create_fast_chain(
+        self,
+        temperature: float,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
+        provider, base_url, eff_key, model_override = self._effective(
+            api_key=api_key, override=override
+        )
+        primary_m, fallback_m, emergency_m = self._models_for(
+            provider,
+            has_provider_override=bool(override and override.provider),
+            model_override=model_override,
+        )
+        first_m = model_override if model_override else fallback_m
         return self._build_one(
-            _cfg._FALLBACK_MODEL,
+            first_m,
             temperature,
             reasoning_effort="low",
-            api_key=api_key,
+            api_key=eff_key,
+            provider=provider,
+            base_url=base_url,
         ).with_fallbacks(
-            [self._build_one(_cfg._EMERGENCY_MODEL, temperature, api_key=api_key)],
+            [
+                self._build_one(
+                    emergency_m,
+                    temperature,
+                    api_key=eff_key,
+                    provider=provider,
+                    base_url=base_url,
+                )
+            ],
             exceptions_to_handle=_retryable_exceptions(provider),
         )
 
-    def _create_interview_prep_chain(self, *, api_key: str | None = None) -> Any:
-        provider = self._active_provider()
+    def _create_interview_prep_chain(
+        self,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
+        provider, base_url, eff_key, model_override = self._effective(
+            api_key=api_key, override=override
+        )
+        primary_m, fallback_m, emergency_m = self._models_for(
+            provider,
+            has_provider_override=bool(override and override.provider),
+            model_override=model_override,
+        )
+        first_m = (
+            model_override
+            if model_override
+            else (emergency_m if (override and override.provider) else _cfg.INTERVIEW_PREP_MODEL)
+        )
         return self._build_one(
-            _cfg.INTERVIEW_PREP_MODEL, 0.3, api_key=api_key
+            first_m,
+            0.3,
+            api_key=eff_key,
+            provider=provider,
+            base_url=base_url,
         ).with_fallbacks(
-            [self._build_one(_cfg._FALLBACK_MODEL, 0.3, api_key=api_key)],
+            [
+                self._build_one(
+                    fallback_m,
+                    0.3,
+                    api_key=eff_key,
+                    provider=provider,
+                    base_url=base_url,
+                )
+            ],
             exceptions_to_handle=_retryable_exceptions(provider),
         )
 
-    def _build_profile(self, profile: str, *, api_key: str | None = None) -> Any:
+    def _build_profile(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
         if profile == "strict":
-            return self._create_chain(temperature=0, reasoning_effort="low", api_key=api_key)
+            return self._create_chain(
+                temperature=0, reasoning_effort="low", api_key=api_key, override=override
+            )
         if profile == "creative":
-            return self._create_chain(temperature=0.3, api_key=api_key)
+            return self._create_chain(temperature=0.3, api_key=api_key, override=override)
         if profile == "fast":
-            return self._create_fast_chain(temperature=0.3, api_key=api_key)
+            return self._create_fast_chain(temperature=0.3, api_key=api_key, override=override)
         if profile == "polisher":
             effort = (_cfg.POLISHER_REASONING_EFFORT or "").strip().lower()
             if not effort:
-                return self.get_model("creative", api_key=api_key)
-            return self._create_chain(temperature=0.3, reasoning_effort=effort, api_key=api_key)
+                return self.get_model("creative", api_key=api_key, override=override)
+            return self._create_chain(
+                temperature=0.3, reasoning_effort=effort, api_key=api_key, override=override
+            )
         if profile == "reviewer":
             return self._create_chain(
                 temperature=0,
@@ -1405,43 +1776,71 @@ class LiveProviderAdapter:
                 api_key=api_key,
                 timeout_seconds=float(_cfg.REVIEWER_TIMEOUT_SECONDS),
                 max_retries=1,
+                override=override,
             )
         if profile == "interview_prep":
-            return self._create_interview_prep_chain(api_key=api_key)
+            return self._create_interview_prep_chain(api_key=api_key, override=override)
         raise ValueError(f"Unknown LLM profile: {profile!r}")
 
-    def _cache_key(self, profile: str, api_key: str | None) -> tuple:
-        provider = self._active_provider()
-        base = self._active_base_url()
+    def _cache_key(
+        self,
+        profile: str,
+        api_key: str | None,
+        override: ProviderOverride | None = None,
+    ) -> tuple:
+        provider, base, eff_key, eff_model = self._effective(
+            api_key=api_key, override=override
+        )
+        models_tuple = self._models_for(
+            provider,
+            has_provider_override=bool(override and override.provider),
+            model_override=eff_model,
+        )
         extra: tuple = ()
         if profile == "polisher":
             extra = ((_cfg.POLISHER_REASONING_EFFORT or "").strip().lower(),)
         elif profile == "reviewer":
             extra = (float(_cfg.REVIEWER_TIMEOUT_SECONDS),)
         elif profile == "interview_prep":
-            extra = (_cfg.INTERVIEW_PREP_MODEL,)
-        return (api_key or "", provider, base, profile, *extra)
+            extra = (eff_model or _cfg.INTERVIEW_PREP_MODEL,)
+        if eff_model:
+            extra = (*extra, eff_model)
+        extra = (*extra, models_tuple)
+        return (eff_key or "", provider, base, profile, *extra)
 
-    def get_model(self, profile: str, *, api_key: str | None = None) -> Any:
+    def get_model(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
         if profile == "polisher" and not (_cfg.POLISHER_REASONING_EFFORT or "").strip():
             profile = "creative"
-        cache_key = self._cache_key(profile, api_key)
+        cache_key = self._cache_key(profile, api_key, override=override)
+        eff_key = cache_key[0] or None
         with self._lock:
-            if api_key and self._last_byo_key and api_key != self._last_byo_key:
+            if eff_key and self._last_byo_key and eff_key != self._last_byo_key:
                 # Replace prior client's BYO entries under serialized execution.
                 stale = [k for k in self._cache if k[0] == self._last_byo_key]
                 for k in stale:
                     self._cache.pop(k, None)
-            if api_key:
-                self._last_byo_key = api_key
+            if eff_key:
+                self._last_byo_key = eff_key
             cached = self._cache.get(cache_key)
             if cached is None:
-                cached = self._build_profile(profile, api_key=api_key)
+                cached = self._build_profile(profile, api_key=api_key, override=override)
                 self._cache[cache_key] = cached
             return cached
 
-    def get_fallback_model(self, profile: str, *, api_key: str | None = None) -> Any:
-        return self.get_model(profile, api_key=api_key)
+    def get_fallback_model(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
+        return self.get_model(profile, api_key=api_key, override=override)
 
     def default_model_name(self, profile: str) -> str:
         if profile in ("fast",):
@@ -1455,13 +1854,17 @@ class LiveProviderAdapter:
         key: str,
         timeout_seconds: float = 8.0,
         *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
         http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
     ) -> tuple[bool, str]:
         return _run_models_status_check(
             key,
             timeout_seconds,
-            provider=self._active_provider(),
-            base_url=self._active_base_url(),
+            provider=self._active_provider() if provider is None else provider,
+            base_url=self._active_base_url() if base_url is None else base_url,
+            model=model,
             http_get=http_get if http_get is not None else self._http_get,
         )
 
@@ -1470,32 +1873,56 @@ class LiveProviderAdapter:
         timeout_seconds: float = 8.0,
         *,
         api_key: str | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
     ) -> tuple[bool, str]:
-        provider = self._active_provider()
-        base_url = self._active_base_url()
-        key = os.environ.get("GROQ_API_KEY", "") if api_key is None else api_key
-        if provider == "openai-compatible" and not base_url:
+        eff_provider = self._active_provider() if provider is None else provider
+        if base_url is not None:
+            eff_base = base_url
+        elif provider is not None:
+            eff_base = (
+                _CLOUD_PROVIDER_BASE_URLS.get(eff_provider, "")
+                or _LOCAL_PROVIDER_DEFAULT_URLS.get(eff_provider, "")
+            )
+        else:
+            eff_base = self._active_base_url()
+        if provider is not None:
+            key = api_key or ""
+        else:
+            key = os.environ.get("GROQ_API_KEY", "") if api_key is None else api_key
+        if eff_provider == "openai-compatible" and not eff_base:
             return False, (
                 "LLM_PROVIDER=openai-compatible needs LLM_BASE_URL - "
                 "point it at an OpenAI-wire endpoint, e.g. "
                 "http://localhost:11434/v1 for a local Ollama."
             )
-        if base_url or provider == "openai-compatible":
+        if _is_keyless_endpoint(eff_provider, eff_base):
             pass
         elif not key or "your_groq_key" in key.lower():
             hint = {
                 "groq": "get a free key: https://console.groq.com/keys",
+                "gemini": "get a free key: https://aistudio.google.com/apikey",
                 "openai": "get a key: https://platform.openai.com/api-keys",
                 "anthropic": "get a key: https://console.anthropic.com",
-            }.get(provider, "set it to your provider's key")
+                "openrouter": "get a key: https://openrouter.ai/keys",
+            }.get(eff_provider, "set it to your provider's key")
+            if provider is not None:
+                return False, f"API key is required for {eff_provider} ({hint})."
             return False, (
                 "GROQ_API_KEY is not set (the universal API-key slot - "
                 f"historical name). {hint}."
             )
-        package_ok, package_message = _provider_package_ok(provider)
+        package_ok, package_message = _provider_package_ok(eff_provider)
         if not package_ok:
             return False, package_message
-        return self.check_models_status(key, timeout_seconds)
+        return self.check_models_status(
+            key,
+            timeout_seconds,
+            provider=eff_provider,
+            base_url=eff_base,
+            model=model,
+        )
 
 
 class FakeProviderAdapter:
@@ -1551,7 +1978,13 @@ class FakeProviderAdapter:
                 else:
                     self._models.pop(k, None)
 
-    def get_model(self, profile: str, *, api_key: str | None = None) -> Any:
+    def get_model(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
         if profile in self._models:
             return self._models[profile]
         alias = self._ALIASES.get(profile)
@@ -1559,7 +1992,13 @@ class FakeProviderAdapter:
             return self._models[alias]
         raise KeyError(f"FakeProviderAdapter has no model registered for profile {profile!r}")
 
-    def get_fallback_model(self, profile: str, *, api_key: str | None = None) -> Any:
+    def get_fallback_model(
+        self,
+        profile: str,
+        *,
+        api_key: str | None = None,
+        override: ProviderOverride | None = None,
+    ) -> Any:
         if profile in self._models:
             return self._models[profile]
         alias = self._ALIASES.get(profile)
@@ -1575,6 +2014,9 @@ class FakeProviderAdapter:
         timeout_seconds: float = 8.0,
         *,
         api_key: str | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
     ) -> tuple[bool, str]:
         if self._health_fn is not None:
             return self._health_fn()
@@ -1585,6 +2027,9 @@ class FakeProviderAdapter:
         key: str,
         timeout_seconds: float = 8.0,
         *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
         http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
     ) -> tuple[bool, str]:
         if self._models_status_fn is not None:
@@ -1603,6 +2048,7 @@ class LLMGateway:
     def __init__(self, adapter: Optional[ProviderAdapter] = None) -> None:
         self._adapter: ProviderAdapter = adapter or LiveProviderAdapter()
         self._active_api_key: str | None = None
+        self._active_override: ProviderOverride | None = None
         self._rl_lock = threading.Lock()
         self._rl_trackers: list[RateLimitTracker] = []
 
@@ -1611,16 +2057,36 @@ class LLMGateway:
         return self._adapter
 
     def active_api_key(self) -> str | None:
+        if self._active_override is not None and self._active_override.api_key is not None:
+            return self._active_override.api_key
         return self._active_api_key
+
+    def active_override(self) -> ProviderOverride | None:
+        return self._active_override
 
     @contextmanager
     def key_override(self, api_key: str | None) -> Iterator[None]:
-        prev = self._active_api_key
+        prev_key = self._active_api_key
+        prev_ov = self._active_override
         self._active_api_key = api_key
+        self._active_override = None
         try:
             yield
         finally:
-            self._active_api_key = prev
+            self._active_api_key = prev_key
+            self._active_override = prev_ov
+
+    @contextmanager
+    def provider_override(self, override: ProviderOverride | None) -> Iterator[None]:
+        prev_key = self._active_api_key
+        prev_ov = self._active_override
+        self._active_override = override
+        self._active_api_key = override.api_key if override is not None else None
+        try:
+            yield
+        finally:
+            self._active_override = prev_ov
+            self._active_api_key = prev_key
 
     def _push_rl_tracker(self, tracker: RateLimitTracker) -> None:
         with self._rl_lock:
@@ -1663,7 +2129,11 @@ class LLMGateway:
             pass
 
     def get_model(self, profile: str) -> Any:
-        return self._adapter.get_model(profile, api_key=self._active_api_key)
+        return self._adapter.get_model(
+            profile,
+            api_key=self.active_api_key(),
+            override=self._active_override,
+        )
 
     def invoke_text(self, profile: str, messages: list, *, label: str = "") -> TextCallResult:
         model = self.get_model(profile)
@@ -1694,7 +2164,11 @@ class LLMGateway:
     ) -> StructuredCallResult[T]:
         primary = self.get_model(profile)
         fallback = (
-            self._adapter.get_fallback_model(fallback_profile, api_key=self._active_api_key)
+            self._adapter.get_fallback_model(
+                fallback_profile,
+                api_key=self.active_api_key(),
+                override=self._active_override,
+            )
             if fallback_profile
             else None
         )
@@ -1723,18 +2197,40 @@ class LLMGateway:
         )
 
     def check_health(
-        self, timeout_seconds: float = 8.0, *, api_key: str | None = None
+        self,
+        timeout_seconds: float = 8.0,
+        *,
+        api_key: str | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
     ) -> tuple[bool, str]:
-        return self._adapter.check_health(timeout_seconds, api_key=api_key)
+        return self._adapter.check_health(
+            timeout_seconds,
+            api_key=api_key,
+            provider=provider,
+            base_url=base_url,
+            model=model,
+        )
 
     def check_models_status(
         self,
         key: str,
         timeout_seconds: float = 8.0,
         *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
         http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
     ) -> tuple[bool, str]:
-        return self._adapter.check_models_status(key, timeout_seconds, http_get=http_get)
+        return self._adapter.check_models_status(
+            key,
+            timeout_seconds,
+            provider=provider,
+            base_url=base_url,
+            model=model,
+            http_get=http_get,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1775,18 +2271,39 @@ def groq_key_override(api_key: str | None) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def provider_override(override: ProviderOverride | None) -> Iterator[None]:
+    """Bind all ``default_gateway()`` calls to a validated ``ProviderOverride``."""
+    with default_gateway().provider_override(override):
+        yield
+
+
 def active_groq_key() -> str | None:
     """Return the active BYO Groq key on ``default_gateway()``, if any."""
     return default_gateway().active_api_key()
+
+
+def active_provider_override() -> ProviderOverride | None:
+    """Return the active ``ProviderOverride`` on ``default_gateway()``, if any."""
+    return default_gateway().active_override()
 
 
 def check_provider_health(
     timeout_seconds: float = 8.0,
     *,
     api_key: str | None = None,
+    provider: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
 ) -> tuple[bool, str]:
-    """Startup health check for the active LLM provider (never raises)."""
-    return default_gateway().check_health(timeout_seconds, api_key=api_key)
+    """Startup or BYOK health check for the active or requested LLM provider (never raises)."""
+    return default_gateway().check_health(
+        timeout_seconds,
+        api_key=api_key,
+        provider=provider,
+        base_url=base_url,
+        model=model,
+    )
 
 
 def check_models_status(
@@ -1795,15 +2312,17 @@ def check_models_status(
     *,
     provider: str | None = None,
     base_url: str | None = None,
+    model: str | None = None,
     http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
 ) -> tuple[bool, str]:
     """One cheap GET <provider>/models status check via the active gateway or overrides."""
-    if provider is not None or base_url is not None or http_get is not None:
+    if provider is not None or base_url is not None or model is not None or http_get is not None:
         return _run_models_status_check(
             key,
             timeout_seconds,
             provider=provider,
             base_url=base_url,
+            model=model,
             http_get=http_get,
         )
     return default_gateway().check_models_status(key, timeout_seconds)
@@ -1829,18 +2348,24 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "CLOUD_CLIENT_PROVIDERS",
     "FakeProviderAdapter",
     "GLOBAL_TOKEN_LIMITER",
     "LLMGateway",
+    "LOCAL_CLIENT_PROVIDERS",
     "LiveProviderAdapter",
     "ProactiveTokenLimiter",
     "ProviderAdapter",
+    "ProviderOverride",
+    "ProviderValidationError",
     "RateLimitTracker",
+    "SUPPORTED_CLIENT_PROVIDERS",
     "StructuredCallResult",
     "TextCallResult",
     "TokenBreakdown",
     "TokenUsageTracker",
     "active_groq_key",
+    "active_provider_override",
     "check_models_status",
     "check_provider_health",
     "default_gateway",
@@ -1851,8 +2376,10 @@ __all__ = [
     "groq_key_override",
     "instrument_rate_limit_hooks",
     "invoke_structured_with_repair",
+    "provider_override",
     "record_rate_limit_429",
     "record_retry_backoff",
     "resolve_model_name",
     "use_gateway",
+    "validate_client_provider_override",
 ]

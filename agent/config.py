@@ -15,10 +15,17 @@ load_dotenv()
 # API-key slot for every provider (historical name); LLM_BASE_URL overrides
 # the endpoint when set (for anthropic, an anthropic-compatible endpoint).
 _LLM_PROVIDER_RAW = os.environ.get("LLM_PROVIDER", "groq").strip().lower()
-LLM_PROVIDER = (_LLM_PROVIDER_RAW
-                if _LLM_PROVIDER_RAW in {"groq", "openai", "anthropic",
-                                         "openai-compatible"}
-                else "groq")
+_SUPPORTED_ENV_PROVIDERS = {
+    "groq",
+    "gemini",
+    "openai",
+    "anthropic",
+    "openrouter",
+    "ollama",
+    "lmstudio",
+    "openai-compatible",
+}
+LLM_PROVIDER = _LLM_PROVIDER_RAW if _LLM_PROVIDER_RAW in _SUPPORTED_ENV_PROVIDERS else "groq"
 
 # Per-provider tier defaults: (primary, fallback, emergency) - the classic
 # three-tier ladder kept WITHIN one provider (a degraded run falls to a
@@ -31,9 +38,14 @@ _PROVIDER_MODEL_DEFAULTS = {
     # primary+fallback). Verified present on the live catalog:
     # 'qwen/qwen3.8-27b'.
     "groq": ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"),
+    "gemini": ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"),
     "openai": ("gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano"),
     "anthropic": ("claude-sonnet-4-5", "claude-haiku-4-5",
                   "claude-3-5-haiku-latest"),
+    "openrouter": ("anthropic/claude-sonnet-4.5", "openai/gpt-4.1-mini",
+                   "google/gemini-2.5-flash"),
+    "ollama": ("gpt-oss:20b", "gpt-oss:20b", "gpt-oss:20b"),
+    "lmstudio": ("local-model", "local-model", "local-model"),
     # A self-hosted endpoint serves whatever models it has - set
     # PRIMARY_MODEL/FALLBACK_MODEL/EMERGENCY_MODEL to its names (Ollama's
     # gpt-oss tags assumed as the default; the health check lists what the
@@ -59,6 +71,22 @@ INTERVIEW_PREP_MODEL = os.environ.get("INTERVIEW_PREP_MODEL", _EMERGENCY_MODEL)
 # (local Ollama) runs without one, which also relaxes the import-time key
 # requirement below.
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip()
+
+
+def local_llm_providers_allowed() -> bool:
+    """Allow per-request loopback LLM endpoints (Ollama / LM Studio) only locally
+    unless explicitly enabled via ALLOW_LOCAL_LLM_PROVIDERS."""
+    explicit = os.environ.get("ALLOW_LOCAL_LLM_PROVIDERS", "").strip().lower()
+    if explicit in {"1", "true", "yes", "on"}:
+        return True
+    if explicit in {"0", "false", "no", "off"}:
+        return False
+    bind_host = (
+        os.environ.get("APP_BIND_HOST")
+        or os.environ.get("HOST")
+        or "127.0.0.1"
+    ).strip().lower()
+    return bind_host in {"127.0.0.1", "localhost", "::1", ""}
 # Hard cap per LLM call in seconds (the SDK's own default is 10 minutes - a hung
 # call used to stall the serialized pipeline for everyone).
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", 120))

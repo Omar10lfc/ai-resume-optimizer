@@ -32,7 +32,19 @@ export type ApiErrorCode =
   | "ARTIFACT_REGEN_UNAVAILABLE"
   | "LICENSE_REQUIRED"
   | "LICENSE_INVALID"
-  | "LICENSE_VERIFICATION_UNAVAILABLE";
+  | "LICENSE_VERIFICATION_UNAVAILABLE"
+  | "INVALID_LLM_PROVIDER"
+  | "LLM_BASE_URL_BLOCKED";
+
+export type LlmProviderId =
+  | ""
+  | "groq"
+  | "gemini"
+  | "openai"
+  | "anthropic"
+  | "openrouter"
+  | "ollama"
+  | "lmstudio";
 
 export interface LicenseStatus {
   required: boolean;

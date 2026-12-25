@@ -2647,3 +2647,98 @@ test("CraftChecksPanel renders sanitized hints cleanly with zero prohibited pros
     await vite.close();
   }
 });
+
+test("Multi-provider BYOK headers, error classification, and SettingsModal provider picker hold", async () => {
+  const errorsMod = await import("../src/lib/errors.ts");
+  for (const code of ["INVALID_LLM_PROVIDER", "LLM_BASE_URL_BLOCKED"]) {
+    const info = errorsMod.classifyError({ code });
+    assert.equal(info.action, "Open Settings");
+    assert.equal(info.detail.includes("\u2014"), false);
+    assertCleanProse(`${info.title} ${info.detail}`, code);
+  }
+
+  const prevFetch = globalThis.fetch;
+  const captured = [];
+  globalThis.fetch = async (url, init = {}) => {
+    captured.push({ url: String(url), headers: init.headers ?? {} });
+    return new Response(JSON.stringify({ ok: true, message: "OK" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    const apiMod = await import("../src/api.ts");
+    await apiMod.checkProviderHealthWithSettings({
+      backendUrl: "http://127.0.0.1:8000",
+      appAuthUser: "",
+      appAuthPass: "",
+      customGroqKey: "gsk_stale",
+      licenseKey: "",
+      llmProvider: "gemini",
+      llmApiKey: "AIza_test",
+      llmModel: "gemini-2.5-flash",
+      llmBaseUrl: "http://evil.invalid",
+    });
+    assert.equal(captured[0].headers["X-LLM-Provider"], "gemini");
+    assert.equal(captured[0].headers["X-LLM-Api-Key"], "AIza_test");
+    assert.equal(captured[0].headers["X-LLM-Model"], "gemini-2.5-flash");
+    assert.equal(captured[0].headers["X-Groq-Api-Key"], undefined);
+    assert.equal(captured[0].headers["X-LLM-Base-Url"], undefined);
+
+    await apiMod.checkProviderHealthWithSettings({
+      backendUrl: "http://127.0.0.1:8000",
+      appAuthUser: "",
+      appAuthPass: "",
+      customGroqKey: "gsk_legacy",
+      licenseKey: "",
+    });
+    assert.equal(captured[1].headers["X-Groq-Api-Key"], "gsk_legacy");
+    assert.equal(captured[1].headers["X-LLM-Provider"], undefined);
+    assert.equal(captured[1].headers["X-LLM-Base-Url"], undefined);
+
+    await apiMod.checkProviderHealthWithSettings({
+      backendUrl: "http://127.0.0.1:8000",
+      appAuthUser: "",
+      appAuthPass: "",
+      customGroqKey: "",
+      licenseKey: "",
+      llmProvider: "ollama",
+      llmModel: "qwen2.5:14b",
+      llmBaseUrl: "http://localhost:11434/v1",
+    });
+    assert.equal(captured[2].headers["X-LLM-Provider"], "ollama");
+    assert.equal(captured[2].headers["X-LLM-Model"], "qwen2.5:14b");
+    assert.equal(captured[2].headers["X-LLM-Base-Url"], "http://localhost:11434/v1");
+    assert.equal(captured[2].headers["X-Groq-Api-Key"], undefined);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  for (const rel of ["src/lib/llmProviders.ts", "src/components/SettingsModal.tsx", "src/lib/errors.ts"]) {
+    const text = fs.readFileSync(path.resolve(rel), "utf8");
+    assert.equal(text.includes("\u2014"), false, `${rel} contains em dash`);
+    assert.equal(text.includes(" \u2013 "), false, `${rel} contains spaced en dash`);
+    assertCleanProse(text, rel);
+  }
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { SettingsModal } = await vite.ssrLoadModule("/src/components/SettingsModal.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(SettingsModal, { isOpen: true, onClose: () => {} }),
+    );
+    assert.ok(html.includes("settings-llm-provider"));
+    assert.ok(html.includes("Google Gemini (Free tier)"));
+    assert.ok(html.includes("Ollama (Local)"));
+    assert.ok(html.includes("OpenRouter"));
+    assert.ok(html.includes("Canto license key (optional)"));
+    assertCleanProse(html, "SettingsModal BYOK SSR");
+  } finally {
+    await vite.close();
+  }
+});

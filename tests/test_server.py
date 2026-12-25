@@ -189,12 +189,17 @@ def test_health_reflects_startup_check_when_lifespan_ran(monkeypatch):
     with use_gateway(LLMGateway(adapter=adapter)):
         with TestClient(server_app.app) as c:
             body = c.get("/api/v1/health").json()
-    assert body == {
-        "ok": False,
-        "message": "groq is down",
-        "url_import": {"enabled": False, "allowed_domains": []},
-        # Item 8: health is the limits surface (resume/job/notes chars + timeout).
-        "limits": server_app._edge_limits(),
+    assert set(body.keys()) == {"ok", "message", "url_import", "limits", "license", "llm"}
+    assert body["ok"] is False
+    assert body["message"] == "groq is down"
+    assert body["url_import"] == {"enabled": False, "allowed_domains": []}
+    # Item 8: health is the limits surface (resume/job/notes chars + timeout).
+    assert body["limits"] == server_app._edge_limits()
+    assert isinstance(body["license"], dict)
+    assert body["llm"] == {
+        "default_provider": server_app.agent_config.LLM_PROVIDER,
+        "local_providers_enabled": server_app.agent_config.local_llm_providers_allowed(),
+        "supported_providers": list(server_app.SUPPORTED_CLIENT_PROVIDERS),
     }
 
 
@@ -1329,11 +1334,16 @@ def test_health_with_user_key_validates_that_key(client, monkeypatch):
         body = client.get("/api/v1/health",
                           headers={server_app._CLIENT_GROQ_KEY_HEADER: BYO_KEY}).json()
     assert seen["key"] == BYO_KEY
-    assert body == {
-        "ok": True,
-        "message": "API reachable (99 models).",
-        "url_import": {"enabled": False, "allowed_domains": []},
-        "limits": server_app._edge_limits(),
+    assert set(body.keys()) == {"ok", "message", "url_import", "limits", "license", "llm"}
+    assert body["ok"] is True
+    assert body["message"] == "API reachable (99 models)."
+    assert body["url_import"] == {"enabled": False, "allowed_domains": []}
+    assert body["limits"] == server_app._edge_limits()
+    assert isinstance(body["license"], dict)
+    assert body["llm"] == {
+        "default_provider": server_app.agent_config.LLM_PROVIDER,
+        "local_providers_enabled": server_app.agent_config.local_llm_providers_allowed(),
+        "supported_providers": list(server_app.SUPPORTED_CLIENT_PROVIDERS),
     }
 
     # no header -> unchanged behavior (pre-parse comes from startup state)

@@ -7,6 +7,7 @@ import type {
   ClassifiedNoteLine,
   JourneyInsights,
   LicenseStatus,
+  LlmProviderId,
   OptimizationResult,
   PaginatedApplicationsResponse,
   ProofItem,
@@ -85,6 +86,10 @@ export interface ExtensionSettings {
   appAuthPass: string;
   customGroqKey: string;
   licenseKey: string;
+  llmProvider?: LlmProviderId;
+  llmApiKey?: string;
+  llmModel?: string;
+  llmBaseUrl?: string;
 }
 
 export interface ProviderHealth {
@@ -109,6 +114,11 @@ export interface ProviderHealth {
     organization_id: string;
     environment: "production" | "sandbox";
   };
+  llm?: {
+    default_provider: string;
+    local_providers_enabled: boolean;
+    supported_providers: string[];
+  };
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -117,6 +127,10 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   appAuthPass: "",
   customGroqKey: "",
   licenseKey: "",
+  llmProvider: "",
+  llmApiKey: "",
+  llmModel: "",
+  llmBaseUrl: "",
 };
 
 export async function getSettings(): Promise<ExtensionSettings> {
@@ -128,14 +142,25 @@ export async function getSettings(): Promise<ExtensionSettings> {
         "appAuthPass",
         "customGroqKey",
         "licenseKey",
+        "llmProvider",
+        "llmApiKey",
+        "llmModel",
+        "llmBaseUrl",
       ])) as Record<string, string | undefined>;
 
+      const legacyKey = typeof data.customGroqKey === "string" ? data.customGroqKey : "";
+      const llmProvider = (typeof data.llmProvider === "string" ? data.llmProvider : "") as LlmProviderId;
+      const llmApiKey = typeof data.llmApiKey === "string" && data.llmApiKey ? data.llmApiKey : legacyKey;
       return {
         backendUrl: typeof data.backendUrl === "string" ? data.backendUrl : DEFAULT_SETTINGS.backendUrl,
         appAuthUser: typeof data.appAuthUser === "string" ? data.appAuthUser : "",
         appAuthPass: typeof data.appAuthPass === "string" ? data.appAuthPass : "",
-        customGroqKey: typeof data.customGroqKey === "string" ? data.customGroqKey : "",
+        customGroqKey: legacyKey,
         licenseKey: typeof data.licenseKey === "string" ? data.licenseKey : "",
+        llmProvider,
+        llmApiKey,
+        llmModel: typeof data.llmModel === "string" ? data.llmModel : "",
+        llmBaseUrl: typeof data.llmBaseUrl === "string" ? data.llmBaseUrl : "",
       };
     } catch {
       // fallback
@@ -146,7 +171,11 @@ export async function getSettings(): Promise<ExtensionSettings> {
   try {
     const raw = localStorage.getItem("resume_optimizer_settings");
     if (raw) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const parsed = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as ExtensionSettings;
+      if (!parsed.llmApiKey && parsed.customGroqKey) {
+        parsed.llmApiKey = parsed.customGroqKey;
+      }
+      return parsed;
     }
   } catch {
     // fallback
@@ -211,8 +240,30 @@ function buildAuthHeaders(settings: ExtensionSettings): Record<string, string> {
     headers["Authorization"] = `Basic ${btoa(binary)}`;
   }
 
-  if (settings.customGroqKey) {
-    headers["X-Groq-Api-Key"] = settings.customGroqKey.trim();
+  const prov = settings.llmProvider || "";
+  const apiKey = (
+    settings.llmApiKey ||
+    (prov === "" || prov === "groq" ? settings.customGroqKey : "")
+  ).trim();
+  if (prov) {
+    headers["X-LLM-Provider"] = prov;
+  }
+  if (apiKey) {
+    if (prov && prov !== "groq") {
+      headers["X-LLM-Api-Key"] = apiKey;
+    } else {
+      headers["X-Groq-Api-Key"] = apiKey;
+      if (prov === "groq") {
+        headers["X-LLM-Api-Key"] = apiKey;
+      }
+    }
+  }
+  const model = settings.llmModel?.trim();
+  if (model) {
+    headers["X-LLM-Model"] = model;
+  }
+  if ((prov === "ollama" || prov === "lmstudio") && settings.llmBaseUrl?.trim()) {
+    headers["X-LLM-Base-Url"] = settings.llmBaseUrl.trim();
   }
 
   if (settings.licenseKey) {

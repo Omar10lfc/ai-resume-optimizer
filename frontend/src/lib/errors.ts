@@ -142,6 +142,18 @@ const BY_CODE: Record<string, ErrorInfo> = {
     detail: "Polar did not respond in time. Wait a moment and try again.",
     action: "Retry",
   },
+  INVALID_LLM_PROVIDER: {
+    kind: "unknown",
+    title: "Unsupported AI provider",
+    detail: "The selected AI provider is not supported by this server. Choose a listed provider in Settings.",
+    action: "Open Settings",
+  },
+  LLM_BASE_URL_BLOCKED: {
+    kind: "unknown",
+    title: "Provider endpoint blocked",
+    detail: "Custom endpoint URLs are blocked for cloud providers, and local models only run against a local server. Review your provider settings.",
+    action: "Open Settings",
+  },
   QUEUE_FULL: TEMPLATES.busy,
   RATE_LIMITED: TEMPLATES.rate_limit,
   REGENERATE_RATE_LIMITED: {
