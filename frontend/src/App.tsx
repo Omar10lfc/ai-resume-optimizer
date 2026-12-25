@@ -2,10 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Header } from "./components/Header";
 import { StepTimeline } from "./components/StepTimeline";
 import { InputSection, type JobMeta } from "./components/InputSection";
-import { HumanReviewModal, type HumanReviewSubmitMeta } from "./components/HumanReviewModal";
-import { ResultsDashboard } from "./components/ResultsDashboard";
+import type { HumanReviewSubmitMeta } from "./components/HumanReviewModal";
 import { ErrorState } from "./components/ErrorState";
-import { Onboarding } from "./components/Onboarding";
 import { ToastStack } from "./components/ToastStack";
 import { useToasts } from "./lib/useToasts";
 import { isOnboarded } from "./lib/onboarding";
@@ -57,6 +55,15 @@ import type {
 } from "./types";
 import { FileText, WarningCircle, X } from "@phosphor-icons/react";
 
+const HumanReviewModal = lazy(() =>
+  import("./components/HumanReviewModal").then((m) => ({ default: m.HumanReviewModal })),
+);
+const ResultsDashboard = lazy(() =>
+  import("./components/ResultsDashboard").then((m) => ({ default: m.ResultsDashboard })),
+);
+const Onboarding = lazy(() =>
+  import("./components/Onboarding").then((m) => ({ default: m.Onboarding })),
+);
 const JourneyView = lazy(() => import("./components/JourneyView"));
 const VaultView = lazy(() => import("./components/VaultView"));
 const SettingsModal = lazy(() =>
@@ -1256,19 +1263,21 @@ export function App() {
                       Saved story in Vault
                     </p>
                   )}
-                  <HumanReviewModal
-                    key={session || "new"}
-                    missingSkills={missingSkills}
-                    userNotes={userNotes}
-                    setUserNotes={setUserNotes}
-                    gapTriage={gapTriage}
-                    gapItems={gapItems}
-                    maxNotesChars={providerLimits?.notes_chars ?? 4000}
-                    onSubmit={(notes, decisions, meta) =>
-                      void handleOptimizeStep2(notes, decisions, false, meta)
-                    }
-                    isProcessing={stage === "step2_running"}
-                  />
+                  <Suspense fallback={<ReviewSkeleton />}>
+                    <HumanReviewModal
+                      key={session || "new"}
+                      missingSkills={missingSkills}
+                      userNotes={userNotes}
+                      setUserNotes={setUserNotes}
+                      gapTriage={gapTriage}
+                      gapItems={gapItems}
+                      maxNotesChars={providerLimits?.notes_chars ?? 4000}
+                      onSubmit={(notes, decisions, meta) =>
+                        void handleOptimizeStep2(notes, decisions, false, meta)
+                      }
+                      isProcessing={stage === "step2_running"}
+                    />
+                  </Suspense>
                 </>
               )}
 
@@ -1276,28 +1285,30 @@ export function App() {
               {stage === "step2_running" && <ResultsSkeleton />}
               {result && (
                 <div ref={resultsRef} className="scroll-mt-16">
-                  <ResultsDashboard
-                    key={result.session}
-                    result={result}
-                    originalResume={result.original_resume
-                      ?? (resumeMode === "paste" ? resumeText : undefined)}
-                    isRerunning={isProcessing}
-                    maxNotesChars={providerLimits?.notes_chars ?? 4000}
-                    roleTitle={jobMeta?.title?.trim() || savedChapterTitle || null}
-                    onStageUpdated={() => setJourneyRefreshToken((n) => n + 1)}
-                    onConfirmGapNote={(gap, note) => {
-                      const trimmed = note.trim();
-                      if (!trimmed) return;
-                      const { decisions, notes } = appendConfirmedGapEvidence(
-                        reviewDecisionsRef.current,
-                        userNotesRef.current,
-                        gap,
-                        trimmed,
-                      );
-                      setUserNotes(notes);
-                      void handleOptimizeStep2(notes, decisions);
-                    }}
-                  />
+                  <Suspense fallback={<ResultsSkeleton />}>
+                    <ResultsDashboard
+                      key={result.session}
+                      result={result}
+                      originalResume={result.original_resume
+                        ?? (resumeMode === "paste" ? resumeText : undefined)}
+                      isRerunning={isProcessing}
+                      maxNotesChars={providerLimits?.notes_chars ?? 4000}
+                      roleTitle={jobMeta?.title?.trim() || savedChapterTitle || null}
+                      onStageUpdated={() => setJourneyRefreshToken((n) => n + 1)}
+                      onConfirmGapNote={(gap, note) => {
+                        const trimmed = note.trim();
+                        if (!trimmed) return;
+                        const { decisions, notes } = appendConfirmedGapEvidence(
+                          reviewDecisionsRef.current,
+                          userNotesRef.current,
+                          gap,
+                          trimmed,
+                        );
+                        setUserNotes(notes);
+                        void handleOptimizeStep2(notes, decisions);
+                      }}
+                    />
+                  </Suspense>
                 </div>
               )}
           </div>
@@ -1349,7 +1360,11 @@ export function App() {
           <PrivacyTermsPage onClose={closePrivacy} />
         </Suspense>
       )}
-      <Onboarding open={onboardingOpen} onDone={() => setOnboardingOpen(false)} />
+      {onboardingOpen && (
+        <Suspense fallback={null}>
+          <Onboarding open onDone={() => setOnboardingOpen(false)} />
+        </Suspense>
+      )}
       {isSettingsOpen && (
         <Suspense fallback={null}>
           <SettingsModal

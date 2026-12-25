@@ -2916,3 +2916,19 @@ test("Task V2.1-3: SettingsModal renders accessible paper size and LaTeX templat
     await vite.close();
   }
 });
+
+test("App.tsx lazy-loads ResultsDashboard, HumanReviewModal, and Onboarding", () => {
+  const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+  for (const name of ["ResultsDashboard", "HumanReviewModal", "Onboarding"]) {
+    assert.equal(
+      new RegExp(`^import\\s+(?!type\\b).*\\b${name}\\b.*from\\s+["']\\.\\/components\\/${name}["']`, "m").test(appSrc),
+      false,
+      `${name} should not be eagerly value-imported in App.tsx`,
+    );
+    assert.match(
+      appSrc,
+      new RegExp(`const\\s+${name}\\s*=\\s*lazy\\(\\(\\)\\s*=>`),
+      `${name} should be lazy-loaded via React.lazy in App.tsx`,
+    );
+  }
+});

@@ -526,3 +526,73 @@ def test_step2_validates_export_options_and_preserves_idempotency_compatibility(
     assert regen_cover_tex.status_code == 200
     assert "Cover-Letter.tex" in regen_cover_tex.headers["content-disposition"]
     assert b"documentclass" in regen_cover_tex.content
+
+
+def test_dockerfile_keeps_slim_texlive_without_fonts_extra():
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "texlive-latex-base" in dockerfile
+    assert "texlive-latex-extra" in dockerfile
+    assert "texlive-fonts-recommended" in dockerfile
+    assert "texlive-fonts-extra" not in dockerfile
+
+
+@pytest.mark.skipif(not HAVE_PDFLATEX, reason="pdflatex not installed")
+def test_pdflatex_compiles_slim_container_font_fallbacks(tmp_path):
+    """Force the \\IfFileExists FALSE branch so helvet/charter fallbacks are
+    compiled for real via pdflatex (matching slim Debian TeX Live containers)."""
+    data = parse_markdown_resume(SAMPLE_RESUME_MD)
+    cases = [
+        (
+            "modern_helvet_a4",
+            render_resume_tex(data, paper_size="a4", latex_template="r3sume-modern")
+            .replace("carlito.sty", "__absent_carlito__.sty"),
+            595.28,
+            841.89,
+            r"\usepackage[scaled]{helvet}\renewcommand\familydefault{\sfdefault}",
+        ),
+        (
+            "classic_charter_letter",
+            render_resume_tex(data, paper_size="letter", latex_template="r3sume-classic")
+            .replace("XCharter.sty", "__absent_XCharter__.sty"),
+            612.0,
+            792.0,
+            r"\usepackage{charter}",
+        ),
+        (
+            "cover_helvet_a4",
+            render_cover_letter_tex(
+                SAMPLE_COVER_TEXT,
+                contact=data.contact,
+                paper_size="a4",
+                latex_template="r3sume-modern",
+            ).replace("carlito.sty", "__absent_carlito__.sty"),
+            595.28,
+            841.89,
+            r"\usepackage[scaled]{helvet}\renewcommand\familydefault{\sfdefault}",
+        ),
+        (
+            "cover_charter_letter",
+            render_cover_letter_tex(
+                SAMPLE_COVER_TEXT,
+                contact=data.contact,
+                paper_size="letter",
+                latex_template="r3sume-classic",
+            ).replace("XCharter.sty", "__absent_XCharter__.sty"),
+            612.0,
+            792.0,
+            r"\usepackage{charter}",
+        ),
+    ]
+    for label, tex, expected_w, expected_h, expected_fallback in cases:
+        assert expected_fallback in tex, f"{label} missing expected fallback token"
+        pdf_path = latex_to_pdf(tex, tmp_path, f"{label}.pdf")
+        assert pdf_path is not None, f"pdflatex failed for fallback {label}"
+        reader = PdfReader(pdf_path)
+        box = reader.pages[0].mediabox
+        assert abs(float(box.width) - expected_w) <= 3, f"{label} width {box.width} != {expected_w}"
+        assert abs(float(box.height) - expected_h) <= 3, f"{label} height {box.height} != {expected_h}"
+        text = reader.pages[0].extract_text() or ""
+        assert text.strip(), f"{label} produced no extractable text"
+        assert "(cid:" not in text and "\ufffd" not in text, f"{label} text layer damaged"
+        check = verify_pdf(pdf_path, expected_pages=1)
+        assert check["ok"], f"{label} verify_pdf failed: {check}"
