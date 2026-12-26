@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { BookmarkSimple, NotePencil } from "@phosphor-icons/react";
+import { BookmarkSimpleIcon, NotePencilIcon } from "@phosphor-icons/react";
 import { SAMPLE_BULLETS, SAMPLE_CANDIDATE } from "../data/site";
 
 type StageView = "sheet" | "workspace";
@@ -131,9 +131,9 @@ export function AuthorshipStage() {
                       }`}
                     >
                       {selected.kind === "vault" ? (
-                        <BookmarkSimple size={16} weight="fill" aria-hidden="true" />
+                        <BookmarkSimpleIcon size={16} weight="fill" aria-hidden="true" />
                       ) : (
-                        <NotePencil size={16} weight="bold" aria-hidden="true" />
+                        <NotePencilIcon size={16} weight="bold" aria-hidden="true" />
                       )}
                       <span>
                         {selected.kind === "vault"

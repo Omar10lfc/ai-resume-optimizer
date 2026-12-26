@@ -69,14 +69,23 @@ export const PrivacyTermsPage: FC<{ onClose: () => void }> = ({ onClose }) => {
                 stories, or a resume file upload).
               </li>
               <li>
-                During Step 1 and Step 2 they are sent to the model provider ({MODEL_PROVIDER} by
-                default), and names, emails and phone numbers are sent to the provider unredacted as
-                part of the request. Retention on the provider side follows the provider's own
-                terms.
+                During Step 1 and Step 2 they are sent to your configured model provider (
+                {MODEL_PROVIDER} by default, or Gemini, OpenAI, Anthropic, OpenRouter, or a local
+                Ollama or LM Studio server on a local backend) configured via per-request headers,
+                and names, emails and phone numbers are sent to the provider unredacted as part of
+                the request. Retention on the provider side follows the provider&apos;s own terms.
+              </li>
+              <li>
+                When browser storage is available, an anonymous trial identifier
+                (<code>canto_client_id</code> on web, <code>cantoClientId</code> in the extension)
+                is sent in the <code>X-Canto-Client-Id</code> header on API requests to your
+                configured backend (hashed in memory for trial tracking when enabled). Your license
+                key (<code>X-Canto-License-Key</code>) is sent only when you enter one and is
+                verified directly with Polar without storing a local billing database.
               </li>
               <li>
                 Canto stores your resume, job description, Proof Vault stories, and run results in
-                the local app's databases: application history and Proof Vault stories
+                the local app&apos;s databases: application history and Proof Vault stories
                 (data/profile.sqlite3), the recent-run ledger (data/artifacts/runs.sqlite3), and
                 session checkpoints (data/checkpoints/). The web app also keeps a copy of your resume
                 in browser local storage.
@@ -89,13 +98,25 @@ export const PrivacyTermsPage: FC<{ onClose: () => void }> = ({ onClose }) => {
               </li>
               <li>
                 The Chrome extension stores your resume, job postings and notes locally and sends
-                them only to the backend URL you configure.
+                them only to the backend URL you configure. Clicking &quot;Scan form questions&quot;
+                on Greenhouse, Lever, Ashby, Workday, or LinkedIn application pages reads visible
+                labels on that click only to draft copy-ready answers in memory (scanned form
+                questions are not saved to extension storage or sent to any server), skips hidden,
+                sensitive, and CAPTCHA fields, and never auto-fills or submits any form field.
               </li>
             </ul>
             <p className="mt-2">
-              To delete everything on the server, go to Settings -&gt; "Delete all server data"
-              (the app asks you to type DELETE ALL to confirm). You can clear the web app's browser
-              copy using Settings -&gt; "Forget local data" or your browser's site-clear tools.
+              To delete everything on the server, go to Settings -&gt; &quot;Delete all server
+              data&quot; (the app asks you to type DELETE ALL to confirm). You can clear the web
+              app&apos;s browser copy using Settings -&gt; &quot;Forget local data&quot; or your
+              browser&apos;s site-clear tools. For privacy or deletion questions, email{" "}
+              <a
+                href="mailto:cantoapp.support@gmail.com"
+                className="text-accent underline underline-offset-2"
+              >
+                cantoapp.support@gmail.com
+              </a>
+              .
             </p>
           </section>
 

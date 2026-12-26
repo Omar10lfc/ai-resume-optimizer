@@ -173,9 +173,16 @@ def connect_sqlite(
     return conn
 
 
+_POSITIVE_RUN_TS_SQL = (
+    "(SELECT MAX(COALESCE("
+    "CASE WHEN r.updated_at > 0 THEN r.updated_at END,"
+    " CASE WHEN r.created_at > 0 THEN r.created_at END"
+    ")) FROM runs r WHERE r.application_id = applications.id)"
+)
 _POSITIVE_HISTORICAL_TS_SQL = (
     "COALESCE(CASE WHEN updated_at > 0 THEN updated_at END,"
-    " CASE WHEN created_at > 0 THEN created_at END)"
+    " CASE WHEN created_at > 0 THEN created_at END,"
+    f" {_POSITIVE_RUN_TS_SQL})"
 )
 _EFFECTIVE_APPLIED_AT_SQL = (
     "COALESCE(CASE WHEN applied_at > 0 THEN applied_at END,"
@@ -950,6 +957,16 @@ class WorkspaceStore:
                     (v for v in (row["updated_at"], row["created_at"]) if v is not None and v > 0),
                     None,
                 )
+                if fallback_ts is None:
+                    run_row = conn.execute(
+                        "SELECT MAX(COALESCE("
+                        "CASE WHEN updated_at > 0 THEN updated_at END,"
+                        " CASE WHEN created_at > 0 THEN created_at END"
+                        ")) FROM runs WHERE application_id = ?",
+                        (app_id,),
+                    ).fetchone()
+                    if run_row is not None and run_row[0] is not None and run_row[0] > 0:
+                        fallback_ts = float(run_row[0])
                 if fallback_ts is not None:
                     sets.append("applied_at = COALESCE(applied_at, ?)")
                     params.append(fallback_ts)

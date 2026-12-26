@@ -2,7 +2,7 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { AuthorshipStage } from "../components/AuthorshipStage";
 import { FaqAccordion } from "../components/FaqAccordion";
-import { Check } from "@phosphor-icons/react";
+import { CheckIcon } from "@phosphor-icons/react";
 import {
   FOUNDING_PRICE,
   INCLUDED_FEATURES,
@@ -176,7 +176,7 @@ import {
           <ul class="space-y-3 text-[0.95rem] text-ink-2">
             {INCLUDED_FEATURES.map((feature) => (
               <li class="flex items-start gap-3">
-                <Check
+                <CheckIcon
                   size={18}
                   weight="bold"
                   aria-hidden="true"

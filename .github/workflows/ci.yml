@@ -86,7 +86,10 @@ jobs:
       run: npm run typecheck:extension
 
     - name: Run frontend and extension tests
-      run: node --experimental-strip-types --test tests/*.test.mjs
+      run: npm run test
+
+    - name: Audit frontend production dependencies
+      run: npm audit --omit=dev --audit-level=high
 
     - name: Build extension
       run: npm run build:extension
@@ -107,3 +110,36 @@ jobs:
             exit 1
           fi
         done
+
+  site:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Node.js 22
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: site/package-lock.json
+
+    - name: Install site dependencies
+      run: npm ci
+
+    - name: Check site
+      run: npm run check
+
+    - name: Build site
+      run: npm run build
+
+    # High/critical gate stays active (0 high, 0 critical). Only
+    # --audit-level=moderate is deferred: astro@7.3.8 carries 1 moderate
+    # advisory covering 2 unreachable static-build GHSAs (GHSA-mh32-jxcr-mh9f,
+    # GHSA-r3h5-4585-7x3w) pending Node >= 22.23.4 + astro@7.5.3
+    # (review date: 2027-01-15).
+    - name: Audit site production dependencies
+      run: npm audit --omit=dev --audit-level=high

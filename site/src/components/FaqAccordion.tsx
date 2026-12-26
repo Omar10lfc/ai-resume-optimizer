@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { CaretDown } from "@phosphor-icons/react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { FAQ_ITEMS } from "../data/site";
 
 export function FaqAccordion() {
@@ -22,7 +22,7 @@ export function FaqAccordion() {
               className="flex w-full items-center justify-between gap-4 py-5 text-left text-[1.05rem] font-semibold text-ink cursor-pointer transition-[color] duration-150 hover:text-accent"
             >
               <span>{item.question}</span>
-              <CaretDown
+              <CaretDownIcon
                 size={18}
                 weight="bold"
                 aria-hidden="true"

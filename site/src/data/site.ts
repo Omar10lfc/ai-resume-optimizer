@@ -129,7 +129,7 @@ export const FAQ_ITEMS = [
     id: "byok",
     question: "Which API keys work, and do I have to pay for one?",
     answer:
-      "You can paste a free-tier Groq key in about a minute, or run local open models through Ollama or LM Studio with no API key at all. OpenAI, Anthropic, and OpenRouter-compatible endpoints are also supported via backend settings.",
+      "Pick Groq or Gemini (both offer free keys), OpenAI, Anthropic, or OpenRouter directly in Settings, or run local models through Ollama or LM Studio with no API key on a local backend.",
   },
   {
     id: "privacy",

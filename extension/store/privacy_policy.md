@@ -1,6 +1,6 @@
 # Privacy Policy: Canto (Chrome Extension)
 
-Last updated: 25 December 2026
+Last updated: 26 December 2026
 
 ## What the extension stores locally
 Using `chrome.storage.local` (and `chrome.storage.session` for active run recovery) in your browser profile, Canto stores:
@@ -17,7 +17,7 @@ Using `chrome.storage.local` (and `chrome.storage.session` for active run recove
 Nothing is stored on developer-operated servers by the extension itself. Application history and Proof Vault items live on the backend server you configure.
 
 ## Deletion and user controls
-- **Settings -> "Forget local data"** (hold for 1.5s or press Enter twice): clears `savedResumeText`, `pendingUserNotes`, `pendingScrapedJob`, `onboardedAt`, `cantoActiveSession`, and `cantoActiveJob`. Connection settings (`backendUrl`, basic-auth credentials, provider/API key settings, and license key) stay intact so you can reconnect; clear those fields manually in Settings if you want them gone.
+- **Settings -> "Forget local data"** (hold for 1.5s or press Enter twice): clears `savedResumeText`, `pendingUserNotes`, `pendingScrapedJob`, `onboardedAt`, `cantoActiveSession`, and `cantoActiveJob`. Connection settings (`backendUrl`, basic-auth credentials, provider/API key settings, license key, and `cantoClientId`) stay intact so you can reconnect; clear those fields manually in Settings if you want them gone.
 - **Settings -> "Delete all server data"** (type `DELETE ALL` to confirm): removes saved application chapters, runs, checkpoints, artifacts, and Proof Vault stories stored on your configured backend server.
 
 ## What is transmitted, and to whom
@@ -42,4 +42,4 @@ On Greenhouse, Lever, Ashby, Workday, and LinkedIn application pages, clicking *
 If Canto changes what it stores, transmits, or requests in permissions, we will update this policy in the repository and update the "Last updated" date above before publishing a new version.
 
 ## Contact
-For privacy questions or help deleting data, open an issue in the project's repository issue tracker.
+For privacy questions or help deleting data, email cantoapp.support@gmail.com or open an issue in the project's repository issue tracker.

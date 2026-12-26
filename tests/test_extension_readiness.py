@@ -272,3 +272,35 @@ def test_form_helper_is_draft_only_click_only_and_disclosed():
         assert "\u2014" not in doc, doc_name
         assert " \u2013 " not in doc, doc_name
         assert scan_prohibited_terms(doc) == [], doc_name
+
+
+def test_privacy_policies_synced_with_support_email_and_v2_features():
+    ext_privacy = (ROOT / "extension" / "store" / "privacy_policy.md").read_text(
+        encoding="utf-8"
+    )
+    assert "cantoapp.support@gmail.com" in ext_privacy
+
+    site_privacy = (ROOT / "site" / "src" / "pages" / "privacy.astro").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "SUPPORT_EMAIL",
+        "Scan form questions",
+        "Gemini",
+        "Ollama",
+        "cantoClientId",
+        "X-Canto-Client-Id",
+        "X-Canto-License-Key",
+        "never auto-fills",
+    ):
+        assert token in site_privacy, f"site privacy.astro missing {token}"
+    assert "\u2014" not in site_privacy
+    assert " \u2013 " not in site_privacy
+    assert scan_prohibited_terms(site_privacy) == []
+
+    site_data = (ROOT / "site" / "src" / "data" / "site.ts").read_text(encoding="utf-8")
+    assert 'export const SUPPORT_EMAIL = "cantoapp.support@gmail.com";' in site_data
+    assert "Gemini" in site_data
+    assert "\u2014" not in site_data
+    assert " \u2013 " not in site_data
+    assert scan_prohibited_terms(site_data) == []

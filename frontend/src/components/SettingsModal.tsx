@@ -722,8 +722,8 @@ const SettingsDialog: FC<{
                   className="input input-sm"
                 >
                   <option value="jake">Jake&apos;s Resume (default)</option>
-                  <option value="r3sume-modern">r3sume Modern (sans-serif, navy)</option>
-                  <option value="r3sume-classic">r3sume Classic (serif, black)</option>
+                  <option value="r3sume-modern">Jake&apos;s Template - Modern (sans-serif, navy)</option>
+                  <option value="r3sume-classic">Jake&apos;s Template - Classic (serif, black)</option>
                 </select>
                 <p id="settings-latex-template-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                   Used for LaTeX PDF compilation and downloadable .tex files (including cover letters). Saved locally.

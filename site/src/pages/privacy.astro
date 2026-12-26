@@ -12,30 +12,30 @@ import { SUPPORT_EMAIL } from "../data/site";
       <h1 class="font-serif text-[2.25rem] sm:text-[2.75rem] font-semibold tracking-[-0.02em] leading-[1.1] text-ink">
         Privacy Policy
       </h1>
-      <p class="text-[0.875rem] text-ink-3">Last updated: 21 December 2026</p>
+      <p class="text-[0.875rem] text-ink-3">Last updated: 26 December 2026</p>
     </header>
 
     <section class="space-y-3">
       <h2 class="text-[1.25rem] font-semibold text-ink">What Canto stores in your browser</h2>
       <p class="text-[1rem] leading-relaxed text-ink-2">
-        Canto keeps your saved resume draft, pending notes, last clipped job posting, theme preferences, license key, active run recovery ID, and connection settings inside your browser storage (localStorage or chrome.storage.local and chrome.storage.session). You can clear workspace drafts from Settings at any time.
+        Canto keeps your saved resume draft, pending notes, last clipped job posting, theme, export, and job fit preferences, optional provider settings, license key, anonymous trial identifier (<code>canto_client_id</code> on web, <code>cantoClientId</code> in the extension), active run recovery ID, and connection settings inside your browser storage (<code>localStorage</code> or <code>chrome.storage.local</code> and <code>chrome.storage.session</code>). You can clear workspace drafts from Settings at any time.
       </p>
     </section>
 
     <section class="space-y-3">
       <h2 class="text-[1.25rem] font-semibold text-ink">What is transmitted during a run</h2>
       <p class="text-[1rem] leading-relaxed text-ink-2">
-        When you analyze a posting or craft an application, your resume text, job posting text, notes, optional company values, and selected Proof Vault stories are sent only to the backend URL configured in Settings. Your optional API key travels in request headers to that same backend and is never saved to a developer database.
+        When you analyze a posting or craft an application, your resume text, job posting text, notes, optional company values, and selected Proof Vault stories are sent only to the backend URL configured in Settings. Optional provider settings and keys (<code>X-LLM-Provider</code>, <code>X-LLM-Api-Key</code>, <code>X-LLM-Model</code>, loopback-only <code>X-LLM-Base-Url</code>, legacy <code>X-Groq-Api-Key</code>) and any entered license key (<code>X-Canto-License-Key</code>) travel in request headers to that same backend and are never saved to a developer database. When browser storage is available, the anonymous trial identifier (<code>X-Canto-Client-Id</code>) is also sent in request headers on API requests to that backend (hashed in memory for trial tracking when enabled).
       </p>
       <p class="text-[1rem] leading-relaxed text-ink-2">
-        The backend forwards document text to your configured language model provider (Groq by default, or another provider you choose such as OpenAI, Anthropic, or a local Ollama server) strictly to generate your documents. Provider retention follows that provider's own policy.
+        The backend forwards document text (including contact details such as names, emails, and phone numbers unredacted) to your configured model provider (Groq by default, or Gemini, OpenAI, Anthropic, OpenRouter, or a local Ollama or LM Studio server on a local backend) strictly to generate your documents. Provider retention follows that provider's own policy.
       </p>
     </section>
 
     <section class="space-y-3">
-      <h2 class="text-[1.25rem] font-semibold text-ink">Chrome extension scraping</h2>
+      <h2 class="text-[1.25rem] font-semibold text-ink">Chrome extension scraping and form helper</h2>
       <p class="text-[1rem] leading-relaxed text-ink-2">
-        The extension displays a dismissible button on supported job boards (LinkedIn, Indeed, Greenhouse, Lever, Workday, and Ashby). It reads visible job posting text only when you click that button. It never scrapes in the background, collects browsing history, or includes analytics or advertising trackers.
+        The extension displays a dismissible button on supported job boards (LinkedIn, Indeed, Greenhouse, Lever, Workday, and Ashby). It reads visible job posting text only when you click that button, excluding hidden page elements. On Greenhouse, Lever, Ashby, Workday, and LinkedIn application pages, clicking "Scan form questions" in the side panel reads visible form question labels on that click only to draft copy-ready answers from your active chapter and Proof Vault. Hidden, password, file, SSN, card, and CAPTCHA fields are skipped. Scanned form questions are held in memory in the side panel, are not saved to extension storage or sent to any server, and Canto never auto-fills or submits any form field. It never scrapes in the background, collects browsing history, or includes analytics or advertising trackers.
       </p>
     </section>
 

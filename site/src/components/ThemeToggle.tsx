@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Moon, Sun } from "@phosphor-icons/react";
+import { MoonIcon, SunIcon } from "@phosphor-icons/react";
 
 type Theme = "light" | "dark";
 
@@ -41,9 +41,9 @@ export function ThemeToggle() {
       className="inline-flex h-10 w-10 items-center justify-center rounded-sm2 border border-line bg-surface text-ink-2 transition-[background-color,border-color,color,transform] duration-150 hover:bg-raised-hover hover:text-ink active:scale-[0.98] cursor-pointer"
     >
       {mounted && theme === "dark" ? (
-        <Sun size={18} weight="regular" aria-hidden="true" />
+        <SunIcon size={18} weight="regular" aria-hidden="true" />
       ) : (
-        <Moon size={18} weight="regular" aria-hidden="true" />
+        <MoonIcon size={18} weight="regular" aria-hidden="true" />
       )}
     </button>
   );

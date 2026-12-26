@@ -1044,6 +1044,7 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
         ("interviewing", "interviewing", now - 13 * 86400, now - 11 * 86400),
         ("offer", "offer", now - 13 * 86400, now - 10 * 86400),
         ("zero_updated", "applied", now - 14 * 86400, 0.0),
+        ("zero_with_run", "applied", 0.0, 0.0),
         ("active", "active", now - 13 * 86400, now - 12 * 86400),
     ):
         cur = conn.execute(
@@ -1052,6 +1053,11 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
             (f"jd-{key}", f"r-{key}", f"Legacy {key}", "JD", "Res", status, created_at, updated_at),
         )
         ids[key] = cur.lastrowid
+    conn.execute(
+        "INSERT INTO runs(application_id, session, score, ats_percentage, llm_score, review_failed, result_json, created_at, updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (ids["zero_with_run"], "s-v1-run", 80.0, 75.0, 85.0, 0, "{}", now - 15 * 86400, now - 15 * 86400),
+    )
     ensure_db_migrations(conn, 1)
     conn.execute("PRAGMA user_version = 1")
     conn.commit()
@@ -1067,12 +1073,19 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
     assert v1_store.get_application(ids["offer"])["applied_at"] == pytest.approx(now - 10 * 86400, abs=2)
     # Zero updated_at falls back to positive created_at rather than poisoning applied_at with 0.0.
     assert v1_store.get_application(ids["zero_updated"])["applied_at"] == pytest.approx(now - 14 * 86400, abs=2)
+    # Zero created_at/updated_at recovers the latest positive run timestamp when one exists.
+    assert v1_store.get_application(ids["zero_with_run"])["applied_at"] == pytest.approx(now - 15 * 86400, abs=2)
     v1_overdue = v1_store.get_journey_insights()["overdue_followups"]
-    assert [row["application_id"] for row in v1_overdue] == [ids["zero_updated"], ids["applied"]]
-    assert v1_overdue[0]["days_since_applied"] >= 14
-    assert v1_overdue[1]["days_since_applied"] >= 12
+    assert [row["application_id"] for row in v1_overdue] == [
+        ids["zero_with_run"],
+        ids["zero_updated"],
+        ids["applied"],
+    ]
+    assert v1_overdue[0]["days_since_applied"] >= 15
+    assert v1_overdue[1]["days_since_applied"] >= 14
+    assert v1_overdue[2]["days_since_applied"] >= 12
 
-    # 2) Already-v3 DB edge cases: NULL applied_at, 0.0 updated_at, negative ts, both zero, re-tailor, archive.
+    # 2) Already-v3 DB edge cases: NULL applied_at, 0.0 updated_at, negative ts, both zero (no runs vs runs), re-tailor, archive.
     v3_store = _make_store(tmp_path / "v3")
     old_null_id, _ = v3_store.record_application_attempt(
         "Old Null Applied\nPython", "R1", "s-null-old", {"score": 80}
@@ -1082,6 +1095,12 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
     )
     both_zero_id, _ = v3_store.record_application_attempt(
         "Both Zero Applied\nBash", "R3", "s-both-zero", {"score": 77}
+    )
+    zero_with_run_id, _ = v3_store.record_application_attempt(
+        "Zero With Run Applied\nTypeScript", "R8", "s-zero-run", {"score": 83}
+    )
+    retailor_zero_run_id, _ = v3_store.record_application_attempt(
+        "Retailor Zero Run Role\nElixir", "R9", "s-retailor-zero-run", {"score": 84}
     )
     neg_ts_id, _ = v3_store.record_application_attempt(
         "Negative Ts Applied\nC", "R4", "s-neg-ts", {"score": 76}
@@ -1095,7 +1114,17 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
     recent_null_id, _ = v3_store.record_application_attempt(
         "Recent Null Applied\nJava", "R7", "s-null-new", {"score": 78}
     )
-    for app_id in (old_null_id, zero_upd_id, both_zero_id, neg_ts_id, retailor_id, archive_id, recent_null_id):
+    for app_id in (
+        old_null_id,
+        zero_upd_id,
+        both_zero_id,
+        zero_with_run_id,
+        retailor_zero_run_id,
+        neg_ts_id,
+        retailor_id,
+        archive_id,
+        recent_null_id,
+    ):
         assert app_id is not None
         v3_store.update_application(app_id, status="applied")
 
@@ -1113,6 +1142,23 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
             conn.execute(
                 "UPDATE applications SET applied_at = NULL, created_at = 0.0, updated_at = 0.0 WHERE id = ?",
                 (both_zero_id,),
+            )
+            conn.execute("DELETE FROM runs WHERE application_id = ?", (both_zero_id,))
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = 0.0, updated_at = 0.0 WHERE id = ?",
+                (zero_with_run_id,),
+            )
+            conn.execute(
+                "UPDATE runs SET created_at = ?, updated_at = ? WHERE application_id = ?",
+                (now - 16 * 86400, now - 16 * 86400, zero_with_run_id),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = 0.0, updated_at = 0.0 WHERE id = ?",
+                (retailor_zero_run_id,),
+            )
+            conn.execute(
+                "UPDATE runs SET created_at = ?, updated_at = ? WHERE application_id = ?",
+                (now - 15.5 * 86400, now - 15.5 * 86400, retailor_zero_run_id),
             )
             conn.execute(
                 "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = -1.0 WHERE id = ?",
@@ -1136,11 +1182,21 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
     insights = v3_store.get_journey_insights()
     assert insights["weekly_effort"]["applied_7d"] == 0
     overdue_ids = [row["application_id"] for row in insights["overdue_followups"]]
-    assert overdue_ids == [zero_upd_id, neg_ts_id, old_null_id, retailor_id, archive_id]
+    assert overdue_ids == [
+        zero_with_run_id,
+        retailor_zero_run_id,
+        zero_upd_id,
+        neg_ts_id,
+        old_null_id,
+        retailor_id,
+        archive_id,
+    ]
 
-    # Note edit preserves positive historical timestamp, never stamps now when both are 0.0.
+    # Note edit preserves positive historical timestamp or latest run timestamp, never stamps now when none exists.
     updated_old = v3_store.update_application(old_null_id, note="Followed up on LinkedIn")
     assert updated_old is not None and updated_old["applied_at"] == pytest.approx(now - 10 * 86400, abs=2)
+    updated_zero_run = v3_store.update_application(zero_with_run_id, note="Checked runs")
+    assert updated_zero_run is not None and updated_zero_run["applied_at"] == pytest.approx(now - 16 * 86400, abs=2)
     updated_zero = v3_store.update_application(both_zero_id, note="Unknown date")
     assert updated_zero is not None and updated_zero["applied_at"] is None
     assert v3_store.get_journey_insights()["weekly_effort"]["applied_7d"] == 0
@@ -1151,10 +1207,18 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
     archived = v3_store.update_application(archive_id, status="archived")
     assert archived is not None and archived["applied_at"] == pytest.approx(now - 8 * 86400, abs=2)
 
-    # Re-tailoring via record_application_attempt freezes legacy applied_at before bumping updated_at.
+    # Re-tailoring via record_application_attempt freezes legacy applied_at before bumping updated_at or inserting a new run.
     merged_id, _ = v3_store.record_application_attempt(
         "Retailor Legacy Role\nRust", "R5", "s-retailor-2", {"score": 85}
     )
     assert merged_id == retailor_id
     after_retailor = v3_store.get_application(retailor_id)
     assert after_retailor is not None and after_retailor["applied_at"] == pytest.approx(now - 9 * 86400, abs=2)
+
+    merged_zero_run_id, _ = v3_store.record_application_attempt(
+        "Retailor Zero Run Role\nElixir", "R9", "s-retailor-zero-2", {"score": 86}
+    )
+    assert merged_zero_run_id == retailor_zero_run_id
+    after_retailor_zero_run = v3_store.get_application(retailor_zero_run_id)
+    assert after_retailor_zero_run is not None
+    assert after_retailor_zero_run["applied_at"] == pytest.approx(now - 15.5 * 86400, abs=2)

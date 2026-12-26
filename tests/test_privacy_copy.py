@@ -5,6 +5,8 @@ and phone numbers are sent to it unredacted."""
 
 from pathlib import Path
 
+from agent.prose_guard import scan_prohibited_terms
+
 REPO = Path(__file__).resolve().parents[1]
 FRONT = REPO / "frontend" / "src"
 
@@ -35,3 +37,8 @@ def test_privacy_copy_is_factual():
     assert ("names, emails and phone numbers are sent to the provider "
             "unredacted") in normalized_page
     assert "Limitations" in normalized_page
+    for token in ("Gemini", "Ollama", "Polar", "Scan form questions", "never auto-fills"):
+        assert token in normalized_page, f"PrivacyTermsPage missing {token}"
+    assert "\u2014" not in privacy_page
+    assert " \u2013 " not in privacy_page
+    assert scan_prohibited_terms(privacy_page) == []

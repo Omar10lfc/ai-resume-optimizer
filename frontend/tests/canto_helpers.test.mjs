@@ -2951,6 +2951,15 @@ test("Task V2.1-3: SettingsModal renders accessible paper size and LaTeX templat
     assert.ok(html.includes('value="r3sume-modern"'), "missing r3sume-modern option");
     assert.ok(html.includes('value="r3sume-classic"'), "missing r3sume-classic option");
     assert.ok(
+      html.includes("Jake&#x27;s Template - Modern (sans-serif, navy)"),
+      "expected Jake's Template Modern visible label",
+    );
+    assert.ok(
+      html.includes("Jake&#x27;s Template - Classic (serif, black)"),
+      "expected Jake's Template Classic visible label",
+    );
+    assert.equal(html.includes(">r3sume "), false, "visible option text must not show r3sume");
+    assert.ok(
       html.includes('aria-describedby="settings-paper-size-hint"'),
       "paper size select should have aria-describedby",
     );
