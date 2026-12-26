@@ -37,7 +37,17 @@ def test_privacy_copy_is_factual():
     assert ("names, emails and phone numbers are sent to the provider "
             "unredacted") in normalized_page
     assert "Limitations" in normalized_page
-    for token in ("Gemini", "Ollama", "Polar", "Scan form questions", "never auto-fills"):
+    for token in (
+        "Gemini",
+        "Ollama",
+        "Polar",
+        "Scan form questions",
+        "never auto-fills",
+        "IndexedDB",
+        "cantoLocalWorkspaceV1",
+        "cantoLicenseCache",
+        "fingerprint",
+    ):
         assert token in normalized_page, f"PrivacyTermsPage missing {token}"
     assert "\u2014" not in privacy_page
     assert " \u2013 " not in privacy_page

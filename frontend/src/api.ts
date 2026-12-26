@@ -1,4 +1,33 @@
 import { isExtension } from "./lib/storage.ts";
+import {
+  LocalStoreError,
+  MAX_BACKUP_BYTES,
+  buildWorkspaceBackupEnvelope,
+  clearLocalWorkspace,
+  createLocalApplicationBookmark,
+  createLocalVaultItem,
+  deleteLocalApplication,
+  deleteLocalVaultItem,
+  exportLocalWorkspaceBackup,
+  getLocalApplication,
+  getLocalJourneyInsights,
+  getLocalVaultItemsByIds,
+  importLocalWorkspaceBackup,
+  isSafeArtifactApiPath,
+  listLocalApplicationsPage,
+  listLocalVaultItems,
+  matchLocalVaultGaps,
+  parseAndValidateWorkspaceBackup,
+  recordLocalApplicationAttempt,
+  updateLocalApplication,
+  updateLocalVaultItem,
+} from "./lib/localWorkspaceStore.ts";
+import type { WorkspaceBackupEnvelope } from "./lib/localWorkspaceStore.ts";
+import {
+  cacheGrantedLicenseStatus,
+  clearCachedLicenseStatus,
+  readCachedLicenseStatus,
+} from "./lib/licenseCache.ts";
 import type {
   ApiErrorEnvelope,
   ApplicationDetail,
@@ -19,7 +48,75 @@ import type {
   StoryLens,
   TriagePreferences,
   VaultMatchHit,
+  VaultSourceRef,
 } from "./types.ts";
+
+export { MAX_BACKUP_BYTES, isSafeArtifactApiPath };
+export type { WorkspaceBackupEnvelope };
+export type BackendStorageMode = "local_sqlite" | "stateless";
+
+const backendStorageModes = new Map<string, BackendStorageMode>();
+let lastKnownBaseUrl = "";
+let licenseCacheGen = 0;
+
+function normalizeModeUrl(baseUrl: string): string {
+  return (baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+export function setBackendStorageMode(baseUrl: string, mode: BackendStorageMode): void {
+  const key = normalizeModeUrl(baseUrl);
+  lastKnownBaseUrl = key;
+  backendStorageModes.set(key, mode);
+}
+
+export function getBackendStorageMode(baseUrl?: string): BackendStorageMode | null {
+  const key = baseUrl !== undefined ? normalizeModeUrl(baseUrl) : lastKnownBaseUrl;
+  return backendStorageModes.get(key) ?? null;
+}
+
+export function isStatelessBackend(baseUrl?: string): boolean {
+  return getBackendStorageMode(baseUrl) === "stateless";
+}
+
+export function clearBackendStorageModeCache(): void {
+  backendStorageModes.clear();
+  lastKnownBaseUrl = "";
+}
+
+function isDisabledProfileError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    err.code === "CONFLICT" &&
+    /profile storage is disabled/i.test(err.message)
+  );
+}
+
+function wrapLocalError(err: unknown): never {
+  if (err instanceof LocalStoreError) {
+    throw new ApiError(err.status, err.code, err.message);
+  }
+  throw err;
+}
+
+async function withStatelessFallback<T>(
+  baseUrl: string,
+  localFn: () => Promise<T>,
+  remoteFn: () => Promise<T>,
+): Promise<T> {
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return localFn().catch(wrapLocalError);
+  }
+  try {
+    return await remoteFn();
+  } catch (err) {
+    if (isDisabledProfileError(err)) {
+      setBackendStorageMode(baseUrl, "stateless");
+      return localFn().catch(wrapLocalError);
+    }
+    throw err;
+  }
+}
 
 interface StreamCallbacks<T> {
   onStatus: (message: string, node?: string) => void;
@@ -125,6 +222,10 @@ export interface ProviderHealth {
     default_provider: string;
     local_providers_enabled: boolean;
     supported_providers: string[];
+  };
+  storage?: {
+    profile_enabled: boolean;
+    mode: BackendStorageMode;
   };
 }
 
@@ -274,6 +375,9 @@ export async function getSettings(): Promise<ExtensionSettings> {
 export async function saveSettings(settings: Partial<ExtensionSettings>): Promise<void> {
   const current = await getSettings();
   const updated = { ...current, ...settings };
+  const keyChanged =
+    settings.licenseKey !== undefined &&
+    settings.licenseKey.trim() !== current.licenseKey.trim();
 
   if (isExtension()) {
     await chrome.storage.local.set(updated);
@@ -283,6 +387,11 @@ export async function saveSettings(settings: Partial<ExtensionSettings>): Promis
     } catch {
       // ignore
     }
+  }
+
+  if (keyChanged) {
+    licenseCacheGen += 1;
+    await clearCachedLicenseStatus();
   }
 
   // MV3 least privilege: a cloud backend origin is an OPTIONAL host
@@ -411,11 +520,6 @@ async function getBaseUrl(): Promise<string> {
   return baseUrl;
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  const { headers } = await getRequestConfig();
-  return headers;
-}
-
 /** Normalize a fallback artifact href without doubling leading slashes or allowing `//` or `\\`. */
 export function fallbackArtifactHref(url: string): string {
   const trimmed = url.trim();
@@ -466,6 +570,9 @@ export async function fetchApplicationsPage(params?: {
   status?: string;
 }): Promise<PaginatedApplicationsResponse> {
   const { baseUrl, headers } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return listLocalApplicationsPage(params);
+  }
   const limit = params?.limit ?? 50;
   const offset = params?.offset ?? 0;
   const qs = new URLSearchParams({
@@ -492,6 +599,13 @@ export async function fetchApplicationsPage(params?: {
 
 export async function fetchApplication(id: number): Promise<ApplicationDetail> {
   const { baseUrl, headers } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    const detail = await getLocalApplication(id);
+    if (!detail) {
+      throw new ApiError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+    }
+    return detail;
+  }
   const res = await fetch(`${baseUrl}/api/v1/applications/${id}`, { headers });
   if (!res.ok) throw await parseApiError(res);
   const data = (await res.json()) as Partial<ApplicationDetail> | null;
@@ -503,11 +617,20 @@ export async function fetchApplication(id: number): Promise<ApplicationDetail> {
 
 export async function deleteApplication(id: number): Promise<void> {
   const { baseUrl, headers } = await getRequestConfig();
-  const res = await fetch(`${baseUrl}/api/v1/applications/${id}`, {
-    method: "DELETE",
-    headers,
-  });
-  if (!res.ok) throw await parseApiError(res);
+  return withStatelessFallback(
+    baseUrl,
+    async () => {
+      const removed = await deleteLocalApplication(id);
+      if (!removed) throw new ApiError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+    },
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/applications/${id}`, {
+        method: "DELETE",
+        headers,
+      });
+      if (!res.ok) throw await parseApiError(res);
+    },
+  );
 }
 
 export async function deleteAllServerData(): Promise<{ ok: true } | { ok: false; detail: string }> {
@@ -739,7 +862,18 @@ export function parseContentDispositionFilename(header: string | null): string |
 export async function fetchProtectedBlobUrl(
   url: string,
 ): Promise<{ blobUrl: string; revoke: () => void; filename: string | null }> {
-  const headers = await getAuthHeaders();
+  const { baseUrl, headers } = await getRequestConfig();
+  const originRef =
+    baseUrl && /^https?:\/\//i.test(baseUrl)
+      ? baseUrl
+      : (typeof globalThis.location?.origin === "string" && globalThis.location.origin !== "null"
+          ? globalThis.location.origin
+          : "http://canto.local");
+  const expectedOrigin = new URL(originRef).origin;
+  const resolved = new URL(url, originRef);
+  if (resolved.origin !== expectedOrigin || !resolved.pathname.startsWith("/api/v1/")) {
+    throw new ApiError(400, "INVALID_INPUT", "Refusing to send credentials to an untrusted URL.");
+  }
   const res = await fetch(url, { headers });
   if (!res.ok) {
     throw await parseApiError(res);
@@ -769,6 +903,13 @@ export async function checkProviderHealthWithSettings(
     const body = (await res.json()) as Partial<ProviderHealth> | null;
     if (!body || typeof body !== "object" || !("ok" in body)) {
       return { ok: false, message: "Unexpected /api/v1/health response from server." };
+    }
+    if (
+      body.storage &&
+      (body.storage.mode === "stateless" || body.storage.mode === "local_sqlite") &&
+      (!draft || normalizeModeUrl(effective.backendUrl) === normalizeModeUrl(stored.backendUrl))
+    ) {
+      setBackendStorageMode(baseUrl, body.storage.mode);
     }
     return body as ProviderHealth;
   } catch {
@@ -837,23 +978,30 @@ export async function fetchRunStatus(session: string): Promise<RunStatusSnapshot
   return data as unknown as RunStatusSnapshot;
 }
 
-/** Bookmark a job description as a saved chapter (deduped by JD on the server). */
+/** Bookmark a job description as a saved chapter (deduped by JD). */
 export async function createApplicationBookmark(payload: {
   title?: string;
   job_text: string;
   note?: string;
 }): Promise<{ application: ApplicationSummary; created: boolean }> {
-  const { status, data } = await requestJson("/api/v1/applications", {
-    method: "POST",
-    body: payload,
-  });
-  if (!isRecord(data) || typeof data.id !== "number") {
-    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected application bookmark response.");
-  }
-  return {
-    application: data as unknown as ApplicationSummary,
-    created: status === 201,
-  };
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => createLocalApplicationBookmark(payload),
+    async () => {
+      const { status, data } = await requestJson("/api/v1/applications", {
+        method: "POST",
+        body: payload,
+      });
+      if (!isRecord(data) || typeof data.id !== "number") {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected application bookmark response.");
+      }
+      return {
+        application: data as unknown as ApplicationSummary,
+        created: status === 201,
+      };
+    },
+  );
 }
 
 /** Update an application's chapter stage, personal note, and/or company values. */
@@ -862,18 +1010,33 @@ export async function updateApplication(
   patch: { status?: ChapterStage | "active" | "rejected"; note?: string; company_values?: string },
 ): Promise<ApplicationSummary> {
   assertPositiveId(id, "Application");
-  const { status, data } = await requestJson(`/api/v1/applications/${id}`, {
-    method: "PATCH",
-    body: patch,
-  });
-  if (!isRecord(data) || typeof data.id !== "number") {
-    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected application update response.");
-  }
-  return data as unknown as ApplicationSummary;
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    async () => {
+      const updated = await updateLocalApplication(id, patch);
+      if (!updated) throw new ApiError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+      return updated;
+    },
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/applications/${id}`, {
+        method: "PATCH",
+        body: patch,
+      });
+      if (!isRecord(data) || typeof data.id !== "number") {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected application update response.");
+      }
+      return data as unknown as ApplicationSummary;
+    },
+  );
 }
 
 /** Fetch weekly effort, stage distribution, and recurring field gaps for Journey. */
 export async function fetchJourneyInsights(): Promise<JourneyInsights> {
+  const { baseUrl } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return getLocalJourneyInsights();
+  }
   const { status, data } = await requestJson("/api/v1/journey/insights");
   if (
     !isRecord(data) ||
@@ -893,6 +1056,10 @@ export async function fetchVaultItems(params?: {
   q?: string;
   skill?: string;
 }): Promise<ProofItem[]> {
+  const { baseUrl } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return listLocalVaultItems(params);
+  }
   const qs = new URLSearchParams();
   const q = typeof params?.q === "string" ? params.q.trim() : "";
   const skill = typeof params?.skill === "string" ? params.skill.trim() : "";
@@ -915,11 +1082,18 @@ export async function createVaultItem(payload: {
   story_lens?: StoryLens;
   source_app_id?: number | null;
 }): Promise<ProofItem> {
-  const { status, data } = await requestJson("/api/v1/vault", {
-    method: "POST",
-    body: payload,
-  });
-  return assertProofItemPayload(data, status, "Unexpected proof item response.");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => createLocalVaultItem(payload),
+    async () => {
+      const { status, data } = await requestJson("/api/v1/vault", {
+        method: "POST",
+        body: payload,
+      });
+      return assertProofItemPayload(data, status, "Unexpected proof item response.");
+    },
+  );
 }
 
 /** Partially update an existing Proof Vault story. */
@@ -928,27 +1102,51 @@ export async function updateVaultItem(
   patch: Partial<{ title: string; story: string; skills: string[]; story_lens: StoryLens; source_app_id: number | null }>,
 ): Promise<ProofItem> {
   assertPositiveId(id, "Proof item");
-  const { status, data } = await requestJson(`/api/v1/vault/${id}`, {
-    method: "PATCH",
-    body: patch,
-  });
-  return assertProofItemPayload(data, status, "Unexpected proof item update response.");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    async () => {
+      const updated = await updateLocalVaultItem(id, patch);
+      if (!updated) throw new ApiError(404, "UNKNOWN_PROOF_ITEM", "Unknown proof item.");
+      return updated;
+    },
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/vault/${id}`, {
+        method: "PATCH",
+        body: patch,
+      });
+      return assertProofItemPayload(data, status, "Unexpected proof item update response.");
+    },
+  );
 }
 
 /** Delete a Proof Vault story by ID. */
 export async function deleteVaultItem(id: number): Promise<void> {
   assertPositiveId(id, "Proof item");
   const { baseUrl, headers } = await getRequestConfig();
-  const res = await fetch(`${baseUrl}/api/v1/vault/${id}`, {
-    method: "DELETE",
-    headers,
-  });
-  if (!res.ok) throw await parseApiError(res);
+  return withStatelessFallback(
+    baseUrl,
+    async () => {
+      const removed = await deleteLocalVaultItem(id);
+      if (!removed) throw new ApiError(404, "UNKNOWN_PROOF_ITEM", "Unknown proof item.");
+    },
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/vault/${id}`, {
+        method: "DELETE",
+        headers,
+      });
+      if (!res.ok) throw await parseApiError(res);
+    },
+  );
 }
 
 /** Match Proof Vault stories deterministically against gap labels. */
 export async function matchVaultGaps(gapLabels: string[]): Promise<VaultMatchHit[]> {
   if (!gapLabels.length) return [];
+  const { baseUrl } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return matchLocalVaultGaps(gapLabels);
+  }
   const { status, data } = await requestJson("/api/v1/vault/match", {
     method: "POST",
     body: { gap_labels: gapLabels },
@@ -959,20 +1157,136 @@ export async function matchVaultGaps(gapLabels: string[]): Promise<VaultMatchHit
   return data.matches as VaultMatchHit[];
 }
 
-/** Read current Polar license and trial status (returns null when unreachable). */
+export async function recordLocalRunForStateless(
+  jobText: string,
+  resumeText: string,
+  session: string,
+  result: OptimizationResult,
+  options?: { application_id?: number | null },
+): Promise<{ app_id: number; run_id: number }> {
+  return recordLocalApplicationAttempt(jobText, resumeText, session, result as unknown as Record<string, unknown>, options);
+}
+
+export async function getLocalVaultSourcesByIds(itemIds: number[]): Promise<VaultSourceRef[]> {
+  const items = await getLocalVaultItemsByIds(itemIds);
+  return items.map((item) => ({ id: item.id, title: item.title, skills: [...item.skills] }));
+}
+
+export async function clearLocalWorkspaceData(): Promise<void> {
+  await clearLocalWorkspace();
+}
+
+export async function exportWorkspaceBackup(): Promise<WorkspaceBackupEnvelope> {
+  const { baseUrl } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return exportLocalWorkspaceBackup();
+  }
+  const summaries: ApplicationSummary[] = [];
+  let offset = 0;
+  let hasMore = true;
+  while (hasMore) {
+    const page = await fetchApplicationsPage({ limit: 200, offset });
+    summaries.push(...page.applications);
+    offset += page.applications.length;
+    hasMore = Boolean(page.pagination.has_more && page.applications.length > 0);
+  }
+  const details: ApplicationDetail[] = [];
+  for (let i = 0; i < summaries.length; i += 5) {
+    const batch = summaries.slice(i, i + 5);
+    const fetched = await Promise.all(batch.map((app) => fetchApplication(app.id)));
+    details.push(...fetched);
+  }
+  const proofItems = await fetchVaultItems();
+  return buildWorkspaceBackupEnvelope(details, proofItems);
+}
+
+export async function importWorkspaceBackup(
+  rawJson: string,
+): Promise<{ applications_added: number; proof_items_added: number }> {
+  const { baseUrl } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return importLocalWorkspaceBackup(rawJson).catch(wrapLocalError);
+  }
+  const backup = parseAndValidateWorkspaceBackup(rawJson);
+  const appIdMap = new Map<number, number>();
+  let applicationsAdded = 0;
+  let proofItemsAdded = 0;
+
+  for (const app of backup.applications) {
+    const { application, created } = await createApplicationBookmark({
+      title: app.title,
+      job_text: app.job_text,
+      note: app.note,
+    });
+    appIdMap.set(app.id, application.id);
+    if (created) {
+      applicationsAdded += 1;
+      const patch: { status?: ChapterStage | "active" | "rejected"; company_values?: string } = {};
+      if (app.status && app.status !== "saved") {
+        patch.status = app.status as ChapterStage | "active" | "rejected";
+      }
+      if (app.company_values) patch.company_values = app.company_values;
+      if (patch.status || patch.company_values) {
+        await updateApplication(application.id, patch);
+      }
+    }
+  }
+
+  const existingVault = await fetchVaultItems();
+  const seenKeys = new Set(existingVault.map((p) => `${p.title.trim()}\0${p.story.trim()}`));
+  for (const item of backup.proof_items) {
+    const key = `${item.title.trim()}\0${item.story.trim()}`;
+    if (seenKeys.has(key)) continue;
+    const mappedSource =
+      item.source_app_id !== null ? (appIdMap.get(item.source_app_id) ?? null) : null;
+    await createVaultItem({
+      title: item.title,
+      story: item.story,
+      skills: item.skills,
+      story_lens: item.story_lens,
+      source_app_id: mappedSource,
+    });
+    seenKeys.add(key);
+    proofItemsAdded += 1;
+  }
+
+  return { applications_added: applicationsAdded, proof_items_added: proofItemsAdded };
+}
+
+/** Read current Polar license and trial status (uses 24h offline grace cache when unreachable). */
 export async function fetchLicenseStatus(
   settingsOverride?: ExtensionSettings,
 ): Promise<LicenseStatus | null> {
+  const effective = settingsOverride ?? (await getSettings());
+  const trimmedKey = (effective.licenseKey || "").trim();
+  const baseUrl = (effective.backendUrl || "").replace(/\/+$/, "");
+  const gen = licenseCacheGen;
   try {
-    const { baseUrl, headers } = await getRequestConfig(settingsOverride);
+    const { headers } = await getRequestConfig(effective);
     const res = await fetch(`${baseUrl}/api/v1/license/status`, { headers });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.status === 403) {
+        if (gen === licenseCacheGen) await clearCachedLicenseStatus();
+        return null;
+      }
+      if (trimmedKey && (res.status === 503 || res.status >= 500 || res.status === 429)) {
+        return readCachedLicenseStatus(baseUrl, trimmedKey);
+      }
+      return null;
+    }
     const data: unknown = await res.json();
-    return isRecord(data) && typeof data.unlocked === "boolean"
-      ? (data as unknown as LicenseStatus)
-      : null;
+    if (!isRecord(data) || typeof data.unlocked !== "boolean") return null;
+    const status = data as unknown as LicenseStatus;
+    if (trimmedKey && gen === licenseCacheGen) {
+      if (status.unlocked && status.status === "granted") {
+        await cacheGrantedLicenseStatus(baseUrl, trimmedKey, status);
+      } else if (status.status !== "granted" && status.status !== "upstream_error") {
+        await clearCachedLicenseStatus();
+      }
+    }
+    return status;
   } catch {
-    return null;
+    return trimmedKey ? readCachedLicenseStatus(baseUrl, trimmedKey) : null;
   }
 }
 
@@ -987,12 +1301,19 @@ export async function validateLicenseKey(
   }
   const { baseUrl, headers } = await getRequestConfig(settingsOverride);
   delete headers["X-Canto-License-Key"];
+  const gen = licenseCacheGen;
   const res = await fetch(`${baseUrl}/api/v1/license/validate`, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ license_key: trimmed }),
   });
-  if (!res.ok) throw await parseApiError(res);
+  if (!res.ok) {
+    const err = await parseApiError(res);
+    if (err.code === "LICENSE_INVALID" && gen === licenseCacheGen) {
+      await clearCachedLicenseStatus();
+    }
+    throw err;
+  }
   let data: unknown;
   try {
     data = await res.json();
@@ -1002,5 +1323,13 @@ export async function validateLicenseKey(
   if (!isRecord(data) || typeof data.unlocked !== "boolean") {
     throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected license response.");
   }
-  return data as unknown as LicenseStatus;
+  const status = data as unknown as LicenseStatus;
+  if (gen === licenseCacheGen) {
+    if (status.unlocked && status.status === "granted") {
+      await cacheGrantedLicenseStatus(baseUrl, trimmed, status);
+    } else if (status.status !== "granted" && status.status !== "upstream_error") {
+      await clearCachedLicenseStatus();
+    }
+  }
+  return status;
 }

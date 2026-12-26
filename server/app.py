@@ -462,6 +462,7 @@ def _health_with_url_import(payload: dict) -> dict:
     allowlist read at process start.
     """
     cfg = load_polar_config()
+    profile_enabled = default_workspace_store()._is_profile_enabled()
     return {
         **payload,
         "url_import": {
@@ -480,6 +481,10 @@ def _health_with_url_import(payload: dict) -> dict:
             "default_provider": agent_config.LLM_PROVIDER,
             "local_providers_enabled": agent_config.local_llm_providers_allowed(),
             "supported_providers": list(SUPPORTED_CLIENT_PROVIDERS),
+        },
+        "storage": {
+            "profile_enabled": profile_enabled,
+            "mode": "local_sqlite" if profile_enabled else "stateless",
         },
     }
 
@@ -1106,7 +1111,8 @@ def create_app() -> FastAPI:
               include_diff: str = Query(""),
               include_diff_form: str = Form("", alias="include_diff"),
               vault_item_ids: str = Form(""),
-              application_id: int | None = Form(None)) -> StreamingResponse:
+              application_id: int | None = Form(None),
+              company_values: str = Form("")) -> StreamingResponse:
         # BB1 Phase B (PB3): include_diff=original (accepted via query OR form
         # so multipart clients never drift) asks the server to echo the PARSED
         # original resume in the result payload.
@@ -1135,6 +1141,13 @@ def create_app() -> FastAPI:
                 "latex_template must be 'jake', 'r3sume-modern', 'r3sume-classic', or omitted.",
                 code="VALIDATION_ERROR",
             )
+        if len(company_values or "") > 1500:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT,
+                "company_values must be 1500 characters or fewer.",
+                code="VALIDATION_ERROR",
+            )
+        effective_company_values = (company_values or "").strip()
         job_description, resume_path = _validate_step_common(
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
@@ -1193,6 +1206,8 @@ def create_app() -> FastAPI:
                     step2_hash_fields["vault_item_ids"] = parsed_vault_ids
                 if application_id is not None:
                     step2_hash_fields["application_id"] = application_id
+                if effective_company_values:
+                    step2_hash_fields["company_values"] = effective_company_values
                 if effective_paper_size and effective_paper_size != DEFAULT_PAPER_SIZE:
                     step2_hash_fields["paper_size"] = effective_paper_size
                 if effective_latex_template and effective_latex_template != DEFAULT_LATEX_TEMPLATE:
@@ -1236,6 +1251,8 @@ def create_app() -> FastAPI:
                 stream_kwargs["vault_item_ids"] = parsed_vault_ids
             if "application_id" in step2_params or accepts_varkw:
                 stream_kwargs["application_id"] = application_id
+            if "company_values" in step2_params or accepts_varkw:
+                stream_kwargs["company_values"] = effective_company_values
             if "llm_override" in step2_params or accepts_varkw:
                 stream_kwargs["llm_override"] = llm_override
             if "paper_size" in step2_params or accepts_varkw:
@@ -1501,7 +1518,9 @@ def create_app() -> FastAPI:
         """Item 7: 'delete everything' - proof items + applications + runs + idempotency
         cache + checkpointer threads + artifact dirs. Local trace copies (traces/,
         new-traces/, langsmith_export/) are audit exports and stay untouched."""
-        return default_workspace_store().delete_all_data()
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        return store.delete_all_data()
 
     # BB1 Phase B (PB2): history re-download. Stored run text outlives the
     # 24h artifact sweep, so regenerating from it is the honest "versions /

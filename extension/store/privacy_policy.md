@@ -13,12 +13,14 @@ Using `chrome.storage.local` (and `chrome.storage.session` for active run recove
 - Active run session ID (`cantoActiveSession` in `chrome.storage.session`): used to reconnect to an in-progress or completed run during the current browser session.
 - Active run job context (`cantoActiveJob` in `chrome.storage.session`): stores the active run's job mode, text or URL, and title/company for reload recovery, and clears when you reset the workspace, load a saved chapter into Craft, a stored run fails, is missing, or is superseded, or you close the browser.
 - Connection settings: `backendUrl`, optional basic-auth username and password (`appAuthUser`, `appAuthPass`), optional BYOK provider settings (`llmProvider`, `llmApiKey`, `llmModel`, `llmBaseUrl`, legacy `customGroqKey`), optional `licenseKey`, and anonymous trial identifier `cantoClientId`.
+- Stateless hosted workspace storage (`cantoLocalWorkspaceV1` in `chrome.storage.local`): when connected to a stateless hosted backend (`PROFILE_DB_PATH=off`), Journey chapters, run snapshots, and Proof Vault stories stay in browser storage instead of a server database, with JSON export/import backup in Settings.
+- Offline license grace cache (`cantoLicenseCache` in `chrome.storage.local`): stores a 24-hour SHA-256 fingerprint of your backend URL and license key plus its active status so temporary outages do not interrupt access. It never stores a duplicate raw license key.
 
-Nothing is stored on developer-operated servers by the extension itself. Application history and Proof Vault items live on the backend server you configure.
+Nothing is stored on developer-operated servers by the extension itself. In local SQLite mode, application history and Proof Vault items live on the backend server you configure; in stateless hosted mode, they stay in your browser (`cantoLocalWorkspaceV1`).
 
 ## Deletion and user controls
 - **Settings -> "Forget local data"** (hold for 1.5s or press Enter twice): clears `savedResumeText`, `pendingUserNotes`, `pendingScrapedJob`, `onboardedAt`, `cantoActiveSession`, and `cantoActiveJob`. Connection settings (`backendUrl`, basic-auth credentials, provider/API key settings, license key, and `cantoClientId`) stay intact so you can reconnect; clear those fields manually in Settings if you want them gone.
-- **Settings -> "Delete all server data"** (type `DELETE ALL` to confirm): removes saved application chapters, runs, checkpoints, artifacts, and Proof Vault stories stored on your configured backend server.
+- **Settings -> "Delete all server data"** (or **"Delete local Journey & Vault data"** in stateless hosted mode; type `DELETE ALL` to confirm): removes saved application chapters, runs, checkpoints, artifacts, and Proof Vault stories from your configured backend server (or clears `cantoLocalWorkspaceV1` in browser storage when stateless hosted mode is active).
 
 ## What is transmitted, and to whom
 - Resume text, job postings, notes, and any Proof Vault stories you choose to include are sent **only to the backend URL you configure in Settings** (default `http://localhost:8000`) when you run a job check or craft an application.

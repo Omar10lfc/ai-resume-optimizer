@@ -20,14 +20,19 @@ import {
   X,
 } from "@phosphor-icons/react";
 import {
+  ApiError,
   deleteApplication,
   fetchApplication,
   fetchApplicationsPage,
   fetchJourneyInsights,
   fetchProtectedBlobUrl,
+  isSafeArtifactApiPath,
+  isStatelessBackend,
+  resolveArtifactUrl,
   resolveRunArtifactUrl,
   triggerDownload,
   updateApplication,
+  type BackendStorageMode,
 } from "../api";
 import {
   clampPercent,
@@ -62,6 +67,7 @@ export interface JourneyViewProps {
   onJourneyChanged?: () => void;
   refreshToken?: number;
   initialInsights?: JourneyInsights | null;
+  storageMode?: BackendStorageMode;
 }
 
 type JourneyFilter = "all" | ChapterStage;
@@ -376,6 +382,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
   onJourneyChanged,
   refreshToken = 0,
   initialInsights = null,
+  storageMode = "local_sqlite",
 }) => {
   const baseId = useId();
 
@@ -821,6 +828,39 @@ export const JourneyView: FC<JourneyViewProps> = ({
           setRowError(app.id, missingMsg);
           onNotify?.("danger", missingMsg);
           return;
+        }
+      }
+
+      if (storageMode === "stateless" || isStatelessBackend()) {
+        const listedArtifacts = latestRun.result?.artifacts ?? [];
+        const match = listedArtifacts.find((art) => art.kind === kind);
+        if (!match?.url || !isSafeArtifactApiPath(match.url)) {
+          const expiredMsg =
+            "Saved PDF expired on the hosted server. Craft a fresh copy from this chapter to download again.";
+          setRowError(app.id, expiredMsg);
+          onNotify?.("danger", expiredMsg);
+          return;
+        }
+        try {
+          const url = await resolveArtifactUrl(match.url);
+          const { blobUrl, revoke, filename: serverFilename } = await fetchProtectedBlobUrl(url);
+          const fallbackFilename =
+            match.filename ||
+            (kind === "resume-pdf"
+              ? `resume-run-${latestRun.id}.pdf`
+              : `cover-run-${latestRun.id}.pdf`);
+          triggerDownload(blobUrl, serverFilename || fallbackFilename);
+          window.setTimeout(revoke, 1000);
+          return;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            const expiredMsg =
+              "Saved PDF expired on the hosted server. Craft a fresh copy from this chapter to download again.";
+            setRowError(app.id, expiredMsg);
+            onNotify?.("danger", expiredMsg);
+            return;
+          }
+          throw err;
         }
       }
 

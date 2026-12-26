@@ -21,12 +21,18 @@ import {
   X,
 } from "@phosphor-icons/react";
 import {
+  MAX_BACKUP_BYTES,
   checkProviderHealthWithSettings,
+  clearLocalWorkspaceData,
   deleteAllServerData,
+  exportWorkspaceBackup,
   fetchLicenseStatus,
   getSettings,
+  importWorkspaceBackup,
   saveSettings,
+  triggerDownload,
   validateLicenseKey,
+  type BackendStorageMode,
   type ExtensionSettings,
   type ProviderHealth,
 } from "../api";
@@ -56,6 +62,8 @@ export interface SettingsModalProps {
   onSettingsSaved?: () => void;
   onLocalDataErased?: () => void;
   onServerDataDeleted?: () => void;
+  onWorkspaceImported?: () => void;
+  storageMode?: BackendStorageMode;
 }
 
 export const SettingsModal: FC<SettingsModalProps> = ({
@@ -64,6 +72,8 @@ export const SettingsModal: FC<SettingsModalProps> = ({
   onSettingsSaved,
   onLocalDataErased,
   onServerDataDeleted,
+  onWorkspaceImported,
+  storageMode = "local_sqlite",
 }) => {
   if (!isOpen) return null;
   return (
@@ -72,6 +82,8 @@ export const SettingsModal: FC<SettingsModalProps> = ({
       onSettingsSaved={onSettingsSaved}
       onLocalDataErased={onLocalDataErased}
       onServerDataDeleted={onServerDataDeleted}
+      onWorkspaceImported={onWorkspaceImported}
+      storageMode={storageMode}
     />
   );
 };
@@ -81,7 +93,16 @@ const SettingsDialog: FC<{
   onSettingsSaved?: () => void;
   onLocalDataErased?: () => void;
   onServerDataDeleted?: () => void;
-}> = ({ onClose, onSettingsSaved, onLocalDataErased, onServerDataDeleted }) => {
+  onWorkspaceImported?: () => void;
+  storageMode: BackendStorageMode;
+}> = ({
+  onClose,
+  onSettingsSaved,
+  onLocalDataErased,
+  onServerDataDeleted,
+  onWorkspaceImported,
+  storageMode,
+}) => {
   const [settings, setSettings] = useState<ExtensionSettings>({
     backendUrl: "",
     appAuthUser: "",
@@ -118,9 +139,13 @@ const SettingsDialog: FC<{
   const [deleteAllBusy, setDeleteAllBusy] = useState(false);
   const [deleteAllDone, setDeleteAllDone] = useState(false);
   const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
   const pointerInteractionRef = useRef(false);
   const unmountedRef = useRef(false);
   const licenseKeyRef = useRef("");
@@ -379,6 +404,61 @@ const SettingsDialog: FC<{
     }
   };
 
+  const isStateless = storageMode === "stateless";
+
+  const handleExportBackup = async () => {
+    setBackupBusy(true);
+    setBackupMessage(null);
+    setBackupError(null);
+    try {
+      const envelope = await exportWorkspaceBackup();
+      if (unmountedRef.current) return;
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: "application/json" });
+      const blobUrl = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerDownload(blobUrl, `canto-workspace-backup-${stamp}.json`);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      setBackupMessage(
+        `Exported ${envelope.applications.length} chapter${envelope.applications.length === 1 ? "" : "s"} and ${envelope.proof_items.length} Vault stor${envelope.proof_items.length === 1 ? "y" : "ies"}.`,
+      );
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setBackupError(err instanceof Error ? err.message : "Could not export backup.");
+      }
+    } finally {
+      if (!unmountedRef.current) setBackupBusy(false);
+    }
+  };
+
+  const handleImportBackupFile = async (file: File | null) => {
+    if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      setBackupMessage(null);
+      setBackupError("Backup file exceeds the 10 MB limit.");
+      if (backupInputRef.current) backupInputRef.current.value = "";
+      return;
+    }
+    setBackupBusy(true);
+    setBackupMessage(null);
+    setBackupError(null);
+    try {
+      const raw = await file.text();
+      const summary = await importWorkspaceBackup(raw);
+      if (unmountedRef.current) return;
+      setBackupMessage(
+        `Imported ${summary.applications_added} chapter${summary.applications_added === 1 ? "" : "s"} and ${summary.proof_items_added} Vault stor${summary.proof_items_added === 1 ? "y" : "ies"}.`,
+      );
+      onWorkspaceImported?.();
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setBackupError(err instanceof Error ? err.message : "Could not import backup file.");
+      }
+    } finally {
+      if (backupInputRef.current) backupInputRef.current.value = "";
+      if (!unmountedRef.current) setBackupBusy(false);
+    }
+  };
+
   const handleDeleteAll = async () => {
     if (deleteAllText.trim().toUpperCase() !== "DELETE ALL") {
       setDeleteAllError("Type DELETE ALL to confirm this destructive action.");
@@ -387,6 +467,14 @@ const SettingsDialog: FC<{
     setDeleteAllBusy(true);
     setDeleteAllError(null);
     try {
+      if (isStateless) {
+        await clearLocalWorkspaceData();
+        if (unmountedRef.current) return;
+        setDeleteAllDone(true);
+        setDeleteAllText("");
+        onServerDataDeleted?.();
+        return;
+      }
       const outcome = await deleteAllServerData();
       if (unmountedRef.current) return;
       if (!outcome.ok) {
@@ -397,7 +485,11 @@ const SettingsDialog: FC<{
       onServerDataDeleted?.();
     } catch {
       if (!unmountedRef.current) {
-        setDeleteAllError("Delete failed. Check that the backend is running.");
+        setDeleteAllError(
+          isStateless
+            ? "Could not clear local workspace storage."
+            : "Delete failed. Check that the backend is running.",
+        );
       }
     } finally {
       if (!unmountedRef.current) {
@@ -938,15 +1030,66 @@ const SettingsDialog: FC<{
               </div>
             </div>
 
-            {/* Delete all server data */}
+            {/* Workspace backup (JSON) */}
+            <div className="pt-3 border-t border-line">
+              <span className="field-label">Workspace backup (JSON)</span>
+              <p className="text-xs text-ink-3 mb-2.5 max-w-[65ch] leading-relaxed">
+                {isStateless
+                  ? "Browser-local storage active on this hosted backend. Chapters and Proof Vault stories stay in this browser; export a JSON backup to keep a copy or move devices."
+                  : "Export your Journey chapters and Proof Vault stories as JSON, or import chapter bookmarks, notes, company values, stages, and Vault stories (run snapshots and resume text are skipped in local SQLite mode; duplicates are skipped)."}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => void handleExportBackup()}
+                  className="btn btn-secondary btn-sm min-h-9"
+                >
+                  Export backup (JSON)
+                </button>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => backupInputRef.current?.click()}
+                  className="btn btn-secondary btn-sm min-h-9"
+                >
+                  Import backup (JSON)
+                </button>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  aria-label="Import workspace backup JSON"
+                  className="sr-only"
+                  onChange={(e) => void handleImportBackupFile(e.target.files?.[0] ?? null)}
+                />
+              </div>
+              <div aria-live="polite" className="mt-1.5">
+                {backupMessage && (
+                  <p className="flex items-center gap-1 text-xs text-ok">
+                    <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    {backupMessage}
+                  </p>
+                )}
+                {backupError && (
+                  <p role="alert" className="flex items-start gap-1.5 text-xs text-danger leading-relaxed">
+                    <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    {backupError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Delete all workspace / server data */}
             <div className="pt-3 border-t border-line">
               <span className="field-label flex items-center gap-1.5">
                 <Trash weight="bold" className="w-3.5 h-3.5 text-danger" />
-                Delete all server data
+                {isStateless ? "Delete local Journey & Vault data" : "Delete all server data"}
               </span>
               <p className="text-xs text-ink-3 mb-2.5 max-w-[65ch] leading-relaxed">
-                Removes every saved chapter, run, checkpoint, artifact folder, and Proof Vault story
-                on the server. Browser-side copies elsewhere stay untouched.
+                {isStateless
+                  ? "Removes every Journey chapter and Proof Vault story stored in this browser for stateless hosted mode. Export a JSON backup first if you want a copy."
+                  : "Removes every saved chapter, run, checkpoint, artifact folder, and Proof Vault story on the server. Browser-side copies elsewhere stay untouched."}
               </p>
               <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
                 <input
@@ -967,9 +1110,9 @@ const SettingsDialog: FC<{
                 </button>
               </div>
               {deleteAllDone && (
-                <span className="flex items-center gap-1 text-xs text-ok mt-1.5">
+                <span role="status" aria-live="polite" className="flex items-center gap-1 text-xs text-ok mt-1.5">
                   <Check weight="bold" className="w-3.5 h-3.5" aria-hidden="true" />
-                  All server data deleted
+                  {isStateless ? "Local Journey & Vault data deleted" : "All server data deleted"}
                 </span>
               )}
               {deleteAllError && (

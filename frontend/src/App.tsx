@@ -32,7 +32,10 @@ import {
 import { Skeleton, ReviewSkeleton, ResultsSkeleton } from "./components/Skeleton";
 import {
   ApiError,
+  getLocalVaultSourcesByIds,
   getSettings,
+  isStatelessBackend,
+  recordLocalRunForStateless,
   runStep1,
   runStep2,
   serializeTriagePrefsForStep1,
@@ -42,6 +45,7 @@ import {
   createApplicationBookmark,
   createVaultItem,
   updateVaultItem,
+  type BackendStorageMode,
   type ProviderHealth,
 } from "./api";
 import { classifyError, type ErrorInfo } from "./lib/errors";
@@ -156,6 +160,10 @@ export function App() {
   const [activeSpace, setActiveSpace] = useState<WorkspaceSpace>("craft");
   const [savedApplicationId, setSavedApplicationId] = useState<number | null>(null);
   const [savedChapterTitle, setSavedChapterTitle] = useState<string | null>(null);
+  const [savedCompanyValues, setSavedCompanyValues] = useState<string>("");
+  const [storageMode, setStorageMode] = useState<BackendStorageMode>("local_sqlite");
+  const storageModeRef = useRef<BackendStorageMode>("local_sqlite");
+  const healthReqSeqRef = useRef(0);
   const [isSavingBookmark, setIsSavingBookmark] = useState(false);
   const [createdVaultDraft, setCreatedVaultDraft] = useState<CreatedVaultDraftRef | null>(null);
   const createdVaultDraftRef = useRef<CreatedVaultDraftRef | null>(null);
@@ -311,7 +319,9 @@ export function App() {
   }, [jobMode, jobText, jobUrl, jobMeta]);
 
   const refreshHealth = useCallback(() => {
+    const seq = ++healthReqSeqRef.current;
     checkProviderHealth().then((res) => {
+      if (seq !== healthReqSeqRef.current) return;
       setHealthOk(res.ok);
       setHealthMessage(res.message);
       setProviderLimits(res.limits);
@@ -323,6 +333,16 @@ export function App() {
             }
           : null,
       );
+      if (res.storage && (res.storage.mode === "stateless" || res.storage.mode === "local_sqlite")) {
+        if (storageModeRef.current !== res.storage.mode) {
+          storageModeRef.current = res.storage.mode;
+          setStorageMode(res.storage.mode);
+          setSavedApplicationId(null);
+          setSavedChapterTitle(null);
+          setSavedCompanyValues("");
+          setJourneyRefreshToken((n) => n + 1);
+        }
+      }
       if (res.ok === true) {
         setHealthBannerDismissed(false);
       }
@@ -373,6 +393,7 @@ export function App() {
         };
         setSavedApplicationId(null);
         setSavedChapterTitle(null);
+        setSavedCompanyValues("");
         setJobText(nextJobText);
         setJobMode("text");
         setJobMeta(nextJobMeta);
@@ -441,6 +462,7 @@ export function App() {
           };
           setSavedApplicationId(null);
           setSavedChapterTitle(null);
+          setSavedCompanyValues("");
           setJobText(nextJobText);
           setJobMode("text");
           setJobMeta(nextJobMeta);
@@ -670,6 +692,7 @@ export function App() {
     setUserNotes("");
     setSavedApplicationId(null);
     setSavedChapterTitle(null);
+    setSavedCompanyValues("");
   };
 
   const handleCraftSavedChapter = (app: ApplicationDetail) => {
@@ -680,6 +703,7 @@ export function App() {
     setJobMeta({ title: app.title, company: "" });
     setSavedApplicationId(app.id);
     setSavedChapterTitle(app.title);
+    setSavedCompanyValues(app.company_values ?? "");
     setActiveSpace("craft");
     push("info", `Loaded "${app.title}" into Craft.`);
   };
@@ -944,6 +968,8 @@ export function App() {
     const decisionsJson = reviewDecisionsRef.current
       ? JSON.stringify(reviewDecisionsRef.current)
       : "";
+    const stateless = storageModeRef.current === "stateless" || isStatelessBackend();
+    const effectiveCompanyValues = stateless ? savedCompanyValues.trim().slice(0, 1500) : "";
     const fingerprint = JSON.stringify([
       jobMode,
       jobMode === "url" ? jobUrl.trim() : jobText.trim(),
@@ -957,6 +983,7 @@ export function App() {
       resumeTheme,
       targetPages,
       ...(paperSize !== "letter" || latexTemplate !== "jake" ? [paperSize, latexTemplate] : []),
+      ...(effectiveCompanyValues ? [effectiveCompanyValues] : []),
     ]);
     const idempotencyKey = claimStepIntentKey(step2IntentRef, fingerprint, freshIntent);
 
@@ -965,11 +992,17 @@ export function App() {
     if (decisionsJson) {
       fd.append("review_decisions", decisionsJson);
     }
-    if (uniqueVaultIds.length > 0) {
-      fd.append("vault_item_ids", JSON.stringify(uniqueVaultIds));
-    }
-    if (savedApplicationId !== null) {
-      fd.append("application_id", String(savedApplicationId));
+    if (stateless) {
+      if (effectiveCompanyValues) {
+        fd.append("company_values", effectiveCompanyValues);
+      }
+    } else {
+      if (uniqueVaultIds.length > 0) {
+        fd.append("vault_item_ids", JSON.stringify(uniqueVaultIds));
+      }
+      if (savedApplicationId !== null) {
+        fd.append("application_id", String(savedApplicationId));
+      }
     }
     // Round 14: the selected resume look (the server validates against the
     // THEMES vocabulary and falls back to the env knob / default).
@@ -998,6 +1031,45 @@ export function App() {
         const resolvedSession = res.session || effectiveSession;
         setSession(resolvedSession);
         void writeActiveSession(resolvedSession);
+        if (stateless) {
+          void (async () => {
+            let finalRes = res;
+            try {
+              if ((!finalRes.vault_sources || finalRes.vault_sources.length === 0) && uniqueVaultIds.length > 0) {
+                const localSources = await getLocalVaultSourcesByIds(uniqueVaultIds);
+                finalRes = { ...finalRes, vault_sources: localSources };
+              }
+              const jobForLocal = jobMode === "url" ? jobUrl.trim() : jobText.trim();
+              const resumeForLocal = finalRes.original_resume || resumeText.trim();
+              const saved = await recordLocalRunForStateless(
+                jobForLocal,
+                resumeForLocal,
+                resolvedSession,
+                finalRes,
+                { application_id: savedApplicationId },
+              );
+              finalRes = { ...finalRes, application_id: saved.app_id };
+              if (!isStale()) {
+                setSavedApplicationId(saved.app_id);
+                setResult(finalRes);
+                setJourneyRefreshToken((n) => n + 1);
+                if (activeCreatedVaultId !== null && savedApplicationId === null) {
+                  await updateVaultItem(activeCreatedVaultId, { source_app_id: saved.app_id }).catch(() => {});
+                }
+              }
+            } catch {
+              if (!isStale()) {
+                setResult(finalRes);
+                push("warn", "Could not save this run to browser storage; your documents are still ready below.");
+              }
+            }
+          })();
+          setResult(res);
+          setStage("step2_done");
+          setStatusMessage("Career documents generated successfully.");
+          setShowForm(false);
+          return;
+        }
         setResult(res);
         setStage("step2_done");
         setStatusMessage("Career documents generated successfully.");
@@ -1258,6 +1330,7 @@ export function App() {
                   onClearSavedChapter={() => {
                     setSavedApplicationId(null);
                     setSavedChapterTitle(null);
+                    setSavedCompanyValues("");
                   }}
                   userNotes={userNotes}
                   setUserNotes={setUserNotes}
@@ -1350,6 +1423,7 @@ export function App() {
                 onNotify={push}
                 onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}
                 refreshToken={journeyRefreshToken}
+                storageMode={storageMode}
               />
             </Suspense>
           )}
@@ -1399,6 +1473,8 @@ export function App() {
           <SettingsModal
             isOpen
             onClose={() => setIsSettingsOpen(false)}
+            storageMode={storageMode}
+            onWorkspaceImported={() => setJourneyRefreshToken((n) => n + 1)}
             onSettingsSaved={handleSettingsSaved}
             onLocalDataErased={() => {
               savedResumeOnceRef.current = false;
@@ -1418,11 +1494,13 @@ export function App() {
               setUserNotes("");
               setSavedApplicationId(null);
               setSavedChapterTitle(null);
+              setSavedCompanyValues("");
               clearRunState();
             }}
             onServerDataDeleted={() => {
               setSavedApplicationId(null);
               setSavedChapterTitle(null);
+              setSavedCompanyValues("");
               clearRunState();
               setJourneyRefreshToken((n) => n + 1);
             }}

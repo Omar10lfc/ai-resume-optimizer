@@ -454,7 +454,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                   application_id: int | None = None,
                   llm_override: ProviderOverride | None = None,
                   paper_size: str = DEFAULT_PAPER_SIZE,
-                  latex_template: str = DEFAULT_LATEX_TEMPLATE) -> Iterator[dict]:
+                  latex_template: str = DEFAULT_LATEX_TEMPLATE,
+                  company_values: str = "") -> Iterator[dict]:
     """Step 2: resumes the interrupted session (or starts fresh).
 
     groq_api_key (optional) honors a client-supplied Groq key - see stream_step1.
@@ -629,7 +630,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             # as_node is immune to the inference; the notes keys come AFTER
             # the spread so they win over the reset's empty strings.
             page_override = {"target_pages": int(target_pages)} if target_pages in (1, 2) else {}
-            chapter_values = _resolve_company_values(application_id)
+            chapter_values = (company_values or "").strip()[:1500] or _resolve_company_values(application_id)
             if rewound:
                 agent_app.update_state(config, {
                     **recovery_reset_state(),

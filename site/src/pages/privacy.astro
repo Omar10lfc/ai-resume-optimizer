@@ -18,7 +18,7 @@ import { SUPPORT_EMAIL } from "../data/site";
     <section class="space-y-3">
       <h2 class="text-[1.25rem] font-semibold text-ink">What Canto stores in your browser</h2>
       <p class="text-[1rem] leading-relaxed text-ink-2">
-        Canto keeps your saved resume draft, pending notes, last clipped job posting, theme, export, and job fit preferences, optional provider settings, license key, anonymous trial identifier (<code>canto_client_id</code> on web, <code>cantoClientId</code> in the extension), active run recovery ID, and connection settings inside your browser storage (<code>localStorage</code> or <code>chrome.storage.local</code> and <code>chrome.storage.session</code>). You can clear workspace drafts from Settings at any time.
+        Canto keeps your saved resume draft, pending notes, last clipped job posting, theme, export, and job fit preferences, optional provider settings, license key, anonymous trial identifier (<code>canto_client_id</code> on web, <code>cantoClientId</code> in the extension), active run recovery ID, and connection settings inside your browser storage (<code>localStorage</code> or <code>chrome.storage.local</code> and <code>chrome.storage.session</code>). When connected to a stateless hosted backend, Journey chapters and Proof Vault stories stay in browser storage (<code>IndexedDB</code> on web, <code>cantoLocalWorkspaceV1</code> in the extension) with JSON export/import backup in Settings. An offline license grace cache (<code>canto_license_cache</code> / <code>cantoLicenseCache</code>) stores only a 24-hour SHA-256 fingerprint and status, never a duplicate raw license key. You can clear workspace drafts from Settings at any time.
       </p>
     </section>
 

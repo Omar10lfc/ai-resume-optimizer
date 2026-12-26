@@ -189,7 +189,7 @@ def test_health_reflects_startup_check_when_lifespan_ran(monkeypatch):
     with use_gateway(LLMGateway(adapter=adapter)):
         with TestClient(server_app.app) as c:
             body = c.get("/api/v1/health").json()
-    assert set(body.keys()) == {"ok", "message", "url_import", "limits", "license", "llm"}
+    assert set(body.keys()) == {"ok", "message", "url_import", "limits", "license", "llm", "storage"}
     assert body["ok"] is False
     assert body["message"] == "groq is down"
     assert body["url_import"] == {"enabled": False, "allowed_domains": []}
@@ -1334,7 +1334,7 @@ def test_health_with_user_key_validates_that_key(client, monkeypatch):
         body = client.get("/api/v1/health",
                           headers={server_app._CLIENT_GROQ_KEY_HEADER: BYO_KEY}).json()
     assert seen["key"] == BYO_KEY
-    assert set(body.keys()) == {"ok", "message", "url_import", "limits", "license", "llm"}
+    assert set(body.keys()) == {"ok", "message", "url_import", "limits", "license", "llm", "storage"}
     assert body["ok"] is True
     assert body["message"] == "API reachable (99 models)."
     assert body["url_import"] == {"enabled": False, "allowed_domains": []}

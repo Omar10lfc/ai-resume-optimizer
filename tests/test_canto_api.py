@@ -788,3 +788,25 @@ def test_vault_4000_story_lens_and_application_company_values(isolated_env):
     )
     assert r_patch_lens.status_code == 200
     assert r_patch_lens.json()["story_lens"] == "failure"
+
+
+def test_health_reports_storage_mode_and_delete_all_data_blocks_stateless(isolated_env, tmp_path):
+    client = isolated_env["client"]
+    local_health = client.get("/api/v1/health")
+    assert local_health.status_code == 200
+    assert local_health.json()["storage"] == {
+        "profile_enabled": True,
+        "mode": "local_sqlite",
+    }
+
+    stateless = _make_store(tmp_path / "stateless_del", profile_enabled=False)
+    with use_workspace_store(stateless):
+        stateless_health = client.get("/api/v1/health")
+        assert stateless_health.status_code == 200
+        assert stateless_health.json()["storage"] == {
+            "profile_enabled": False,
+            "mode": "stateless",
+        }
+        r_del = client.delete("/api/v1/data")
+        assert r_del.status_code == 409
+        assert r_del.json()["error"]["code"] == "CONFLICT"

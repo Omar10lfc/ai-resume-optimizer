@@ -141,6 +141,13 @@ class LlmHealthSummary(BaseModel):
     supported_providers: list[str]
 
 
+class StorageHealthSummary(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    profile_enabled: bool
+    mode: Literal["local_sqlite", "stateless"]
+
+
 class HealthResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -150,6 +157,7 @@ class HealthResponse(BaseModel):
     limits: EdgeLimits
     license: LicenseHealthSummary | None = None
     llm: LlmHealthSummary | None = None
+    storage: StorageHealthSummary | None = None
 
 
 class LicenseValidateRequest(BaseModel):

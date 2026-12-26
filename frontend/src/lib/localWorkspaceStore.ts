@@ -1,0 +1,1229 @@
+import { isExtension } from "./storage.ts";
+import { sha256Hex } from "./licenseCache.ts";
+import type {
+  ApplicationDetail,
+  ApplicationRun,
+  ApplicationSummary,
+  Artifact,
+  ChapterStage,
+  JourneyInsights,
+  OptimizationResult,
+  PaginatedApplicationsResponse,
+  ProofItem,
+  StoryLens,
+  VaultMatchHit,
+} from "../types.ts";
+
+const EXT_WORKSPACE_KEY = "cantoLocalWorkspaceV1";
+const IDB_NAME = "canto_workspace_v1";
+const IDB_STORE = "kv";
+const IDB_RECORD_KEY = "workspace";
+
+export const MAX_LOCAL_APPLICATIONS = 200;
+export const MAX_RUNS_PER_APP = 10;
+export const MAX_LOCAL_PROOF_ITEMS = 200;
+export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+export const FOLLOWUP_NUDGE_DAYS = 7;
+export const MAX_OVERDUE_FOLLOWUPS = 10;
+export const MAX_FIELD_GAPS = 5;
+
+const SAFE_ARTIFACT_PATH_RE =
+  /^\/api\/v1\/artifacts\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\/(resume-pdf|cover-pdf|cover-tex|resume-docx|resume-tex|resume-html)$/;
+
+/** Allow only same-backend relative `/api/v1/artifacts/<uuid>/<kind>?file=<basename>` URLs. */
+export function isSafeArtifactApiPath(rawUrl: string): boolean {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith("/api/v1/artifacts/") || trimmed.includes("\\")) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, "http://canto.local");
+  } catch {
+    return false;
+  }
+  if (parsed.origin !== "http://canto.local" || parsed.hash) return false;
+  if (!SAFE_ARTIFACT_PATH_RE.test(parsed.pathname)) return false;
+  const keys = Array.from(parsed.searchParams.keys());
+  if (keys.length !== 1 || keys[0] !== "file") return false;
+  const fileParam = parsed.searchParams.get("file") ?? "";
+  if (
+    !fileParam ||
+    fileParam === "." ||
+    fileParam === ".." ||
+    fileParam.includes("/") ||
+    fileParam.includes("\\")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const ALLOWED_STATUSES = new Set<string>([
+  "saved",
+  "tailored",
+  "applied",
+  "interviewing",
+  "offer",
+  "archived",
+  "active",
+  "rejected",
+]);
+const MILESTONE_STATUSES = new Set<string>(["applied", "interviewing", "offer"]);
+const ALLOWED_LENSES = new Set<StoryLens>(["", "success", "failure", "leadership"]);
+const ALLOWED_ARTIFACT_KINDS = new Set<string>([
+  "resume-pdf",
+  "cover-pdf",
+  "cover-tex",
+  "resume-docx",
+  "resume-tex",
+  "resume-html",
+]);
+
+export class LocalStoreError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "LocalStoreError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface StoredLocalApplication extends ApplicationDetail {
+  jd_hash: string;
+  resume_hash: string;
+}
+
+interface LocalWorkspaceState {
+  version: 1;
+  nextAppId: number;
+  nextRunId: number;
+  nextProofId: number;
+  applications: StoredLocalApplication[];
+  proof_items: ProofItem[];
+}
+
+export interface LocalStorageDriver {
+  read(): Promise<unknown>;
+  write(state: LocalWorkspaceState): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export interface WorkspaceBackupApplication {
+  id: number;
+  title: string;
+  job_text: string;
+  resume_text: string;
+  status: string;
+  note: string;
+  company_values: string;
+  applied_at: number | null;
+  created_at: number;
+  updated_at: number;
+  cover_letter_text: string;
+  artifact_paths: Artifact[];
+  runs: ApplicationRun[];
+}
+
+export interface WorkspaceBackupEnvelope {
+  format: "canto-workspace-backup";
+  schema_version: 1;
+  exported_at: string;
+  applications: WorkspaceBackupApplication[];
+  proof_items: ProofItem[];
+}
+
+let testDriver: LocalStorageDriver | null = null;
+let memoryFallback: LocalWorkspaceState | null = null;
+let writeChain: Promise<unknown> = Promise.resolve();
+
+export function setLocalWorkspaceDriverForTests(driver: LocalStorageDriver | null): void {
+  testDriver = driver;
+  memoryFallback = null;
+  writeChain = Promise.resolve();
+}
+
+function emptyState(): LocalWorkspaceState {
+  return {
+    version: 1,
+    nextAppId: 1,
+    nextRunId: 1,
+    nextProofId: 1,
+    applications: [],
+    proof_items: [],
+  };
+}
+
+function openWorkspaceDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("IndexedDB open failed"));
+  });
+}
+
+async function withIdbStore<T>(
+  mode: IDBTransactionMode,
+  op: (store: IDBObjectStore) => IDBRequest,
+): Promise<T> {
+  const db = await openWorkspaceDb();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, mode);
+      const req = op(tx.objectStore(IDB_STORE));
+      let result: unknown = null;
+      req.onsuccess = () => {
+        result = req.result ?? null;
+      };
+      tx.oncomplete = () => resolve(result as T);
+      req.onerror = () => reject(req.error ?? new Error(`IndexedDB ${mode} failed`));
+      tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB ${mode} failed`));
+      tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB ${mode} aborted`));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const idbGet = (): Promise<unknown> =>
+  withIdbStore("readonly", (store) => store.get(IDB_RECORD_KEY));
+const idbPut = (state: LocalWorkspaceState): Promise<void> =>
+  withIdbStore<void>("readwrite", (store) => store.put(state, IDB_RECORD_KEY));
+const idbDelete = (): Promise<void> =>
+  withIdbStore<void>("readwrite", (store) => store.delete(IDB_RECORD_KEY));
+
+function activeDriver(): LocalStorageDriver {
+  if (testDriver) return testDriver;
+  if (isExtension()) {
+    return {
+      async read() {
+        const res = (await chrome.storage.local.get([EXT_WORKSPACE_KEY])) as Record<string, unknown>;
+        return res?.[EXT_WORKSPACE_KEY] ?? null;
+      },
+      async write(state) {
+        await chrome.storage.local.set({ [EXT_WORKSPACE_KEY]: state });
+      },
+      async clear() {
+        await chrome.storage.local.remove([EXT_WORKSPACE_KEY]);
+      },
+    };
+  }
+  if (typeof indexedDB !== "undefined") {
+    return { read: idbGet, write: idbPut, clear: idbDelete };
+  }
+  return {
+    async read() {
+      return memoryFallback ? structuredClone(memoryFallback) : null;
+    },
+    async write(state) {
+      memoryFallback = structuredClone(state);
+    },
+    async clear() {
+      memoryFallback = null;
+    },
+  };
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+function cleanStr(val: unknown, maxLen: number): string {
+  return typeof val === "string" ? val.slice(0, maxLen) : "";
+}
+
+function positiveNumOrNull(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function nonNegNum(val: unknown, fallback: number): number {
+  return typeof val === "number" && Number.isFinite(val) && val >= 0 ? val : fallback;
+}
+
+function positiveIntOrNull(val: unknown): number | null {
+  return typeof val === "number" && Number.isSafeInteger(val) && val >= 1 ? val : null;
+}
+
+function normalizeSkills(skills: unknown): string[] {
+  if (!Array.isArray(skills)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of skills) {
+    if (typeof raw !== "string") continue;
+    const item = raw.trim().slice(0, 120);
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function normalizeArtifacts(raw: unknown): Artifact[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Artifact[] = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) continue;
+    const kind = typeof entry.kind === "string" ? entry.kind : "";
+    const url = typeof entry.url === "string" ? entry.url.trim().slice(0, 1024) : "";
+    if (!ALLOWED_ARTIFACT_KINDS.has(kind) || !isSafeArtifactApiPath(url)) continue;
+    out.push({
+      kind: kind as Artifact["kind"],
+      filename: cleanStr(entry.filename, 240),
+      url,
+    });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function stripRunResult(raw: unknown): OptimizationResult | null {
+  if (!isPlainRecord(raw)) return null;
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (key === "type" || key === "session" || key === "original_resume") continue;
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (key === "artifacts") {
+      copy[key] = normalizeArtifacts(raw[key]);
+      continue;
+    }
+    copy[key] = raw[key];
+  }
+  return Object.assign({}, copy) as unknown as OptimizationResult;
+}
+
+function normalizeRun(raw: unknown, fallbackId: number): ApplicationRun | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = positiveIntOrNull(raw.id) ?? fallbackId;
+  const nowSec = Date.now() / 1000;
+  return {
+    id,
+    session: cleanStr(raw.session, 128),
+    score: typeof raw.score === "number" && Number.isFinite(raw.score) ? raw.score : 0,
+    ats_percentage:
+      typeof raw.ats_percentage === "number" && Number.isFinite(raw.ats_percentage)
+        ? raw.ats_percentage
+        : 0,
+    llm_score:
+      typeof raw.llm_score === "number" && Number.isFinite(raw.llm_score) ? raw.llm_score : 0,
+    review_failed: raw.review_failed ? 1 : 0,
+    created_at: nonNegNum(raw.created_at, nowSec),
+    result: stripRunResult(raw.result),
+  };
+}
+
+function normalizeState(raw: unknown): LocalWorkspaceState {
+  if (!isPlainRecord(raw)) return emptyState();
+  const apps = Array.isArray(raw.applications) ? (raw.applications as StoredLocalApplication[]) : [];
+  const proofs = Array.isArray(raw.proof_items) ? (raw.proof_items as ProofItem[]) : [];
+  let maxAppId = 0;
+  let maxRunId = 0;
+  for (const a of apps) {
+    if (a?.id > maxAppId) maxAppId = a.id;
+    if (Array.isArray(a?.runs)) {
+      for (const r of a.runs) {
+        if (r?.id > maxRunId) maxRunId = r.id;
+      }
+    }
+  }
+  let maxProofId = 0;
+  for (const p of proofs) {
+    if (p?.id > maxProofId) maxProofId = p.id;
+  }
+  return {
+    version: 1,
+    nextAppId: Math.max(positiveIntOrNull(raw.nextAppId) ?? 1, maxAppId + 1),
+    nextRunId: Math.max(positiveIntOrNull(raw.nextRunId) ?? 1, maxRunId + 1),
+    nextProofId: Math.max(positiveIntOrNull(raw.nextProofId) ?? 1, maxProofId + 1),
+    applications: apps.filter(isPlainRecord),
+    proof_items: proofs.filter(isPlainRecord),
+  };
+}
+
+async function readState(): Promise<LocalWorkspaceState> {
+  return normalizeState(await activeDriver().read());
+}
+
+function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const result = writeChain.then(fn, fn);
+  writeChain = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+async function hashText(text: string): Promise<string> {
+  const normalized = (text || "").trim().split(/\s+/).filter(Boolean).join(" ");
+  return sha256Hex(normalized);
+}
+
+function titleFrom(jobText: string): string {
+  const firstLine = (jobText || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  return (firstLine || "(untitled posting)").slice(0, 120);
+}
+
+function toSummary(app: StoredLocalApplication): ApplicationSummary {
+  const runs = Array.isArray(app.runs) ? app.runs : [];
+  let bestScore: number | null = null;
+  let lastRunAt: number | null = null;
+  for (const r of runs) {
+    if (bestScore === null || r.score > bestScore) bestScore = r.score;
+    if (lastRunAt === null || r.created_at > lastRunAt) lastRunAt = r.created_at;
+  }
+  return {
+    id: app.id,
+    title: app.title,
+    status: app.status,
+    note: app.note ?? "",
+    company_values: app.company_values ?? "",
+    applied_at: app.applied_at ?? null,
+    created_at: app.created_at,
+    updated_at: app.updated_at,
+    attempts: runs.length,
+    best_score: bestScore,
+    last_run_at: lastRunAt,
+  };
+}
+
+function toDetail(app: StoredLocalApplication): ApplicationDetail {
+  const summary = toSummary(app);
+  const runs = [...(Array.isArray(app.runs) ? app.runs : [])].sort(
+    (a, b) => b.created_at - a.created_at || b.id - a.id,
+  );
+  return {
+    ...summary,
+    job_text: app.job_text,
+    resume_text: app.resume_text,
+    cover_letter_text: app.cover_letter_text ?? "",
+    artifact_paths: normalizeArtifacts(app.artifact_paths),
+    runs,
+  };
+}
+
+function latestPositiveRunTs(app: StoredLocalApplication): number | null {
+  let latest: number | null = null;
+  for (const run of app.runs || []) {
+    const rawUpd = (run as unknown as { updated_at?: unknown }).updated_at;
+    const candidate = positiveNumOrNull(rawUpd) ?? positiveNumOrNull(run.created_at);
+    if (candidate !== null && (latest === null || candidate > latest)) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+function positiveHistoricalTs(app: StoredLocalApplication): number | null {
+  return (
+    positiveNumOrNull(app.updated_at) ??
+    positiveNumOrNull(app.created_at) ??
+    latestPositiveRunTs(app)
+  );
+}
+
+function effectiveAppliedAt(app: StoredLocalApplication): number | null {
+  return positiveNumOrNull(app.applied_at) ?? positiveHistoricalTs(app);
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function keywordFoundInText(termLower: string, textLower: string): boolean {
+  const needle = termLower.trim();
+  if (!needle || !textLower) return false;
+  const pattern = new RegExp(`(?:^|[^a-z0-9+#])${escapeRegExp(needle)}(?:[^a-z0-9+#]|$)`, "i");
+  return pattern.test(textLower);
+}
+
+function gapMatchesProof(labelLower: string, blobLower: string, skillsLower: string[]): boolean {
+  return (
+    keywordFoundInText(labelLower, blobLower) ||
+    skillsLower.some((sk) => keywordFoundInText(sk, labelLower))
+  );
+}
+
+function extractGapTerms(result: OptimizationResult | null): Set<string> {
+  const terms = new Set<string>();
+  if (!result || typeof result !== "object") return terms;
+  const reqMatches = result.requirement_matches;
+  if (Array.isArray(reqMatches) && reqMatches.length > 0) {
+    for (const row of reqMatches) {
+      if (!row || !Array.isArray(row.missing)) continue;
+      for (const m of row.missing) {
+        const norm = String(m || "").trim().toLowerCase().replace(/\s+/g, " ");
+        if (norm) terms.add(norm);
+      }
+    }
+    return terms;
+  }
+  const gapPotentials = result.gap_potentials;
+  if (Array.isArray(gapPotentials)) {
+    for (const g of gapPotentials) {
+      const norm = String(g?.label || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (norm) terms.add(norm);
+    }
+  }
+  return terms;
+}
+
+function computeFunnel(stageCounts: JourneyInsights["stage_counts"]): NonNullable<JourneyInsights["funnel"]> {
+  const offer = stageCounts.offer || 0;
+  const interviewing = (stageCounts.interviewing || 0) + offer;
+  const applied = (stageCounts.applied || 0) + interviewing;
+  const tailored = (stageCounts.tailored || 0) + applied;
+  const ratio = (num: number, den: number): number | null =>
+    den > 0 ? Math.round((num / den) * 1000) / 1000 : null;
+  return {
+    tailored,
+    applied,
+    interviewing,
+    offer,
+    tailored_to_applied: ratio(applied, tailored),
+    applied_to_interviewing: ratio(interviewing, applied),
+    interviewing_to_offer: ratio(offer, interviewing),
+  };
+}
+
+function pruneOldestApplications(state: LocalWorkspaceState): void {
+  if (state.applications.length <= MAX_LOCAL_APPLICATIONS) return;
+  state.applications.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+  const removed = state.applications.splice(MAX_LOCAL_APPLICATIONS);
+  const removedIds = new Set(removed.map((a) => a.id));
+  for (const item of state.proof_items) {
+    if (item.source_app_id !== null && removedIds.has(item.source_app_id)) {
+      item.source_app_id = null;
+    }
+  }
+}
+
+function pruneProofItems(state: LocalWorkspaceState): void {
+  if (state.proof_items.length <= MAX_LOCAL_PROOF_ITEMS) return;
+  state.proof_items.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+  state.proof_items.length = MAX_LOCAL_PROOF_ITEMS;
+}
+
+export async function listLocalApplicationsPage(params?: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+}): Promise<PaginatedApplicationsResponse> {
+  const state = await readState();
+  const limit = Math.min(200, Math.max(1, params?.limit ?? 50));
+  const offset = Math.max(0, params?.offset ?? 0);
+  const filter = params?.status;
+  const filtered = state.applications.filter((a) => {
+    if (!filter) return true;
+    if (filter === "tailored" || filter === "active") {
+      return a.status === "tailored" || a.status === "active";
+    }
+    return a.status === filter;
+  });
+  filtered.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+  const slice = filtered.slice(offset, offset + limit).map(toSummary);
+  return {
+    applications: slice,
+    pagination: {
+      limit,
+      offset,
+      total_items: filtered.length,
+      has_more: offset + slice.length < filtered.length,
+    },
+  };
+}
+
+export async function getLocalApplication(appId: number): Promise<ApplicationDetail | null> {
+  const state = await readState();
+  const found = state.applications.find((a) => a.id === appId);
+  return found ? toDetail(found) : null;
+}
+
+export async function createLocalApplicationBookmark(payload: {
+  title?: string;
+  job_text: string;
+  note?: string;
+}): Promise<{ application: ApplicationSummary; created: boolean }> {
+  const jobText = payload.job_text || "";
+  const jdHash = await hashText(jobText);
+  return withWriteLock(async () => {
+    const state = await readState();
+    const existing = state.applications.find(
+      (a) => a.jd_hash === jdHash && a.resume_hash === "",
+    );
+    if (existing) {
+      return { application: toSummary(existing), created: false };
+    }
+    const now = Date.now() / 1000;
+    const app: StoredLocalApplication = {
+      id: state.nextAppId++,
+      jd_hash: jdHash,
+      resume_hash: "",
+      title: (payload.title || "").trim().slice(0, 120) || titleFrom(jobText),
+      job_text: jobText,
+      resume_text: "",
+      status: "saved",
+      note: (payload.note || "").slice(0, 1000),
+      company_values: "",
+      applied_at: null,
+      created_at: now,
+      updated_at: now,
+      cover_letter_text: "",
+      artifact_paths: [],
+      runs: [],
+    };
+    state.applications.push(app);
+    pruneOldestApplications(state);
+    await activeDriver().write(state);
+    return { application: toSummary(app), created: true };
+  });
+}
+
+export async function updateLocalApplication(
+  appId: number,
+  patch: { status?: ChapterStage | "active" | "rejected"; note?: string; company_values?: string },
+): Promise<ApplicationSummary | null> {
+  if (patch.status !== undefined && !ALLOWED_STATUSES.has(patch.status)) {
+    throw new LocalStoreError(400, "INVALID_INPUT", `Unsupported application status: ${patch.status}`);
+  }
+  return withWriteLock(async () => {
+    const state = await readState();
+    const app = state.applications.find((a) => a.id === appId);
+    if (!app) return null;
+    const now = Date.now() / 1000;
+    let stampedAppliedAt = false;
+    if (app.applied_at === null && MILESTONE_STATUSES.has(app.status)) {
+      const fallbackTs = positiveHistoricalTs(app);
+      if (fallbackTs !== null) {
+        app.applied_at = fallbackTs;
+      }
+      stampedAppliedAt = true;
+    }
+    if (patch.status !== undefined) {
+      app.status = patch.status;
+      if (MILESTONE_STATUSES.has(patch.status) && !stampedAppliedAt && app.applied_at === null) {
+        app.applied_at = now;
+      }
+    }
+    if (patch.note !== undefined) {
+      app.note = patch.note.slice(0, 1000);
+    }
+    if (patch.company_values !== undefined) {
+      app.company_values = patch.company_values.slice(0, 1500);
+    }
+    app.updated_at = now;
+    await activeDriver().write(state);
+    return toSummary(app);
+  });
+}
+
+export async function deleteLocalApplication(appId: number): Promise<boolean> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const idx = state.applications.findIndex((a) => a.id === appId);
+    if (idx === -1) return false;
+    state.applications.splice(idx, 1);
+    for (const item of state.proof_items) {
+      if (item.source_app_id === appId) item.source_app_id = null;
+    }
+    await activeDriver().write(state);
+    return true;
+  });
+}
+
+export async function recordLocalApplicationAttempt(
+  jobText: string,
+  resumeText: string,
+  session: string,
+  result: Partial<OptimizationResult> & Record<string, unknown>,
+  options?: { application_id?: number | null },
+): Promise<{ app_id: number; run_id: number }> {
+  const cleanJob = jobText || "";
+  const cleanResume = resumeText || "";
+  const [jdHash, resumeHash] = await Promise.all([hashText(cleanJob), hashText(cleanResume)]);
+  return withWriteLock(async () => {
+    const state = await readState();
+    const now = Date.now() / 1000;
+    const explicitId = positiveIntOrNull(options?.application_id);
+    let target =
+      (explicitId !== null ? state.applications.find((a) => a.id === explicitId) : undefined) ??
+      state.applications.find((a) => a.jd_hash === jdHash && a.resume_hash === resumeHash) ??
+      state.applications
+        .filter((a) => a.jd_hash === jdHash && a.resume_hash === "" && a.status === "saved")
+        .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)[0];
+
+    const coverLetterText = typeof result.cover_letter === "string" ? result.cover_letter : "";
+    const artifacts = normalizeArtifacts(result.artifacts);
+    let app: StoredLocalApplication;
+
+    if (!target) {
+      app = {
+        id: state.nextAppId++,
+        jd_hash: jdHash,
+        resume_hash: resumeHash,
+        title: titleFrom(cleanJob),
+        job_text: cleanJob,
+        resume_text: cleanResume,
+        status: "tailored",
+        note: "",
+        company_values: "",
+        applied_at: null,
+        created_at: now,
+        updated_at: now,
+        cover_letter_text: coverLetterText,
+        artifact_paths: artifacts,
+        runs: [],
+      };
+      state.applications.push(app);
+    } else {
+      const collision = state.applications.find(
+        (a) => a.jd_hash === jdHash && a.resume_hash === resumeHash && a.id !== target!.id,
+      );
+      if (collision) {
+        app = collision;
+        if (!app.note) app.note = target.note || "";
+        if (!app.company_values) app.company_values = target.company_values || "";
+      } else {
+        app = target;
+        app.jd_hash = jdHash;
+        app.resume_hash = resumeHash;
+        app.job_text = cleanJob;
+        app.resume_text = cleanResume;
+      }
+      if (app.applied_at === null && MILESTONE_STATUSES.has(app.status)) {
+        const frozen = positiveHistoricalTs(app);
+        if (frozen !== null) app.applied_at = frozen;
+      }
+      if (app.status === "saved") app.status = "tailored";
+      app.updated_at = now;
+      if (coverLetterText) app.cover_letter_text = coverLetterText;
+      app.artifact_paths = artifacts;
+      if (collision && target.resume_hash === "") {
+        for (const item of state.proof_items) {
+          if (item.source_app_id === target.id) item.source_app_id = app.id;
+        }
+        state.applications = state.applications.filter((a) => a.id !== target!.id);
+      }
+    }
+
+    const run: ApplicationRun = {
+      id: state.nextRunId++,
+      session: cleanStr(session, 128),
+      score: typeof result.score === "number" && Number.isFinite(result.score) ? result.score : 0,
+      ats_percentage:
+        typeof result.ats_percentage === "number" && Number.isFinite(result.ats_percentage)
+          ? result.ats_percentage
+          : 0,
+      llm_score:
+        typeof result.llm_quality_score === "number" && Number.isFinite(result.llm_quality_score)
+          ? result.llm_quality_score
+          : typeof result.llm_score === "number" && Number.isFinite(result.llm_score)
+            ? result.llm_score
+            : 0,
+      review_failed: result.review_failed ? 1 : 0,
+      created_at: now,
+      result: stripRunResult(result),
+    };
+    app.runs = [run, ...(Array.isArray(app.runs) ? app.runs : [])]
+      .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+      .slice(0, MAX_RUNS_PER_APP);
+
+    pruneOldestApplications(state);
+    await activeDriver().write(state);
+    return { app_id: app.id, run_id: run.id };
+  });
+}
+
+export async function getLocalJourneyInsights(): Promise<JourneyInsights> {
+  const state = await readState();
+  const now = Date.now() / 1000;
+  const weekCutoff = now - 7 * 86400;
+  const followupCutoff = now - FOLLOWUP_NUDGE_DAYS * 86400;
+
+  let crafted7d = 0;
+  let applied7d = 0;
+  let activeChapters = 0;
+  const stageCounts: JourneyInsights["stage_counts"] = {
+    saved: 0,
+    tailored: 0,
+    applied: 0,
+    interviewing: 0,
+    offer: 0,
+    archived: 0,
+  };
+  const overdue: NonNullable<JourneyInsights["overdue_followups"]> = [];
+  const gapCounts = new Map<string, number>();
+  const gapRoles = new Map<string, string[]>();
+
+  const orderedApps = [...state.applications].sort(
+    (a, b) => b.updated_at - a.updated_at || b.id - a.id,
+  );
+  for (const app of orderedApps) {
+    if (app.status !== "archived" && app.status !== "rejected") {
+      activeChapters += 1;
+    }
+    const bucket = app.status === "active" ? "tailored" : app.status;
+    if (bucket in stageCounts) {
+      stageCounts[bucket as keyof JourneyInsights["stage_counts"]] += 1;
+    }
+    if (typeof app.applied_at === "number" && app.applied_at >= weekCutoff) {
+      applied7d += 1;
+    }
+    const runs = Array.isArray(app.runs) ? app.runs : [];
+    for (const r of runs) {
+      if (r.created_at >= weekCutoff) crafted7d += 1;
+    }
+    if (app.status === "applied") {
+      const eff = effectiveAppliedAt(app);
+      if (eff !== null && eff <= followupCutoff) {
+        overdue.push({
+          application_id: app.id,
+          title: app.title.trim() || "(untitled posting)",
+          applied_at: eff,
+          days_since_applied: Math.max(
+            FOLLOWUP_NUDGE_DAYS,
+            Math.floor((now - eff) / 86400),
+          ),
+          note: app.note ?? "",
+        });
+      }
+    }
+    if (app.status !== "archived" && runs.length > 0) {
+      const latest = [...runs].sort((a, b) => b.created_at - a.created_at || b.id - a.id)[0];
+      const title = app.title.trim();
+      for (const skill of extractGapTerms(latest.result)) {
+        gapCounts.set(skill, (gapCounts.get(skill) ?? 0) + 1);
+        const list = gapRoles.get(skill) ?? [];
+        if (title && !list.includes(title) && list.length < 3) {
+          list.push(title);
+          gapRoles.set(skill, list);
+        }
+      }
+    }
+  }
+
+  overdue.sort((a, b) => a.applied_at - b.applied_at || a.application_id - b.application_id);
+  const matchers = state.proof_items.map((item) => ({
+    blobLower: `${item.title} ${item.story} ${item.skills.join(" ")}`.toLowerCase(),
+    skillsLower: item.skills.map((s) => s.toLowerCase()).filter(Boolean),
+  }));
+  const fieldGaps = Array.from(gapCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, MAX_FIELD_GAPS)
+    .map(([skill, roleCount]) => ({
+      skill,
+      role_count: roleCount,
+      example_roles: gapRoles.get(skill) ?? [],
+      covered_in_vault: matchers.some((m) =>
+        gapMatchesProof(skill, m.blobLower, m.skillsLower),
+      ),
+    }));
+
+  return {
+    weekly_effort: {
+      crafted_7d: crafted7d,
+      applied_7d: applied7d,
+      stories_total: state.proof_items.length,
+      active_chapters: activeChapters,
+    },
+    stage_counts: stageCounts,
+    field_gaps: fieldGaps,
+    overdue_followups: overdue.slice(0, MAX_OVERDUE_FOLLOWUPS),
+    funnel: computeFunnel(stageCounts),
+  };
+}
+
+export async function listLocalVaultItems(params?: {
+  q?: string;
+  skill?: string;
+}): Promise<ProofItem[]> {
+  const state = await readState();
+  const q = (params?.q || "").trim().toLowerCase();
+  const skill = (params?.skill || "").trim().toLowerCase();
+  return state.proof_items
+    .filter((item) => {
+      if (q) {
+        const blob = `${item.title} ${item.story} ${item.skills.join(" ")}`.toLowerCase();
+        if (!blob.includes(q)) return false;
+      }
+      if (skill) {
+        if (!item.skills.some((s) => s.toLowerCase() === skill)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+}
+
+export async function getLocalVaultItemsByIds(itemIds: number[]): Promise<ProofItem[]> {
+  if (!itemIds.length) return [];
+  const state = await readState();
+  const idSet = new Set(itemIds);
+  return state.proof_items.filter((item) => idSet.has(item.id));
+}
+
+export async function createLocalVaultItem(payload: {
+  title: string;
+  story: string;
+  skills: string[];
+  story_lens?: StoryLens;
+  source_app_id?: number | null;
+}): Promise<ProofItem> {
+  const title = (payload.title || "").trim().slice(0, 120);
+  const story = (payload.story || "").trim().slice(0, 4000);
+  if (!title || !story) {
+    throw new LocalStoreError(400, "INVALID_INPUT", "Title and story are required.");
+  }
+  if (payload.story_lens !== undefined && !ALLOWED_LENSES.has(payload.story_lens)) {
+    throw new LocalStoreError(422, "VALIDATION_ERROR", "Unsupported story lens.");
+  }
+  const lens: StoryLens = payload.story_lens ?? "";
+  const sourceAppId = payload.source_app_id === undefined ? null : payload.source_app_id;
+  return withWriteLock(async () => {
+    const state = await readState();
+    if (sourceAppId !== null && !state.applications.some((a) => a.id === sourceAppId)) {
+      throw new LocalStoreError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+    }
+    const existing = state.proof_items.find(
+      (p) => p.title.trim() === title && p.story.trim() === story,
+    );
+    if (existing) return existing;
+    const now = Date.now() / 1000;
+    const item: ProofItem = {
+      id: state.nextProofId++,
+      title,
+      story,
+      skills: normalizeSkills(payload.skills),
+      story_lens: lens,
+      source_app_id: sourceAppId,
+      created_at: now,
+      updated_at: now,
+    };
+    state.proof_items.push(item);
+    pruneProofItems(state);
+    await activeDriver().write(state);
+    return item;
+  });
+}
+
+export async function updateLocalVaultItem(
+  itemId: number,
+  patch: Partial<{
+    title: string;
+    story: string;
+    skills: string[];
+    story_lens: StoryLens;
+    source_app_id: number | null;
+  }>,
+): Promise<ProofItem | null> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const item = state.proof_items.find((p) => p.id === itemId);
+    if (!item) return null;
+    if (patch.source_app_id !== undefined && patch.source_app_id !== null) {
+      if (!state.applications.some((a) => a.id === patch.source_app_id)) {
+        throw new LocalStoreError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+      }
+      item.source_app_id = patch.source_app_id;
+    } else if (patch.source_app_id === null) {
+      item.source_app_id = null;
+    }
+    if (patch.title !== undefined) {
+      const next = patch.title.trim().slice(0, 120);
+      if (!next) throw new LocalStoreError(400, "INVALID_INPUT", "Title must not be empty.");
+      item.title = next;
+    }
+    if (patch.story !== undefined) {
+      const next = patch.story.trim().slice(0, 4000);
+      if (!next) throw new LocalStoreError(400, "INVALID_INPUT", "Story must not be empty.");
+      item.story = next;
+    }
+    if (patch.skills !== undefined) {
+      item.skills = normalizeSkills(patch.skills);
+    }
+    if (patch.story_lens !== undefined) {
+      if (!ALLOWED_LENSES.has(patch.story_lens)) {
+        throw new LocalStoreError(422, "VALIDATION_ERROR", "Unsupported story lens.");
+      }
+      item.story_lens = patch.story_lens;
+    }
+    item.updated_at = Date.now() / 1000;
+    await activeDriver().write(state);
+    return item;
+  });
+}
+
+export async function deleteLocalVaultItem(itemId: number): Promise<boolean> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const idx = state.proof_items.findIndex((p) => p.id === itemId);
+    if (idx === -1) return false;
+    state.proof_items.splice(idx, 1);
+    await activeDriver().write(state);
+    return true;
+  });
+}
+
+export async function matchLocalVaultGaps(gapLabels: string[]): Promise<VaultMatchHit[]> {
+  if (!gapLabels.length) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of gapLabels) {
+    const label = String(raw || "").trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(label);
+  }
+  if (!cleaned.length) return [];
+  const items = await listLocalVaultItems();
+  const hits: VaultMatchHit[] = [];
+  for (const item of items) {
+    const blobLower = `${item.title} ${item.story} ${item.skills.join(" ")}`.toLowerCase();
+    const skillsLower = item.skills.map((s) => s.toLowerCase()).filter(Boolean);
+    const matched = cleaned.filter((label) =>
+      gapMatchesProof(label.toLowerCase(), blobLower, skillsLower),
+    );
+    if (matched.length > 0) {
+      hits.push({ item, matched_gaps: matched });
+    }
+  }
+  hits.sort((a, b) => b.matched_gaps.length - a.matched_gaps.length || b.item.updated_at - a.item.updated_at);
+  return hits;
+}
+
+export function buildWorkspaceBackupEnvelope(
+  applications: ApplicationDetail[],
+  proofItems: ProofItem[],
+): WorkspaceBackupEnvelope {
+  return {
+    format: "canto-workspace-backup",
+    schema_version: 1,
+    exported_at: new Date().toISOString(),
+    applications: applications.map((app) => ({
+      id: app.id,
+      title: cleanStr(app.title, 120),
+      job_text: cleanStr(app.job_text, 20000),
+      resume_text: cleanStr(app.resume_text, 50000),
+      status: ALLOWED_STATUSES.has(app.status) ? app.status : "saved",
+      note: cleanStr(app.note ?? "", 1000),
+      company_values: cleanStr(app.company_values ?? "", 1500),
+      applied_at: positiveNumOrNull(app.applied_at),
+      created_at: nonNegNum(app.created_at, 0),
+      updated_at: nonNegNum(app.updated_at, 0),
+      cover_letter_text: cleanStr(app.cover_letter_text ?? "", 20000),
+      artifact_paths: normalizeArtifacts(app.artifact_paths),
+      runs: (Array.isArray(app.runs) ? app.runs : [])
+        .slice(0, MAX_RUNS_PER_APP)
+        .map((r, i) => normalizeRun(r, i + 1))
+        .filter((r): r is ApplicationRun => r !== null),
+    })),
+    proof_items: proofItems.map((item) => ({
+      id: item.id,
+      title: cleanStr(item.title, 120),
+      story: cleanStr(item.story, 4000),
+      skills: normalizeSkills(item.skills),
+      story_lens: item.story_lens && ALLOWED_LENSES.has(item.story_lens) ? item.story_lens : "",
+      source_app_id: positiveIntOrNull(item.source_app_id),
+      created_at: nonNegNum(item.created_at, 0),
+      updated_at: nonNegNum(item.updated_at, 0),
+    })),
+  };
+}
+
+export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBackupEnvelope {
+  if (typeof rawJson !== "string" || !rawJson.trim()) {
+    throw new LocalStoreError(400, "INVALID_INPUT", "Backup file is empty.");
+  }
+  if (rawJson.length > MAX_BACKUP_BYTES) {
+    throw new LocalStoreError(413, "PAYLOAD_TOO_LARGE", "Backup file exceeds the 10 MB limit.");
+  }
+  const byteLen =
+    typeof TextEncoder !== "undefined"
+      ? new TextEncoder().encode(rawJson).byteLength
+      : rawJson.length;
+  if (byteLen > MAX_BACKUP_BYTES) {
+    throw new LocalStoreError(413, "PAYLOAD_TOO_LARGE", "Backup file exceeds the 10 MB limit.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson, (key, value) =>
+      key === "__proto__" || key === "constructor" || key === "prototype" ? undefined : value,
+    );
+  } catch {
+    throw new LocalStoreError(400, "INVALID_INPUT", "Backup file is not valid JSON.");
+  }
+  if (
+    !isPlainRecord(parsed) ||
+    parsed.format !== "canto-workspace-backup" ||
+    parsed.schema_version !== 1 ||
+    !Array.isArray(parsed.applications) ||
+    !Array.isArray(parsed.proof_items)
+  ) {
+    throw new LocalStoreError(400, "INVALID_INPUT", "Unsupported Canto backup format or version.");
+  }
+
+  const nowSec = Date.now() / 1000;
+  const applications: WorkspaceBackupApplication[] = [];
+  for (const rawApp of parsed.applications.slice(0, MAX_LOCAL_APPLICATIONS)) {
+    if (!isPlainRecord(rawApp)) continue;
+    const jobText = cleanStr(rawApp.job_text, 20000);
+    if (!jobText.trim()) continue;
+    const statusRaw = typeof rawApp.status === "string" ? rawApp.status : "saved";
+    const status = ALLOWED_STATUSES.has(statusRaw) ? statusRaw : "saved";
+    const runs = Array.isArray(rawApp.runs)
+      ? rawApp.runs
+          .map((r, i) => normalizeRun(r, i + 1))
+          .filter((r): r is ApplicationRun => r !== null)
+          .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+          .slice(0, MAX_RUNS_PER_APP)
+      : [];
+    applications.push({
+      id: positiveIntOrNull(rawApp.id) ?? applications.length + 1,
+      title: cleanStr(rawApp.title, 120).trim() || titleFrom(jobText),
+      job_text: jobText,
+      resume_text: cleanStr(rawApp.resume_text, 50000),
+      status,
+      note: cleanStr(rawApp.note, 1000),
+      company_values: cleanStr(rawApp.company_values, 1500),
+      applied_at: positiveNumOrNull(rawApp.applied_at),
+      created_at: nonNegNum(rawApp.created_at, nowSec),
+      updated_at: nonNegNum(rawApp.updated_at, nowSec),
+      cover_letter_text: cleanStr(rawApp.cover_letter_text, 20000),
+      artifact_paths: normalizeArtifacts(rawApp.artifact_paths),
+      runs,
+    });
+  }
+
+  const proof_items: ProofItem[] = [];
+  for (const rawItem of parsed.proof_items.slice(0, MAX_LOCAL_PROOF_ITEMS)) {
+    if (!isPlainRecord(rawItem)) continue;
+    const title = cleanStr(rawItem.title, 120).trim();
+    const story = cleanStr(rawItem.story, 4000).trim();
+    if (!title || !story) continue;
+    const rawLens = typeof rawItem.story_lens === "string" ? rawItem.story_lens : "";
+    const storyLens: StoryLens = ALLOWED_LENSES.has(rawLens as StoryLens)
+      ? (rawLens as StoryLens)
+      : "";
+    proof_items.push({
+      id: positiveIntOrNull(rawItem.id) ?? proof_items.length + 1,
+      title,
+      story,
+      skills: normalizeSkills(rawItem.skills),
+      story_lens: storyLens,
+      source_app_id: positiveIntOrNull(rawItem.source_app_id),
+      created_at: nonNegNum(rawItem.created_at, nowSec),
+      updated_at: nonNegNum(rawItem.updated_at, nowSec),
+    });
+  }
+
+  return {
+    format: "canto-workspace-backup",
+    schema_version: 1,
+    exported_at:
+      typeof parsed.exported_at === "string"
+        ? parsed.exported_at.slice(0, 64)
+        : new Date().toISOString(),
+    applications,
+    proof_items,
+  };
+}
+
+export async function exportLocalWorkspaceBackup(): Promise<WorkspaceBackupEnvelope> {
+  const state = await readState();
+  return buildWorkspaceBackupEnvelope(state.applications.map(toDetail), state.proof_items);
+}
+
+export async function importLocalWorkspaceBackup(
+  rawJson: string,
+): Promise<{ applications_added: number; proof_items_added: number }> {
+  const backup = parseAndValidateWorkspaceBackup(rawJson);
+  const hashedApps = await Promise.all(
+    backup.applications.map(async (app) => ({
+      app,
+      jdHash: await hashText(app.job_text),
+      resumeHash: app.resume_text.trim() ? await hashText(app.resume_text) : "",
+    })),
+  );
+
+  return withWriteLock(async () => {
+    const state = await readState();
+    const appIdMap = new Map<number, number>();
+    let applicationsAdded = 0;
+    let proofItemsAdded = 0;
+
+    for (const { app, jdHash, resumeHash } of hashedApps) {
+      const existing = state.applications.find(
+        (a) => a.jd_hash === jdHash && a.resume_hash === resumeHash,
+      );
+      if (existing) {
+        appIdMap.set(app.id, existing.id);
+        continue;
+      }
+      const newAppId = state.nextAppId++;
+      appIdMap.set(app.id, newAppId);
+      const runs = app.runs.map((r) => ({ ...r, id: state.nextRunId++ }));
+      state.applications.push({
+        id: newAppId,
+        jd_hash: jdHash,
+        resume_hash: resumeHash,
+        title: app.title,
+        job_text: app.job_text,
+        resume_text: app.resume_text,
+        status: app.status,
+        note: app.note,
+        company_values: app.company_values,
+        applied_at: app.applied_at,
+        created_at: app.created_at,
+        updated_at: app.updated_at,
+        cover_letter_text: app.cover_letter_text,
+        artifact_paths: app.artifact_paths,
+        runs,
+      });
+      applicationsAdded += 1;
+    }
+
+    for (const item of backup.proof_items) {
+      const existing = state.proof_items.find(
+        (p) => p.title.trim() === item.title && p.story.trim() === item.story,
+      );
+      if (existing) continue;
+      const mappedSource =
+        item.source_app_id !== null ? (appIdMap.get(item.source_app_id) ?? null) : null;
+      state.proof_items.push({
+        id: state.nextProofId++,
+        title: item.title,
+        story: item.story,
+        skills: item.skills,
+        story_lens: item.story_lens,
+        source_app_id: mappedSource,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
+      });
+      proofItemsAdded += 1;
+    }
+
+    pruneOldestApplications(state);
+    pruneProofItems(state);
+    await activeDriver().write(state);
+    return { applications_added: applicationsAdded, proof_items_added: proofItemsAdded };
+  });
+}
+
+export async function clearLocalWorkspace(): Promise<void> {
+  await withWriteLock(async () => {
+    await activeDriver().clear();
+  });
+}

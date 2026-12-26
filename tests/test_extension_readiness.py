@@ -292,11 +292,17 @@ def test_privacy_policies_synced_with_support_email_and_v2_features():
         "X-Canto-Client-Id",
         "X-Canto-License-Key",
         "never auto-fills",
+        "cantoLocalWorkspaceV1",
+        "cantoLicenseCache",
+        "JSON",
     ):
         assert token in site_privacy, f"site privacy.astro missing {token}"
     assert "\u2014" not in site_privacy
     assert " \u2013 " not in site_privacy
     assert scan_prohibited_terms(site_privacy) == []
+
+    for token in ("cantoLocalWorkspaceV1", "cantoLicenseCache", "fingerprint", "JSON"):
+        assert token in ext_privacy, f"extension privacy_policy.md missing {token}"
 
     site_data = (ROOT / "site" / "src" / "data" / "site.ts").read_text(encoding="utf-8")
     assert 'export const SUPPORT_EMAIL = "cantoapp.support@gmail.com";' in site_data

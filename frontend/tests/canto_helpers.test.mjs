@@ -3558,3 +3558,53 @@ test("Task V2.2-3: JourneyView SSR renders stage conversion funnel, follow-up nu
     await vite.close();
   }
 });
+
+test("Task V2.2-5a: SettingsModal backup/stateless controls and App.tsx stateless wiring", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { SettingsModal } = await vite.ssrLoadModule("/src/components/SettingsModal.tsx");
+    const statelessHtml = renderToStaticMarkup(
+      React.createElement(SettingsModal, {
+        isOpen: true,
+        onClose() {},
+        storageMode: "stateless",
+      }),
+    );
+    assert.ok(statelessHtml.includes("Workspace backup (JSON)"));
+    assert.ok(statelessHtml.includes("Export backup (JSON)"));
+    assert.ok(statelessHtml.includes("Import backup (JSON)"));
+    assert.ok(statelessHtml.includes('aria-label="Import workspace backup JSON"'));
+    assert.ok(
+      statelessHtml.includes("Browser-local storage active on this hosted backend"),
+      "expected stateless storage notice in SettingsModal",
+    );
+    assert.ok(
+      statelessHtml.includes("Delete local Journey &amp; Vault data"),
+      "expected stateless delete heading in SettingsModal",
+    );
+    assertCleanProse(statelessHtml, "SettingsModal V2.2-5a stateless SSR");
+
+    const localHtml = renderToStaticMarkup(
+      React.createElement(SettingsModal, {
+        isOpen: true,
+        onClose() {},
+        storageMode: "local_sqlite",
+      }),
+    );
+    assert.ok(localHtml.includes("Delete all server data"));
+    assert.ok(localHtml.includes("Export backup (JSON)"));
+
+    const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+    assert.ok(appSrc.includes("storageMode"));
+    assert.ok(appSrc.includes("savedCompanyValues"));
+    assert.ok(appSrc.includes("recordLocalRunForStateless"));
+    assert.ok(appSrc.includes('fd.append("company_values"'));
+  } finally {
+    await vite.close();
+  }
+});

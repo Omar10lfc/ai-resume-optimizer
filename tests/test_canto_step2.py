@@ -625,3 +625,84 @@ def test_step2_reports_surviving_cover_letter_em_dash_and_delete_erases_idempote
     finally:
         conn.close()
     assert row is None
+
+
+def test_step2_stateless_company_values_forwarded_validated_and_hashed(
+    isolated_env, tmp_path
+):
+    client = isolated_env["client"]
+    adapter = isolated_env["adapter"]
+
+    too_long = client.post(
+        "/api/v1/step2",
+        data={
+            "job_description": JD,
+            "resume_text": RESUME_TEXT,
+            "company_values": "v" * 1501,
+        },
+    )
+    assert too_long.status_code == 422
+    assert too_long.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    ws_too_long = client.post(
+        "/api/v1/step2",
+        data={
+            "job_description": JD,
+            "resume_text": RESUME_TEXT,
+            "company_values": " " * 1501,
+        },
+    )
+    assert ws_too_long.status_code == 422
+    assert ws_too_long.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    stateless = _make_store(tmp_path / "stateless_values", profile_enabled=False)
+    captured_values = []
+    orig_stream = runners.stream_step2
+
+    def spy_stream(*args, **kwargs):
+        captured_values.append(kwargs.get("company_values", ""))
+        return orig_stream(*args, **kwargs)
+
+    with use_workspace_store(stateless), adapter.override(fast=_FastLLM()):
+        r1 = client.post(
+            "/api/v1/step2",
+            headers={"Idempotency-Key": "step2-values-key"},
+            data={
+                "job_description": JD,
+                "resume_text": RESUME_TEXT,
+                "company_values": "Craft, ownership",
+            },
+        )
+        assert r1.status_code == 200
+        assert _extract_sse_result(r1.text)["application_id"] is None
+
+        # Same Idempotency-Key with different company_values must fail with 422.
+        r_reuse = client.post(
+            "/api/v1/step2",
+            headers={"Idempotency-Key": "step2-values-key"},
+            data={
+                "job_description": JD,
+                "resume_text": RESUME_TEXT,
+                "company_values": "Speed, frugality",
+            },
+        )
+        assert r_reuse.status_code == 422
+        assert r_reuse.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+        orig_fn = runners.stream_step2
+        try:
+            runners.stream_step2 = spy_stream
+            r2 = client.post(
+                "/api/v1/step2",
+                data={
+                    "job_description": JD,
+                    "resume_text": RESUME_TEXT,
+                    "company_values": "Reliability",
+                },
+            )
+            assert r2.status_code == 200
+            _extract_sse_result(r2.text)
+        finally:
+            runners.stream_step2 = orig_fn
+
+    assert captured_values == ["Reliability"]

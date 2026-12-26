@@ -84,11 +84,14 @@ export const PrivacyTermsPage: FC<{ onClose: () => void }> = ({ onClose }) => {
                 verified directly with Polar without storing a local billing database.
               </li>
               <li>
-                Canto stores your resume, job description, Proof Vault stories, and run results in
-                the local app&apos;s databases: application history and Proof Vault stories
-                (data/profile.sqlite3), the recent-run ledger (data/artifacts/runs.sqlite3), and
-                session checkpoints (data/checkpoints/). The web app also keeps a copy of your resume
-                in browser local storage.
+                In local SQLite mode, Canto stores your resume, job description, Proof Vault
+                stories, and run results in the local app&apos;s databases
+                (data/profile.sqlite3, data/artifacts/runs.sqlite3, and data/checkpoints/). On a
+                stateless hosted backend, Journey chapters and Proof Vault stories stay in browser
+                storage (<code>IndexedDB</code> on web, <code>cantoLocalWorkspaceV1</code> in the
+                extension) with JSON export/import backup in Settings. An offline license grace
+                cache (<code>canto_license_cache</code> / <code>cantoLicenseCache</code>) keeps a
+                24-hour SHA-256 fingerprint and active status only, never a duplicate raw key.
               </li>
               <li>
                 Tracing is off by default. When enabled (LANGCHAIN_TRACING_V2), traced inputs and
@@ -107,7 +110,8 @@ export const PrivacyTermsPage: FC<{ onClose: () => void }> = ({ onClose }) => {
             </ul>
             <p className="mt-2">
               To delete everything on the server, go to Settings -&gt; &quot;Delete all server
-              data&quot; (the app asks you to type DELETE ALL to confirm). You can clear the web
+              data&quot; (or &quot;Delete local Journey &amp; Vault data&quot; in stateless hosted
+              mode; the app asks you to type DELETE ALL to confirm). You can clear the web
               app&apos;s browser copy using Settings -&gt; &quot;Forget local data&quot; or your
               browser&apos;s site-clear tools. For privacy or deletion questions, email{" "}
               <a
