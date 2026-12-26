@@ -405,6 +405,16 @@ def test_journey_insights_aggregates_non_archived_including_rejected(tmp_path):
             "archived": 0,
         },
         "field_gaps": [],
+        "overdue_followups": [],
+        "funnel": {
+            "tailored": 0,
+            "applied": 0,
+            "interviewing": 0,
+            "offer": 0,
+            "tailored_to_applied": None,
+            "applied_to_interviewing": None,
+            "interviewing_to_offer": None,
+        },
     }
 
     store = _make_store(tmp_path)
@@ -545,6 +555,124 @@ def test_journey_insights_aggregates_non_archived_including_rejected(tmp_path):
     assert by_skill["terraform"]["covered_in_vault"] is False
     assert "rust" not in by_skill
     assert "graphql" not in by_skill
+
+
+def test_journey_insights_overdue_followups_and_funnel_conversion(tmp_path):
+    store = _make_store(tmp_path)
+    now = time.time()
+
+    def _set_applied_at(app_id: int, days_ago: float) -> None:
+        conn = store.connect_profile()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE applications SET applied_at = ? WHERE id = ?",
+                    (now - days_ago * 86400, app_id),
+                )
+        finally:
+            conn.close()
+
+    # Saved bookmark: excluded from both funnel and overdue_followups.
+    store.save_application_bookmark("Saved Role\nPython")
+
+    # Tailored (1) + legacy active (1) = 2 tailored-only.
+    app_tailored, _ = store.record_application_attempt(
+        "Tailored Role\nFastAPI", "R", "s-t1", {"score": 70}
+    )
+    assert app_tailored is not None
+    app_active, _ = store.record_application_attempt(
+        "Legacy Active Role\nGo", "R", "s-t2", {"score": 72}
+    )
+    assert app_active is not None
+    store.update_application(app_active, status="active")
+
+    # Applied 3 days ago: counted in funnel, NOT overdue.
+    app_recent, _ = store.record_application_attempt(
+        "Recent Applied Role\nAPI", "R", "s-a3", {"score": 75}
+    )
+    assert app_recent is not None
+    store.update_application(app_recent, status="applied")
+    _set_applied_at(app_recent, 3)
+
+    # Applied 9 days ago with note: overdue #2.
+    app_9d, _ = store.record_application_attempt(
+        "Nine Day Role\nBackend", "R", "s-a9", {"score": 80}
+    )
+    assert app_9d is not None
+    store.update_application(app_9d, status="applied", note="Met hiring manager")
+    _set_applied_at(app_9d, 9)
+
+    # Applied 14 days ago: overdue #1 (oldest first).
+    app_14d, _ = store.record_application_attempt(
+        "Fourteen Day Role\nPlatform", "R", "s-a14", {"score": 82}
+    )
+    assert app_14d is not None
+    store.update_application(app_14d, status="applied")
+    _set_applied_at(app_14d, 14)
+
+    # Interviewing (12d) and offer (20d): in funnel, NOT overdue.
+    app_int, _ = store.record_application_attempt(
+        "Interview Role\nML", "R", "s-int", {"score": 85}
+    )
+    assert app_int is not None
+    store.update_application(app_int, status="interviewing")
+    _set_applied_at(app_int, 12)
+
+    app_offer, _ = store.record_application_attempt(
+        "Offer Role\nInfra", "R", "s-off", {"score": 90}
+    )
+    assert app_offer is not None
+    store.update_application(app_offer, status="offer")
+    _set_applied_at(app_offer, 20)
+
+    # Archived and rejected applied 30 days ago: excluded from both.
+    app_arch, _ = store.record_application_attempt(
+        "Archived Role\nRust", "R", "s-arch", {"score": 60}
+    )
+    assert app_arch is not None
+    store.update_application(app_arch, status="archived")
+    _set_applied_at(app_arch, 30)
+
+    app_rej, _ = store.record_application_attempt(
+        "Rejected Role\nRuby", "R", "s-rej", {"score": 55}
+    )
+    assert app_rej is not None
+    store.update_application(app_rej, status="rejected")
+    _set_applied_at(app_rej, 30)
+
+    insights = store.get_journey_insights()
+    overdue = insights["overdue_followups"]
+    assert [row["application_id"] for row in overdue] == [app_14d, app_9d]
+    assert overdue[0]["title"] == "Fourteen Day Role"
+    assert overdue[0]["days_since_applied"] >= 14
+    assert overdue[0]["note"] == ""
+    assert overdue[1]["title"] == "Nine Day Role"
+    assert overdue[1]["days_since_applied"] >= 9
+    assert overdue[1]["note"] == "Met hiring manager"
+
+    # Cumulative funnel: offer=1, interviewing=2, applied=5, tailored=7.
+    assert insights["funnel"] == {
+        "tailored": 7,
+        "applied": 5,
+        "interviewing": 2,
+        "offer": 1,
+        "tailored_to_applied": round(5 / 7, 3),
+        "applied_to_interviewing": round(2 / 5, 3),
+        "interviewing_to_offer": round(1 / 2, 3),
+    }
+
+    # Cap overdue_followups at 10 when more than 10 applied chapters are overdue.
+    for idx in range(12):
+        extra_id, _ = store.record_application_attempt(
+            f"Old Applied {idx}\nSQL", "R", f"s-cap-{idx}", {"score": 70}
+        )
+        assert extra_id is not None
+        store.update_application(extra_id, status="applied")
+        _set_applied_at(extra_id, 10 + idx)
+
+    capped = store.get_journey_insights()["overdue_followups"]
+    assert len(capped) == 10
+    assert capped[0]["days_since_applied"] >= 21
 
 
 def test_delete_run_sessions_purges_matching_idempotency_keys_and_guards_bad_json(tmp_path):

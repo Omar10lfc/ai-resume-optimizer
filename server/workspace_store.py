@@ -300,7 +300,40 @@ def _extract_app_gap_terms(result: dict) -> set[str]:
     return terms
 
 
+FOLLOWUP_NUDGE_DAYS = 7
+_MAX_OVERDUE_FOLLOWUPS = 10
+
+
+def _compute_funnel(stage_counts: dict[str, int]) -> dict:
+    """Cumulative stage counts and step-by-step conversion ratios (None when denom is 0)."""
+    offer = int(stage_counts.get("offer", 0) or 0)
+    interviewing = int(stage_counts.get("interviewing", 0) or 0) + offer
+    applied = int(stage_counts.get("applied", 0) or 0) + interviewing
+    tailored = int(stage_counts.get("tailored", 0) or 0) + applied
+
+    def _ratio(num: int, den: int) -> float | None:
+        return round(num / den, 3) if den > 0 else None
+
+    return {
+        "tailored": tailored,
+        "applied": applied,
+        "interviewing": interviewing,
+        "offer": offer,
+        "tailored_to_applied": _ratio(applied, tailored),
+        "applied_to_interviewing": _ratio(interviewing, applied),
+        "interviewing_to_offer": _ratio(offer, interviewing),
+    }
+
+
 def _empty_journey_insights() -> dict:
+    stage_counts = {
+        "saved": 0,
+        "tailored": 0,
+        "applied": 0,
+        "interviewing": 0,
+        "offer": 0,
+        "archived": 0,
+    }
     return {
         "weekly_effort": {
             "crafted_7d": 0,
@@ -308,15 +341,10 @@ def _empty_journey_insights() -> dict:
             "stories_total": 0,
             "active_chapters": 0,
         },
-        "stage_counts": {
-            "saved": 0,
-            "tailored": 0,
-            "applied": 0,
-            "interviewing": 0,
-            "offer": 0,
-            "archived": 0,
-        },
+        "stage_counts": stage_counts,
         "field_gaps": [],
+        "overdue_followups": [],
+        "funnel": _compute_funnel(stage_counts),
     }
 
 
@@ -1217,7 +1245,9 @@ class WorkspaceStore:
         insights = _empty_journey_insights()
         if not self._is_profile_enabled():
             return insights
-        cutoff = time.time() - 7 * 86400
+        now = time.time()
+        cutoff = now - 7 * 86400
+        followup_cutoff = now - FOLLOWUP_NUDGE_DAYS * 86400
         try:
             conn = self.connect_profile()
             try:
@@ -1244,6 +1274,17 @@ class WorkspaceStore:
                     bucket = "tailored" if row["status"] == "active" else row["status"]
                     if bucket in insights["stage_counts"]:
                         insights["stage_counts"][bucket] += int(row["cnt"] or 0)
+
+                overdue_rows = conn.execute(
+                    """SELECT id, title, applied_at, note
+                       FROM applications
+                       WHERE status = 'applied'
+                         AND applied_at IS NOT NULL
+                         AND applied_at <= ?
+                       ORDER BY applied_at ASC, id ASC
+                       LIMIT ?""",
+                    (followup_cutoff, _MAX_OVERDUE_FOLLOWUPS),
+                ).fetchall()
 
                 latest_runs = conn.execute(
                     """SELECT a.title,
@@ -1275,6 +1316,20 @@ class WorkspaceStore:
                 "stories_total": int(stories_total or 0),
                 "active_chapters": int(active_chapters or 0),
             }
+            insights["overdue_followups"] = [
+                {
+                    "application_id": int(r["id"]),
+                    "title": str(r["title"] or "").strip() or "(untitled posting)",
+                    "applied_at": float(r["applied_at"]),
+                    "days_since_applied": max(
+                        FOLLOWUP_NUDGE_DAYS,
+                        int((now - float(r["applied_at"])) // 86400),
+                    ),
+                    "note": str(r["note"] or ""),
+                }
+                for r in overdue_rows
+            ]
+            insights["funnel"] = _compute_funnel(insights["stage_counts"])
 
             gap_counts: dict[str, int] = {}
             gap_roles: dict[str, list[str]] = {}

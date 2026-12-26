@@ -263,6 +263,24 @@ def test_journey_insights_endpoint(isolated_env):
     store.update_application(app3, status="archived")
 
     store.save_application_bookmark("Data Role\nAirflow")
+    app_overdue, _ = store.record_application_attempt(
+        "Followup Role\nPostgreSQL",
+        "Resume 4",
+        "sess-j4",
+        {"score": 81, "requirement_matches": []},
+    )
+    assert app_overdue is not None
+    store.update_application(app_overdue, status="applied", note="Applied via portal")
+    conn = store.connect_profile()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE applications SET applied_at = ? WHERE id = ?",
+                (time.time() - 10 * 86400, app_overdue),
+            )
+    finally:
+        conn.close()
+
     store.create_proof_item(
         "Docker builds", "Containerized 6 services with Docker.", ["Docker"]
     )
@@ -270,20 +288,40 @@ def test_journey_insights_endpoint(isolated_env):
     resp = client.get("/api/v1/journey/insights")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"weekly_effort", "stage_counts", "field_gaps"}
+    assert set(body.keys()) == {
+        "weekly_effort",
+        "stage_counts",
+        "field_gaps",
+        "overdue_followups",
+        "funnel",
+    }
     assert body["weekly_effort"] == {
-        "crafted_7d": 3,
+        "crafted_7d": 4,
         "applied_7d": 0,
         "stories_total": 1,
-        "active_chapters": 2,
+        "active_chapters": 3,
     }
     assert body["stage_counts"] == {
         "saved": 1,
         "tailored": 1,
-        "applied": 0,
+        "applied": 1,
         "interviewing": 0,
         "offer": 0,
         "archived": 1,
+    }
+    assert len(body["overdue_followups"]) == 1
+    assert body["overdue_followups"][0]["application_id"] == app_overdue
+    assert body["overdue_followups"][0]["title"] == "Followup Role"
+    assert body["overdue_followups"][0]["days_since_applied"] >= 10
+    assert body["overdue_followups"][0]["note"] == "Applied via portal"
+    assert body["funnel"] == {
+        "tailored": 2,
+        "applied": 1,
+        "interviewing": 0,
+        "offer": 0,
+        "tailored_to_applied": 0.5,
+        "applied_to_interviewing": 0.0,
+        "interviewing_to_offer": None,
     }
     by_skill = {row["skill"]: row for row in body["field_gaps"]}
     assert list(by_skill.keys()) == ["docker", "kafka"]

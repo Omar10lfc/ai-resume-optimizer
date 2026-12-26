@@ -879,7 +879,9 @@ export async function fetchJourneyInsights(): Promise<JourneyInsights> {
     !isRecord(data) ||
     !isRecord(data.weekly_effort) ||
     !isRecord(data.stage_counts) ||
-    !Array.isArray(data.field_gaps)
+    !Array.isArray(data.field_gaps) ||
+    (data.overdue_followups !== undefined && !Array.isArray(data.overdue_followups)) ||
+    (data.funnel !== undefined && !isRecord(data.funnel))
   ) {
     throw new ApiError(status, "INVALID_RESPONSE", "Unexpected journey insights response.");
   }

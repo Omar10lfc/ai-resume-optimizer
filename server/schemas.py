@@ -383,12 +383,36 @@ class FieldGapInsightResponse(BaseModel):
     covered_in_vault: bool
 
 
+class OverdueFollowupResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    application_id: int
+    title: str
+    applied_at: float
+    days_since_applied: int
+    note: str = ""
+
+
+class FunnelConversionResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tailored: int = 0
+    applied: int = 0
+    interviewing: int = 0
+    offer: int = 0
+    tailored_to_applied: float | None = None
+    applied_to_interviewing: float | None = None
+    interviewing_to_offer: float | None = None
+
+
 class JourneyInsightsResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     weekly_effort: WeeklyEffortResponse
     stage_counts: StageCountsResponse
     field_gaps: list[FieldGapInsightResponse] = Field(default_factory=list)
+    overdue_followups: list[OverdueFollowupResponse] = Field(default_factory=list)
+    funnel: FunnelConversionResponse = Field(default_factory=FunnelConversionResponse)
 
 
 def _validate_trimmed_text(value: str, field_name: str, *, max_length: int) -> str:

@@ -643,6 +643,51 @@ test("fetchJourneyInsights parses valid payload and rejects malformed response",
       );
     },
   );
+
+  // Additive overdue_followups & funnel fields: accepted when well-formed, rejected when malformed.
+  const fullPayload = {
+    ...validPayload,
+    overdue_followups: [
+      { application_id: 7, title: "SRE", applied_at: 1700000000, days_since_applied: 9, note: "" },
+    ],
+    funnel: {
+      tailored: 5,
+      applied: 3,
+      interviewing: 1,
+      offer: 0,
+      tailored_to_applied: 0.6,
+      applied_to_interviewing: 0.333,
+      interviewing_to_offer: 0,
+    },
+  };
+  await withPatchedGlobals(
+    {
+      chrome: undefined,
+      localStorage: undefined,
+      fetch: async () => jsonResponse(200, fullPayload),
+    },
+    async () => {
+      assert.deepEqual(await fetchJourneyInsights(), fullPayload);
+    },
+  );
+  for (const bad of [
+    { ...validPayload, overdue_followups: "nope" },
+    { ...validPayload, funnel: [] },
+  ]) {
+    await withPatchedGlobals(
+      {
+        chrome: undefined,
+        localStorage: undefined,
+        fetch: async () => jsonResponse(200, bad),
+      },
+      async () => {
+        await assert.rejects(
+          () => fetchJourneyInsights(),
+          (err) => err instanceof ApiError && err.code === "INVALID_RESPONSE",
+        );
+      },
+    );
+  }
 });
 
 test("fetchVaultItems omits empty query params and encodes trimmed q and skill filters", async () => {
@@ -3295,6 +3340,211 @@ test("Task V2.2-2: FormHelperPanel SSR keeps persistent aria-live region, warn k
     assert.equal(html.includes("\u2014"), false);
     assert.equal(html.includes(" \u2013 "), false);
     assertCleanProse(html, "FormHelperPanel SSR");
+  } finally {
+    await vite.close();
+  }
+});
+
+test("Task V2.2-3: journeyFollowup computes cumulative funnel, percentages, and clean drafts", async () => {
+  const {
+    buildFollowupDraft,
+    computeFunnelFromStageCounts,
+    formatConversionPct,
+    restoreOverdueFollowup,
+  } = await import("../src/lib/journeyFollowup.ts");
+
+  assert.deepEqual(
+    computeFunnelFromStageCounts({
+      saved: 3,
+      tailored: 2,
+      applied: 2,
+      interviewing: 1,
+      offer: 1,
+      archived: 4,
+    }),
+    {
+      tailored: 6,
+      applied: 4,
+      interviewing: 2,
+      offer: 1,
+      tailored_to_applied: 0.667,
+      applied_to_interviewing: 0.5,
+      interviewing_to_offer: 0.5,
+    },
+  );
+
+  assert.deepEqual(
+    computeFunnelFromStageCounts({
+      saved: 0,
+      tailored: 0,
+      applied: 0,
+      interviewing: 0,
+      offer: 0,
+      archived: 0,
+    }),
+    {
+      tailored: 0,
+      applied: 0,
+      interviewing: 0,
+      offer: 0,
+      tailored_to_applied: null,
+      applied_to_interviewing: null,
+      interviewing_to_offer: null,
+    },
+  );
+  assert.equal(formatConversionPct(null), "--");
+  assert.equal(formatConversionPct(0.667), "67%");
+  assert.equal(formatConversionPct(0), "0%");
+
+  const weekDraft = buildFollowupDraft({
+    title: "Backend Engineer at Acme",
+    days_since_applied: 9,
+  });
+  assert.ok(weekDraft.subject.includes("Backend Engineer at Acme"));
+  assert.ok(weekDraft.body.includes("a week ago"));
+  assert.ok(weekDraft.fullText.includes(weekDraft.subject));
+  assertCleanProse(weekDraft.fullText, "buildFollowupDraft week");
+
+  const twoWeeksDraft = buildFollowupDraft({
+    title: "Staff Role",
+    days_since_applied: 14,
+  });
+  assert.ok(twoWeeksDraft.body.includes("two weeks ago"));
+  assertCleanProse(twoWeeksDraft.fullText, "buildFollowupDraft two weeks");
+
+  const longDraft = buildFollowupDraft({
+    title: "(untitled posting)",
+    days_since_applied: 20,
+  });
+  assert.ok(longDraft.body.includes("20 days ago"));
+  assert.ok(longDraft.body.includes("the open role"));
+  assert.equal(longDraft.fullText.includes("(untitled posting)"), false);
+  assertCleanProse(longDraft.fullText, "buildFollowupDraft untitled");
+
+  // Optimistic rollback helper restores removed overdue item in applied_at ASC order, deduped, capped at 10.
+  const baseList = Array.from({ length: 10 }, (_, idx) => ({
+    application_id: 100 + idx,
+    title: `Role ${idx}`,
+    applied_at: 1000 + idx * 100,
+    days_since_applied: 20 - idx,
+    note: "",
+  }));
+  const olderItem = {
+    application_id: 50,
+    title: "Older Role",
+    applied_at: 900,
+    days_since_applied: 25,
+    note: "Referral",
+  };
+  const restored = restoreOverdueFollowup(baseList, olderItem);
+  assert.equal(restored.length, 10);
+  assert.equal(restored[0].application_id, 50);
+  const deduped = restoreOverdueFollowup(restored, olderItem);
+  assert.equal(deduped.filter((x) => x.application_id === 50).length, 1);
+});
+
+test("Task V2.2-3: JourneyView SSR renders stage conversion funnel, follow-up nudges, and emil-design-eng invariants", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { JourneyView, FollowupDraftModal } = await vite.ssrLoadModule("/src/components/JourneyView.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(JourneyView, {
+        onCraftSavedChapter() {},
+        onAddProofForSkill() {},
+        initialInsights: {
+          weekly_effort: {
+            crafted_7d: 4,
+            applied_7d: 2,
+            stories_total: 3,
+            active_chapters: 6,
+          },
+          stage_counts: {
+            saved: 2,
+            tailored: 2,
+            applied: 2,
+            interviewing: 1,
+            offer: 1,
+            archived: 1,
+          },
+          field_gaps: [],
+          overdue_followups: [
+            {
+              application_id: 42,
+              title: "Staff Platform Engineer",
+              applied_at: 1700000000,
+              days_since_applied: 9,
+              note: "Met hiring manager",
+            },
+          ],
+          funnel: {
+            tailored: 6,
+            applied: 4,
+            interviewing: 2,
+            offer: 1,
+            tailored_to_applied: 0.667,
+            applied_to_interviewing: 0.5,
+            interviewing_to_offer: 0.5,
+          },
+        },
+      }),
+    );
+
+    assert.ok(html.includes("Stage conversion"), "missing funnel heading");
+    assert.ok(html.includes("67%"), "missing tailored->applied ratio");
+    assert.ok(html.includes("50%"), "missing conversion ratio");
+    assert.ok(html.includes("scaleX("), "missing GPU scaleX funnel bar");
+    assert.ok(html.includes("Ready for a quick check-in"), "missing follow-up nudge heading");
+    assert.ok(html.includes("waiting a week or more"), "subtitle must match >= 7 days threshold");
+    assert.ok(html.includes("Staff Platform Engineer"), "missing overdue title");
+    assert.ok(html.includes("Applied 9 days ago"), "missing elapsed days label");
+    assert.ok(
+      html.includes('aria-label="Draft follow-up for Staff Platform Engineer (check-in)"'),
+      "check-in button must disambiguate its accessible name",
+    );
+    assert.equal(html.includes("\u2014"), false);
+    assert.equal(html.includes(" \u2013 "), false);
+    assert.equal(html.includes("font-mono"), false);
+    assertCleanProse(html, "JourneyView V2.2-3 SSR");
+
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(FollowupDraftModal, {
+        item: {
+          application_id: 42,
+          title: "Staff Platform Engineer",
+          applied_at: 1700000000,
+          days_since_applied: 9,
+          note: "Met hiring manager",
+        },
+        onClose() {},
+      }),
+    );
+    assert.ok(modalHtml.includes("Follow-up draft"));
+    assert.ok(modalHtml.includes("Met hiring manager"), "modal should surface personal note context");
+    assert.ok(
+      modalHtml.includes('aria-label="Copy draft for Staff Platform Engineer"'),
+      "copy button must contain visible 'Copy draft' text verbatim (WCAG 2.5.3)",
+    );
+    assert.ok(modalHtml.includes('role="status"'));
+    assert.ok(modalHtml.includes('aria-live="polite"'));
+    assertCleanProse(modalHtml, "FollowupDraftModal SSR");
+
+    const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
+    assert.equal(journeySrc.includes("transition-all"), false);
+    assert.equal(journeySrc.includes("ease-in"), false);
+    assert.equal(journeySrc.includes("scale(0)"), false);
+    assert.ok(journeySrc.includes("motion-reduce:transition-none"));
+    assert.ok(journeySrc.includes("useFocusTrap"));
+    assert.ok(journeySrc.includes("useModalClose"));
+    assert.ok(journeySrc.includes('aria-live="polite"'));
+    assert.ok(journeySrc.includes('setAnnouncement("")'), "copy reset timer must clear live announcement");
+    assert.ok(journeySrc.includes("restoreOverdueFollowup"), "rollback must restore overdue item");
+    assert.ok(journeySrc.includes("useState(() => buildFollowupDraft(item))"), "lazy-init draft once");
+    assertCleanProse(journeySrc, "JourneyView.tsx V2.2-3");
   } finally {
     await vite.close();
   }

@@ -12,10 +12,12 @@ import {
   ArrowCounterClockwise,
   ArrowRight,
   Check,
+  Copy,
   DownloadSimple,
   NotePencil,
   Plus,
   Trash,
+  X,
 } from "@phosphor-icons/react";
 import {
   deleteApplication,
@@ -34,11 +36,20 @@ import {
   isValidTimestamp,
   plural,
 } from "../lib/format";
+import {
+  buildFollowupDraft,
+  computeFunnelFromStageCounts,
+  formatConversionPct,
+  restoreOverdueFollowup,
+} from "../lib/journeyFollowup";
+import { useFocusTrap } from "../lib/useFocusTrap";
+import { useModalClose } from "../lib/useModalClose";
 import type {
   ApplicationDetail,
   ApplicationSummary,
   ChapterStage,
   JourneyInsights,
+  OverdueFollowup,
   StageCounts,
 } from "../types";
 import { InlineAlert } from "./InlineAlert";
@@ -50,6 +61,7 @@ export interface JourneyViewProps {
   onNotify?: (tone: "info" | "success" | "warn" | "danger", message: string) => void;
   onJourneyChanged?: () => void;
   refreshToken?: number;
+  initialInsights?: JourneyInsights | null;
 }
 
 type JourneyFilter = "all" | ChapterStage;
@@ -149,23 +161,29 @@ function applyOptimisticStageCounts(
   insights: JourneyInsights,
   fromStatus: string,
   toStatus: string | null,
+  appId?: number,
 ): JourneyInsights {
   const fromBucket = stageBucket(fromStatus);
   const toBucket = toStatus === null ? null : stageBucket(toStatus);
-  if (toStatus !== null && fromBucket === toBucket) return insights;
-
   const nextCounts: StageCounts = { ...insights.stage_counts };
-  if (fromBucket) {
-    nextCounts[fromBucket] = Math.max(0, nextCounts[fromBucket] - 1);
-  }
-  if (toBucket) {
-    nextCounts[toBucket] = nextCounts[toBucket] + 1;
+  if (toStatus === null || fromBucket !== toBucket) {
+    if (fromBucket) {
+      nextCounts[fromBucket] = Math.max(0, nextCounts[fromBucket] - 1);
+    }
+    if (toBucket) {
+      nextCounts[toBucket] = nextCounts[toBucket] + 1;
+    }
   }
 
   const wasActive = fromStatus !== "archived" && fromStatus !== "rejected";
   const willBeActive =
     toStatus !== null && toStatus !== "archived" && toStatus !== "rejected";
   const activeDelta = (willBeActive ? 1 : 0) - (wasActive ? 1 : 0);
+
+  const nextOverdue =
+    appId !== undefined && toStatus !== "applied"
+      ? (insights.overdue_followups ?? []).filter((item) => item.application_id !== appId)
+      : insights.overdue_followups;
 
   return {
     ...insights,
@@ -174,8 +192,182 @@ function applyOptimisticStageCounts(
       ...insights.weekly_effort,
       active_chapters: Math.max(0, insights.weekly_effort.active_chapters + activeDelta),
     },
+    ...(nextOverdue !== undefined ? { overdue_followups: nextOverdue } : {}),
+    funnel: computeFunnelFromStageCounts(nextCounts),
   };
 }
+
+interface FollowupDraftModalProps {
+  item: OverdueFollowup;
+  onClose: () => void;
+}
+
+export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose }) => {
+  const titleId = useId();
+  const subjectId = useId();
+  const bodyId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const unmountedRef = useRef(false);
+
+  const [initialDraft] = useState(() => buildFollowupDraft(item));
+  const [subject, setSubject] = useState(initialDraft.subject);
+  const [body, setBody] = useState(initialDraft.body);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const [announcement, setAnnouncement] = useState("");
+
+  const { leaving, requestClose } = useModalClose(onClose);
+  useFocusTrap(true, dialogRef, requestClose, closeBtnRef);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const displayTitle = item.title?.trim() || "(untitled posting)";
+  const contextNote = item.note?.trim() || "";
+
+  const handleCopy = async () => {
+    setCopyError("");
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setCopyError("Clipboard copy is unavailable here. Select and copy the text manually.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(`Subject: ${subject}\n\n${body}`);
+      if (unmountedRef.current) return;
+      setCopied(true);
+      setAnnouncement(`Copied draft for ${displayTitle}`);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (!unmountedRef.current) {
+          setCopied(false);
+          setAnnouncement("");
+        }
+      }, 1800);
+    } catch {
+      if (!unmountedRef.current) {
+        setCopyError("Could not copy draft. Select and copy the text manually.");
+      }
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        aria-hidden="true"
+        onClick={requestClose}
+        data-leaving={leaving ? "true" : undefined}
+        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm"
+      />
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-leaving={leaving ? "true" : undefined}
+        className="modal-panel relative z-10 max-w-lg w-full max-h-[85dvh] flex flex-col bg-surface border border-line rounded-lg2 shadow-pop overflow-hidden"
+      >
+        <div role="status" aria-live="polite" className="sr-only">
+          {announcement}
+        </div>
+        <header className="shrink-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-line bg-surface">
+          <div className="min-w-0 space-y-0.5">
+            <h2
+              id={titleId}
+              className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]"
+            >
+              Follow-up draft
+            </h2>
+            <p className="text-[13px] text-ink-3 tabular-nums [overflow-wrap:anywhere]">
+              {displayTitle} · Applied {plural(item.days_since_applied, "day")} ago
+            </p>
+          </div>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            onClick={requestClose}
+            aria-label="Close follow-up draft"
+            className="w-9 h-9 shrink-0 flex items-center justify-center rounded-sm2 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer"
+          >
+            <X weight="bold" className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-4">
+          {contextNote && (
+            <p className="rounded-md2 bg-inset border border-line px-3 py-2 text-[13px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+              Your note: {contextNote}
+            </p>
+          )}
+          <div className="space-y-1">
+            <label htmlFor={subjectId} className="field-label">
+              Subject
+            </label>
+            <input
+              id={subjectId}
+              type="text"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="input input-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={bodyId} className="field-label">
+              Message
+            </label>
+            <textarea
+              id={bodyId}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={8}
+              className="input text-[13px] leading-relaxed"
+            />
+          </div>
+          {copyError && <InlineAlert message={copyError} />}
+        </div>
+
+        <footer className="shrink-0 flex items-center justify-end gap-2 px-5 py-3 border-t border-line bg-surface">
+          <button
+            type="button"
+            onClick={requestClose}
+            className="btn btn-ghost btn-sm min-h-9"
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            aria-label={
+              copied
+                ? `Copied draft for ${displayTitle}`
+                : `Copy draft for ${displayTitle}`
+            }
+            className="btn btn-primary btn-sm min-h-9"
+          >
+            {copied ? (
+              <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Copy weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>{copied ? "Copied" : "Copy draft"}</span>
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+};
 
 export const JourneyView: FC<JourneyViewProps> = ({
   onCraftSavedChapter,
@@ -183,6 +375,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
   onNotify,
   onJourneyChanged,
   refreshToken = 0,
+  initialInsights = null,
 }) => {
   const baseId = useId();
 
@@ -195,7 +388,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
     key: string;
     data: JourneyInsights | null;
     error: string | null;
-  }>({ key: "", data: null, error: null });
+  }>({ key: "", data: initialInsights, error: null });
 
   const appsRequestKey = `${filter}:${refreshToken}:${retryTick}`;
   const [appsState, setAppsState] = useState<{
@@ -226,6 +419,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
   const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
   const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
   const [pocketApp, setPocketApp] = useState<ApplicationDetail | null>(null);
+  const [followupItem, setFollowupItem] = useState<OverdueFollowup | null>(null);
 
   const tabRefs = useRef(new Map<JourneyFilter, HTMLButtonElement | null>());
   const detailCacheRef = useRef(new Map<number, ApplicationDetail>());
@@ -440,6 +634,12 @@ export const JourneyView: FC<JourneyViewProps> = ({
     const leavesCurrentFilter =
       filter !== "all" && stageBucket(targetStatus) !== filter;
     const prevIndex = appsState.apps.findIndex((item) => item.id === app.id);
+    const removedOverdue =
+      targetStatus !== "applied"
+        ? (insightsState.data?.overdue_followups ?? []).find(
+            (item) => item.application_id === app.id,
+          )
+        : undefined;
 
     setRowError(app.id, null);
     setUpdatingAppId(app.id);
@@ -466,7 +666,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
     setInsightsState((prev) => ({
       ...prev,
       data: prev.data
-        ? applyOptimisticStageCounts(prev.data, previousStatus, targetStatus)
+        ? applyOptimisticStageCounts(prev.data, previousStatus, targetStatus, app.id)
         : null,
     }));
 
@@ -531,12 +731,17 @@ export const JourneyView: FC<JourneyViewProps> = ({
         };
       });
       insightsSeqRef.current += 1;
-      setInsightsState((prev) => ({
-        ...prev,
-        data: prev.data
-          ? applyOptimisticStageCounts(prev.data, targetStatus, previousStatus)
-          : null,
-      }));
+      setInsightsState((prev) => {
+        if (!prev.data) return prev;
+        const reverted = applyOptimisticStageCounts(prev.data, targetStatus, previousStatus);
+        if (removedOverdue && previousStatus === "applied" && reverted.overdue_followups) {
+          reverted.overdue_followups = restoreOverdueFollowup(
+            reverted.overdue_followups,
+            removedOverdue,
+          );
+        }
+        return { ...prev, data: reverted };
+      });
       setRowError(app.id, msg);
       onNotify?.("danger", msg);
     } finally {
@@ -654,7 +859,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
       insightsSeqRef.current += 1;
       setInsightsState((prev) => ({
         ...prev,
-        data: prev.data ? applyOptimisticStageCounts(prev.data, app.status, null) : null,
+        data: prev.data ? applyOptimisticStageCounts(prev.data, app.status, null, app.id) : null,
       }));
       onNotify?.("info", "Chapter removed");
       if (onJourneyChanged) {
@@ -708,6 +913,14 @@ export const JourneyView: FC<JourneyViewProps> = ({
 
   const insights = insightsState.data;
   const fieldGaps = (insights?.field_gaps ?? []).slice(0, 5);
+  const overdueFollowups = insights?.overdue_followups ?? [];
+  const overdueById = new Map<number, OverdueFollowup>();
+  for (const item of overdueFollowups) {
+    overdueById.set(item.application_id, item);
+  }
+  const funnel = insights
+    ? insights.funnel ?? computeFunnelFromStageCounts(insights.stage_counts)
+    : null;
   const maxRoleCount = Math.max(
     1,
     ...fieldGaps.map((g) =>
@@ -725,6 +938,31 @@ export const JourneyView: FC<JourneyViewProps> = ({
     { label: "Stories in Vault", value: insights?.weekly_effort.stories_total },
     { label: "Active chapters", value: insights?.weekly_effort.active_chapters },
   ];
+
+  const funnelRows =
+    funnel && funnel.tailored > 0
+      ? [
+          { label: "Tailored", count: funnel.tailored, ratio: 1, rate: null },
+          {
+            label: "Applied",
+            count: funnel.applied,
+            ratio: funnel.applied / funnel.tailored,
+            rate: `Tailored to Applied ${formatConversionPct(funnel.tailored_to_applied)}`,
+          },
+          {
+            label: "Interviewing",
+            count: funnel.interviewing,
+            ratio: funnel.interviewing / funnel.tailored,
+            rate: `Applied to Interviewing ${formatConversionPct(funnel.applied_to_interviewing)}`,
+          },
+          {
+            label: "Offer",
+            count: funnel.offer,
+            ratio: funnel.offer / funnel.tailored,
+            rate: `Interviewing to Offer ${formatConversionPct(funnel.interviewing_to_offer)}`,
+          },
+        ]
+      : [];
 
   return (
     <>
@@ -760,6 +998,90 @@ export const JourneyView: FC<JourneyViewProps> = ({
             />
           )}
         </section>
+
+        {/* 1b. Cumulative stage conversion funnel */}
+        {funnelRows.length > 0 && (
+          <section className="space-y-4" aria-labelledby={`${baseId}-funnel`}>
+            <div className="space-y-1">
+              <h2 id={`${baseId}-funnel`} className="font-serif text-[18px] font-semibold text-ink">
+                Stage conversion
+              </h2>
+              <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
+                Cumulative active chapters that have reached each stage.
+              </p>
+            </div>
+            <ul className="space-y-3 border-t border-line pt-3">
+              {funnelRows.map((row) => (
+                <li key={row.label} className="space-y-1.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <span className="text-[13px] font-semibold text-ink">
+                      {row.label}
+                    </span>
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] tabular-nums">
+                      {row.rate && (
+                        <span className="text-ink-3">{row.rate}</span>
+                      )}
+                      <span className="font-semibold text-ink">
+                        {formatInt(row.count)}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="h-1.5 w-full rounded-full bg-inset overflow-hidden"
+                  >
+                    <div
+                      className="h-full w-full origin-left rtl:origin-right rounded-full bg-accent transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(1, row.ratio))})` }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* 1c. Quiet follow-up nudges */}
+        {overdueFollowups.length > 0 && (
+          <section className="space-y-3" aria-labelledby={`${baseId}-followups`}>
+            <div className="space-y-1">
+              <h2 id={`${baseId}-followups`} className="font-serif text-[18px] font-semibold text-ink">
+                Ready for a quick check-in
+              </h2>
+              <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
+                Applied chapters waiting a week or more. Send a brief note if you want an update.
+              </p>
+            </div>
+            <ul className="divide-y divide-line border-y border-line">
+              {overdueFollowups.map((item) => {
+                const title = item.title?.trim() || "(untitled posting)";
+                return (
+                  <li
+                    key={item.application_id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-[14px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]">
+                        {title}
+                      </p>
+                      <p className="text-[13px] text-ink-3 tabular-nums">
+                        Applied {plural(item.days_since_applied, "day")} ago
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFollowupItem(item)}
+                      aria-label={`Draft follow-up for ${title} (check-in)`}
+                      className="btn btn-secondary btn-sm min-h-9 shrink-0 self-start sm:self-center press-scale"
+                    >
+                      Draft follow-up
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
 
         {/* 2. What your field is asking for */}
         <section className="space-y-4" aria-labelledby={`${baseId}-field-gaps`}>
@@ -935,6 +1257,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
                       Boolean(appsState.initialIds?.has(app.id));
                     const isSettling = settlingId === app.id;
                     const noteInputId = `${baseId}-note-${app.id}`;
+                    const overdueInfo = overdueById.get(app.id);
 
                     return (
                       <li
@@ -962,6 +1285,11 @@ export const JourneyView: FC<JourneyViewProps> = ({
                             {isValidTimestamp(app.applied_at) && (
                               <span className="text-gold font-medium">
                                 Applied {formatTimestamp(app.applied_at)}
+                              </span>
+                            )}
+                            {overdueInfo && (
+                              <span className="px-2 py-0.5 rounded-sm2 bg-gold-tint border border-gold-mark/30 text-gold text-[13px] font-medium tabular-nums">
+                                Applied {formatInt(overdueInfo.days_since_applied)}d ago
                               </span>
                             )}
                             {app.status === "rejected" && (
@@ -1132,6 +1460,17 @@ export const JourneyView: FC<JourneyViewProps> = ({
                             </>
                           )}
 
+                          {overdueInfo && (
+                            <button
+                              type="button"
+                              onClick={() => setFollowupItem(overdueInfo)}
+                              aria-label={`Draft follow-up for ${displayTitle}`}
+                              className="btn btn-secondary btn-sm min-h-9 press-scale"
+                            >
+                              <span>Draft follow-up</span>
+                            </button>
+                          )}
+
                           {app.status === "archived" ? (
                             <button
                               type="button"
@@ -1245,6 +1584,13 @@ export const JourneyView: FC<JourneyViewProps> = ({
           );
         }}
       />
+
+      {followupItem && (
+        <FollowupDraftModal
+          item={followupItem}
+          onClose={() => setFollowupItem(null)}
+        />
+      )}
     </>
   );
 };

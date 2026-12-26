@@ -448,10 +448,30 @@ export interface FieldGapInsight {
   covered_in_vault: boolean;
 }
 
+export interface OverdueFollowup {
+  application_id: number;
+  title: string;
+  applied_at: number;
+  days_since_applied: number;
+  note: string;
+}
+
+export interface FunnelConversion {
+  tailored: number;
+  applied: number;
+  interviewing: number;
+  offer: number;
+  tailored_to_applied: number | null;
+  applied_to_interviewing: number | null;
+  interviewing_to_offer: number | null;
+}
+
 export interface JourneyInsights {
   weekly_effort: WeeklyEffort;
   stage_counts: StageCounts;
   field_gaps: FieldGapInsight[];
+  overdue_followups?: OverdueFollowup[];
+  funnel?: FunnelConversion;
 }
 
 export interface BulletTalkingPoint {
