@@ -346,6 +346,8 @@ def test_site_launch_metadata_headers_and_copy():
         "X-Frame-Options: DENY",
         "Permissions-Policy:",
         "Content-Security-Policy:",
+        "https://static.cloudflareinsights.com",
+        "https://cloudflareinsights.com",
     ):
         assert token in headers, f"_headers missing {token}"
 
@@ -379,7 +381,7 @@ def test_site_launch_metadata_headers_and_copy():
     for token in ("Gemini", "OpenRouter"):
         assert token in index_page, f"index.astro missing {token}"
         assert token in terms_page, f"terms.astro missing {token}"
-    for token in ("Delete local Journey", "Vault data", "Forget local data"):
+    for token in ("Delete local Journey", "Vault data", "Forget local data", "Cloudflare Web Analytics", "cookieless"):
         assert token in privacy_page, f"privacy.astro missing {token}"
 
 

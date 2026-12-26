@@ -137,7 +137,7 @@ export const FAQ_ITEMS = [
     id: "privacy",
     question: "Where do my resume, Vault stories, and API key live?",
     answer:
-      "In your browser or local backend storage, never in a tracking database. Canto has no analytics, no ads, and no background scraping. Your resume is only sent to the backend URL and model provider you configure when you start a run.",
+      "In your browser or local backend storage, never in a tracking database. The Canto workspace and Chrome extension have no analytics, no ads, and no background scraping (this public website uses cookieless Cloudflare Web Analytics for aggregate page views only). Your resume is only sent to the backend URL and model provider you configure when you start a run.",
   },
   {
     id: "trial",
