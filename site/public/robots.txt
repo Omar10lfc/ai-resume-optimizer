@@ -1,2 +1,3 @@
 User-agent: *
 Allow: /
+Sitemap: https://canto-app.pages.dev/sitemap.xml

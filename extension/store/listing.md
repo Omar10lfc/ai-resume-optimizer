@@ -29,7 +29,8 @@ Privacy and control
 - Your saved resume draft, notes, captured posting, and settings stay stored locally in your browser.
 - Data is sent only to the backend URL you configure (localhost by default, or a hosted server you choose). There are no ads, no analytics, and no data sale.
 - Hold Settings -> "Forget local data" to clear your saved resume, notes, captured posting, active session, and onboarding flag while keeping connection settings.
-- Use Settings -> "Delete all server data" (confirm with DELETE ALL) to remove saved chapters, runs, checkpoints, artifacts, and Proof Vault stories from your backend.
+- Use Settings -> "Delete all server data" (or "Delete local Journey & Vault data" in stateless hosted mode; confirm with DELETE ALL) to remove saved chapters, runs, checkpoints, artifacts, and Proof Vault stories from your backend or browser storage.
+- In stateless hosted mode (`PROFILE_DB_PATH=off`), Journey chapters and Proof Vault stories stay in browser storage (`cantoLocalWorkspaceV1`) with JSON export/import backup in Settings.
 - Cloud host access is opt-in: Chrome asks for permission only when you save a remote server URL. The extension installs without blanket web access.
 
 Before installing
@@ -38,7 +39,12 @@ You need a running Canto backend (local or hosted) and your own model provider o
 ## Assets
 - `promo-tile.png` (440 x 280): Canto store tile.
 - `screenshot-1.png` (1280 x 800): Canto Craft workspace view with demo data.
-- `screenshot-2.png` (1280 x 800): Canto settings dialog showing backend connection and data controls.
+- `screenshot-2.png` (1280 x 800): Canto settings dialog showing backend server URL, model provider selector, API key, license key, export paper size, and connection test.
+
+## Store dashboard URLs
+- Homepage URL: https://canto-app.pages.dev/
+- Privacy policy URL: https://canto-app.pages.dev/privacy/
+- Support email: cantoapp.support@gmail.com
 
 ## Permission justification (for the store review form)
 - `sidePanel`: renders the Canto workspace beside the job posting.

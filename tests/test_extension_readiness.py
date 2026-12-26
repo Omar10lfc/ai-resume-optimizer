@@ -1,8 +1,11 @@
 """Extension readiness guards: least-privilege MV3 permissions + store assets."""
 import json
 from pathlib import Path
+import struct
+import zipfile
 
 from agent.prose_guard import scan_prohibited_terms
+from scripts.package_extension import package_extension
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -310,3 +313,213 @@ def test_privacy_policies_synced_with_support_email_and_v2_features():
     assert "\u2014" not in site_data
     assert " \u2013 " not in site_data
     assert scan_prohibited_terms(site_data) == []
+
+
+def _png_dimensions(path: Path) -> tuple[int, int]:
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG"
+    assert data[12:16] == b"IHDR", f"{path} missing IHDR chunk"
+    return struct.unpack(">II", data[16:24])
+
+
+def test_site_launch_metadata_headers_and_copy():
+    astro_config = (ROOT / "site" / "astro.config.mjs").read_text(encoding="utf-8")
+    assert 'site: "https://canto-app.pages.dev"' in astro_config
+
+    layout = (ROOT / "site" / "src" / "layouts" / "BaseLayout.astro").read_text(encoding="utf-8")
+    for token in (
+        'rel="canonical"',
+        'property="og:url"',
+        'name="twitter:card"',
+        "Skip to content",
+        'id="main-content"',
+        "ogImageUrl",
+    ):
+        assert token in layout, f"BaseLayout.astro missing {token}"
+    assert 'content="/images/' not in layout
+
+    headers = (ROOT / "site" / "public" / "_headers").read_text(encoding="utf-8")
+    for token in (
+        "! Referrer-Policy",
+        "Referrer-Policy: strict-origin-when-cross-origin",
+        "X-Content-Type-Options: nosniff",
+        "X-Frame-Options: DENY",
+        "Permissions-Policy:",
+        "Content-Security-Policy:",
+    ):
+        assert token in headers, f"_headers missing {token}"
+
+    robots = (ROOT / "site" / "public" / "robots.txt").read_text(encoding="utf-8")
+    assert "https://canto-app.pages.dev/sitemap.xml" in robots
+
+    sitemap = (ROOT / "site" / "public" / "sitemap.xml").read_text(encoding="utf-8")
+    for url in (
+        "https://canto-app.pages.dev/",
+        "https://canto-app.pages.dev/privacy/",
+        "https://canto-app.pages.dev/terms/",
+        "https://canto-app.pages.dev/refunds/",
+    ):
+        assert url in sitemap, f"sitemap.xml missing {url}"
+
+    for rel in (
+        "site/src/pages/index.astro",
+        "site/src/pages/privacy.astro",
+        "site/src/pages/terms.astro",
+        "site/src/pages/refunds.astro",
+        "site/src/data/site.ts",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "\u2014" not in text, rel
+        assert " \u2013 " not in text, rel
+        assert scan_prohibited_terms(text) == [], rel
+
+    index_page = (ROOT / "site" / "src" / "pages" / "index.astro").read_text(encoding="utf-8")
+    terms_page = (ROOT / "site" / "src" / "pages" / "terms.astro").read_text(encoding="utf-8")
+    privacy_page = (ROOT / "site" / "src" / "pages" / "privacy.astro").read_text(encoding="utf-8")
+    for token in ("Gemini", "OpenRouter"):
+        assert token in index_page, f"index.astro missing {token}"
+        assert token in terms_page, f"terms.astro missing {token}"
+    for token in ("Delete local Journey", "Vault data", "Forget local data"):
+        assert token in privacy_page, f"privacy.astro missing {token}"
+
+
+def test_store_listing_and_screenshot_parity():
+    listing = (ROOT / "extension" / "store" / "listing.md").read_text(encoding="utf-8")
+    for token in ("https://canto-app.pages.dev/privacy/", "Delete local Journey & Vault data", "JSON"):
+        assert token in listing, f"listing.md missing {token}"
+    assert "\u2014" not in listing
+    assert " \u2013 " not in listing
+    assert scan_prohibited_terms(listing) == []
+
+    shot1 = ROOT / "extension" / "store" / "screenshot-1.png"
+    shot2 = ROOT / "extension" / "store" / "screenshot-2.png"
+    site_ws = ROOT / "site" / "public" / "images" / "canto-workspace.png"
+    site_settings = ROOT / "site" / "public" / "images" / "canto-settings.png"
+    promo = ROOT / "extension" / "store" / "promo-tile.png"
+
+    assert _png_dimensions(shot1) == (1280, 800)
+    assert shot1.read_bytes() == site_ws.read_bytes()
+    assert _png_dimensions(shot2) == (1280, 800)
+    assert shot2.read_bytes() == site_settings.read_bytes()
+    assert _png_dimensions(promo) == (440, 280)
+
+
+def _write_minimal_ext_dist(dist_dir: Path) -> None:
+    (dist_dir / "icons").mkdir(parents=True, exist_ok=True)
+    (dist_dir / "assets").mkdir(parents=True, exist_ok=True)
+    (dist_dir / "manifest.json").write_text(
+        json.dumps({"manifest_version": 3, "name": "Canto", "version": "2.0.0"}),
+        encoding="utf-8",
+    )
+    for rel in (
+        "sidepanel.html",
+        "index.html",
+        "background.js",
+        "content.js",
+        "icons/icon16.png",
+        "icons/icon48.png",
+        "icons/icon128.png",
+    ):
+        (dist_dir / rel).write_bytes(b"ok")
+    (dist_dir / "assets" / "newsreader-latin-wght-normal.woff2").write_bytes(b"w1")
+    (dist_dir / "assets" / "plus-jakarta-sans-latin-wght-normal.woff2").write_bytes(b"w2")
+    (dist_dir / "assets" / "index-abc123.js").write_bytes(b"console.log('ok');")
+
+
+def test_package_extension_validates_and_packs_posix_zip(tmp_path, monkeypatch):
+    dist_dir = tmp_path / "dist_in"
+    out_dir = tmp_path / "out"
+    _write_minimal_ext_dist(dist_dir)
+
+    zip_path, entries, digest = package_extension(dist_dir, out_dir)
+    assert zip_path.name == "canto-extension-v2.0.0.zip"
+    assert zip_path.is_file()
+    assert len(digest) == 64
+    assert "manifest.json" in entries
+    with zipfile.ZipFile(zip_path) as zf:
+        names = zf.namelist()
+        assert "manifest.json" in names
+        assert all("\\" not in n for n in names)
+        info = zf.getinfo("manifest.json")
+        assert info.date_time == (2026, 1, 1, 0, 0, 0)
+        assert info.external_attr == (0o644 << 16)
+
+    # Deterministic across repeated runs.
+    _, _, digest_2 = package_extension(dist_dir, out_dir)
+    assert digest_2 == digest
+
+    def _expect_value_error(needle: str) -> None:
+        try:
+            package_extension(dist_dir, out_dir)
+        except ValueError as exc:
+            assert needle in str(exc), f"Expected {needle!r} in {exc!r}"
+        else:
+            raise AssertionError(f"Expected ValueError containing {needle!r}")
+
+    # Disallowed files (.map, .env).
+    for bad_name in ("extra.js.map", ".env"):
+        bad_file = dist_dir / "assets" / bad_name
+        bad_file.write_text("bad", encoding="utf-8")
+        _expect_value_error("Disallowed file")
+        bad_file.unlink()
+
+    # Wrong woff2 count (3rd font).
+    third_font = dist_dir / "assets" / "cyrillic-latin-extra.woff2"
+    third_font.write_bytes(b"w3")
+    _expect_value_error("Expected exactly 2 .woff2 files")
+    third_font.unlink()
+
+    # Non-Latin / latin-ext filename guard (count stays 2).
+    latin_font = dist_dir / "assets" / "newsreader-latin-wght-normal.woff2"
+    latin_ext = dist_dir / "assets" / "newsreader-latin-ext-wght-normal.woff2"
+    latin_font.rename(latin_ext)
+    _expect_value_error("Unexpected non-Latin font file")
+    latin_ext.rename(latin_font)
+
+    # Nested non-Latin font inside assets/sub/ is caught recursively.
+    sub_dir = dist_dir / "assets" / "sub"
+    sub_dir.mkdir()
+    nested_font = sub_dir / "extra.woff2"
+    nested_font.write_bytes(b"w3")
+    _expect_value_error("Expected exactly 2 .woff2 files")
+    nested_font.unlink()
+    sub_dir.rmdir()
+
+    # Main JS bundle size limit (>= 500_000 bytes).
+    main_js = dist_dir / "assets" / "index-abc123.js"
+    orig_js = main_js.read_bytes()
+    main_js.write_bytes(b"x" * 500_000)
+    _expect_value_error("500000 bytes")
+    main_js.write_bytes(orig_js)
+
+    # Multiple and missing main index-*.js bundles.
+    extra_js = dist_dir / "assets" / "index-def456.js"
+    extra_js.write_bytes(b"console.log(2);")
+    _expect_value_error("Expected exactly 1 main index-*.js")
+    extra_js.unlink()
+    main_js.unlink()
+    _expect_value_error("Expected exactly 1 main index-*.js")
+    main_js.write_bytes(orig_js)
+
+    # Missing required file.
+    bg_js = dist_dir / "background.js"
+    bg_js.unlink()
+    _expect_value_error("Missing required extension file: background.js")
+    bg_js.write_bytes(b"ok")
+
+    # Manifest version_code & path-traversal version checks.
+    manifest_file = dist_dir / "manifest.json"
+    orig_manifest = manifest_file.read_text(encoding="utf-8")
+    manifest_file.write_text(json.dumps({"manifest_version": 2, "version": "2.0.0"}), encoding="utf-8")
+    _expect_value_error("manifest_version 3")
+    for bad_ver in ("", "../2.0.0", "2.0.0/evil", "2.0.0-beta"):
+        manifest_file.write_text(
+            json.dumps({"manifest_version": 3, "version": bad_ver}),
+            encoding="utf-8",
+        )
+        _expect_value_error("Invalid manifest.json version")
+    manifest_file.write_text(orig_manifest, encoding="utf-8")
+
+    # Symlink rejection (monkeypatched for privilege-free cross-OS determinism).
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "content.js")
+    _expect_value_error("Refusing symlink")

@@ -5,6 +5,7 @@ import { ThemeToggle } from "../components/ThemeToggle";
 import {
   POLAR_CHECKOUT_URL,
   PRIMARY_CTA_LABEL,
+  SITE_URL,
   SUPPORT_EMAIL,
 } from "../data/site";
 
@@ -14,6 +15,8 @@ interface Props {
 }
 
 const { title, description } = Astro.props;
+const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? SITE_URL).toString();
+const ogImageUrl = new URL("/images/canto-workspace.png", Astro.site ?? SITE_URL).toString();
 ---
 
 <!doctype html>
@@ -23,10 +26,18 @@ const { title, description } = Astro.props;
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="/images/canto-workspace.png" />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+    <meta name="theme-color" content="#F6F8F5" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0F1714" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script is:inline>
       try {
@@ -44,6 +55,12 @@ const { title, description } = Astro.props;
     </script>
   </head>
   <body class="bg-canvas text-ink font-sans antialiased">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-sm2 focus:bg-surface focus:px-4 focus:py-2 focus:text-[0.875rem] focus:font-semibold focus:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      Skip to content
+    </a>
     <div id="top-sentinel" class="h-px w-full pointer-events-none" aria-hidden="true"></div>
 
     <header id="site-header" class="site-header sticky top-0 z-40 h-16">
@@ -104,7 +121,7 @@ const { title, description } = Astro.props;
       </div>
     </header>
 
-    <main>
+    <main id="main-content" tabindex="-1">
       <slot />
     </main>
 
@@ -120,9 +137,9 @@ const { title, description } = Astro.props;
         </div>
 
         <nav aria-label="Footer links" class="flex flex-wrap items-center gap-x-6 gap-y-2 text-[0.875rem] text-ink-2">
-          <a href="/privacy" class="hover:text-ink transition-[color] duration-150">Privacy</a>
-          <a href="/terms" class="hover:text-ink transition-[color] duration-150">Terms</a>
-          <a href="/refunds" class="hover:text-ink transition-[color] duration-150">Refunds</a>
+          <a href="/privacy/" class="hover:text-ink transition-[color] duration-150">Privacy</a>
+          <a href="/terms/" class="hover:text-ink transition-[color] duration-150">Terms</a>
+          <a href="/refunds/" class="hover:text-ink transition-[color] duration-150">Refunds</a>
           <a href={`mailto:${SUPPORT_EMAIL}`} class="hover:text-ink transition-[color] duration-150">
             {SUPPORT_EMAIL}
           </a>

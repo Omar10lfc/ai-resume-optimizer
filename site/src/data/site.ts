@@ -1,3 +1,5 @@
+export const SITE_URL = "https://canto-app.pages.dev";
+
 export const POLAR_CHECKOUT_URL =
   "https://buy.polar.sh/polar_cl_9NlxZJ24hglWKsOSPYBEMREliHrTzPNmFPxvo07tbto";
 

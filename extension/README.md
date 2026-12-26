@@ -37,9 +37,9 @@ npm run typecheck:extension  # type-only check of extension/src (Vite transpiles
 - **Backend URL** defaults to `http://localhost:8000`; point it at a cloud
   deployment for hosted use. Server-side CORS accepts extension origins via
   `EXTENSION_ORIGINS` (see `.env.example`).
-- **Custom Groq API key (BYOK)** is sent as the `X-Groq-Api-Key` header. The
-  server honors it per request: the pipeline runs against *your* Groq quota,
-  and the health check validates *your* key when present.
+- **Model provider & API key (BYOK)** is sent per request via `X-LLM-Provider`, `X-LLM-Api-Key`, `X-LLM-Model`, loopback-only `X-LLM-Base-Url` (on local backends), and legacy `X-Groq-Api-Key` for Groq/server-default requests. The server keeps fail-fast validation on its own config when no override key is supplied.
+- **Polar license key** is sent as `X-Canto-License-Key` (validated directly with Polar without a local billing database), paired with a 24-hour SHA-256 offline grace cache (`cantoLicenseCache`).
+- **Stateless hosted mode (`PROFILE_DB_PATH=off`)** keeps Journey chapters, run snapshots, and Proof Vault stories in browser storage (`cantoLocalWorkspaceV1`) with JSON export/import backup in Settings.
 - **Basic auth** is forwarded when the server has `APP_AUTH_USERNAME` /
   `APP_AUTH_PASSWORD` set.
 
@@ -72,6 +72,12 @@ field extraction, upsell-footer stripping, click-only form scanning, sender
 validation, and the generic fallback.
 `tests/test_extension_readiness.py` guards the manifest permission shape and
 store documentation parity.
+
+To package a deterministic Chrome Web Store upload zip (`dist/canto-extension-v2.0.0.zip`):
+
+```bash
+python scripts/package_extension.py
+```
 
 `extension/store/` contains the Chrome Web Store submission assets:
 `listing.md` (copy + permission justifications), `privacy_policy.md`,

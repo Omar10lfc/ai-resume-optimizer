@@ -433,6 +433,22 @@ const FixtureView: React.FC<{
         return jsonResponse({ lines: fixture.classifiedLines });
       }
 
+      if (pathname === "/api/v1/license/status") {
+        return jsonResponse({
+          required: false,
+          environment: "production",
+          organization_id: "org_fixture",
+          unlocked: true,
+          status: "open",
+          message: "",
+          trial_runs_used: 0,
+          trial_runs_limit: 2,
+          trial_runs_remaining: 2,
+          expires_at: null,
+          checkout_url: "https://buy.polar.sh/polar_cl_9NlxZJ24hglWKsOSPYBEMREliHrTzPNmFPxvo07tbto",
+        });
+      }
+
       return origFetch(input, init);
     };
 
