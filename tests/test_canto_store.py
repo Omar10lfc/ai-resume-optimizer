@@ -996,3 +996,165 @@ def test_story_lens_company_values_and_v3_stub_merge(tmp_path):
     assert detail is not None
     assert detail["note"] == "Keep me"
     assert detail["company_values"] == "Ownership, customer focus"
+
+
+def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path):
+    now = time.time()
+
+    # 1) v1 -> v3 migration backfills applied_at only for applied/interviewing/offer rows.
+    v1_dir = tmp_path / "v1"
+    v1_dir.mkdir()
+    v1_db = v1_dir / "profile.sqlite3"
+    conn = sqlite3.connect(str(v1_db))
+    conn.execute(
+        """CREATE TABLE applications (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            jd_hash           TEXT NOT NULL,
+            resume_hash       TEXT NOT NULL,
+            title             TEXT NOT NULL DEFAULT '',
+            job_text          TEXT NOT NULL DEFAULT '',
+            resume_text       TEXT NOT NULL DEFAULT '',
+            status            TEXT NOT NULL DEFAULT 'tailored',
+            created_at        REAL NOT NULL,
+            updated_at        REAL NOT NULL,
+            cover_letter_text TEXT NOT NULL DEFAULT '',
+            artifact_paths    TEXT NOT NULL DEFAULT '[]'
+        )"""
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX idx_applications_pair ON applications(jd_hash, resume_hash)"
+    )
+    conn.execute(
+        """CREATE TABLE runs (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+            session        TEXT NOT NULL DEFAULT '',
+            score          REAL NOT NULL DEFAULT 0,
+            ats_percentage REAL NOT NULL DEFAULT 0,
+            llm_score      REAL NOT NULL DEFAULT 0,
+            review_failed  INTEGER NOT NULL DEFAULT 0,
+            result_json    TEXT,
+            created_at     REAL NOT NULL,
+            updated_at     REAL NOT NULL
+        )"""
+    )
+    ids = {}
+    for key, status, created_at, updated_at in (
+        ("applied", "applied", now - 13 * 86400, now - 12 * 86400),
+        ("interviewing", "interviewing", now - 13 * 86400, now - 11 * 86400),
+        ("offer", "offer", now - 13 * 86400, now - 10 * 86400),
+        ("zero_updated", "applied", now - 14 * 86400, 0.0),
+        ("active", "active", now - 13 * 86400, now - 12 * 86400),
+    ):
+        cur = conn.execute(
+            "INSERT INTO applications(jd_hash, resume_hash, title, job_text, resume_text, status, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (f"jd-{key}", f"r-{key}", f"Legacy {key}", "JD", "Res", status, created_at, updated_at),
+        )
+        ids[key] = cur.lastrowid
+    ensure_db_migrations(conn, 1)
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+
+    v1_store = _make_store(v1_dir)
+    v1_store.connect_profile().close()
+    v1_store.connect_profile().close()
+    assert db_schema_version(v1_db) == 3
+    assert v1_store.get_application(ids["active"])["applied_at"] is None
+    assert v1_store.get_application(ids["applied"])["applied_at"] == pytest.approx(now - 12 * 86400, abs=2)
+    assert v1_store.get_application(ids["interviewing"])["applied_at"] == pytest.approx(now - 11 * 86400, abs=2)
+    assert v1_store.get_application(ids["offer"])["applied_at"] == pytest.approx(now - 10 * 86400, abs=2)
+    # Zero updated_at falls back to positive created_at rather than poisoning applied_at with 0.0.
+    assert v1_store.get_application(ids["zero_updated"])["applied_at"] == pytest.approx(now - 14 * 86400, abs=2)
+    v1_overdue = v1_store.get_journey_insights()["overdue_followups"]
+    assert [row["application_id"] for row in v1_overdue] == [ids["zero_updated"], ids["applied"]]
+    assert v1_overdue[0]["days_since_applied"] >= 14
+    assert v1_overdue[1]["days_since_applied"] >= 12
+
+    # 2) Already-v3 DB edge cases: NULL applied_at, 0.0 updated_at, negative ts, both zero, re-tailor, archive.
+    v3_store = _make_store(tmp_path / "v3")
+    old_null_id, _ = v3_store.record_application_attempt(
+        "Old Null Applied\nPython", "R1", "s-null-old", {"score": 80}
+    )
+    zero_upd_id, _ = v3_store.record_application_attempt(
+        "Zero Updated Applied\nSQL", "R2", "s-zero-upd", {"score": 79}
+    )
+    both_zero_id, _ = v3_store.record_application_attempt(
+        "Both Zero Applied\nBash", "R3", "s-both-zero", {"score": 77}
+    )
+    neg_ts_id, _ = v3_store.record_application_attempt(
+        "Negative Ts Applied\nC", "R4", "s-neg-ts", {"score": 76}
+    )
+    retailor_id, _ = v3_store.record_application_attempt(
+        "Retailor Legacy Role\nRust", "R5", "s-retailor", {"score": 81}
+    )
+    archive_id, _ = v3_store.record_application_attempt(
+        "Archive Legacy Role\nGo", "R6", "s-archive", {"score": 82}
+    )
+    recent_null_id, _ = v3_store.record_application_attempt(
+        "Recent Null Applied\nJava", "R7", "s-null-new", {"score": 78}
+    )
+    for app_id in (old_null_id, zero_upd_id, both_zero_id, neg_ts_id, retailor_id, archive_id, recent_null_id):
+        assert app_id is not None
+        v3_store.update_application(app_id, status="applied")
+
+    conn = v3_store.connect_profile()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = ? WHERE id = ?",
+                (now - 11 * 86400, now - 10 * 86400, old_null_id),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = 0.0 WHERE id = ?",
+                (now - 15 * 86400, zero_upd_id),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = 0.0, updated_at = 0.0 WHERE id = ?",
+                (both_zero_id,),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = -1.0 WHERE id = ?",
+                (now - 13 * 86400, neg_ts_id),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = ? WHERE id = ?",
+                (now - 12 * 86400, now - 9 * 86400, retailor_id),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = ? WHERE id = ?",
+                (now - 12 * 86400, now - 8 * 86400, archive_id),
+            )
+            conn.execute(
+                "UPDATE applications SET applied_at = NULL, created_at = ?, updated_at = ? WHERE id = ?",
+                (now - 3 * 86400, now - 2 * 86400, recent_null_id),
+            )
+    finally:
+        conn.close()
+
+    insights = v3_store.get_journey_insights()
+    assert insights["weekly_effort"]["applied_7d"] == 0
+    overdue_ids = [row["application_id"] for row in insights["overdue_followups"]]
+    assert overdue_ids == [zero_upd_id, neg_ts_id, old_null_id, retailor_id, archive_id]
+
+    # Note edit preserves positive historical timestamp, never stamps now when both are 0.0.
+    updated_old = v3_store.update_application(old_null_id, note="Followed up on LinkedIn")
+    assert updated_old is not None and updated_old["applied_at"] == pytest.approx(now - 10 * 86400, abs=2)
+    updated_zero = v3_store.update_application(both_zero_id, note="Unknown date")
+    assert updated_zero is not None and updated_zero["applied_at"] is None
+    assert v3_store.get_journey_insights()["weekly_effort"]["applied_7d"] == 0
+    updated_neg = v3_store.update_application(neg_ts_id, company_values="Craft")
+    assert updated_neg is not None and updated_neg["applied_at"] == pytest.approx(now - 13 * 86400, abs=2)
+
+    # Transitioning legacy applied (NULL applied_at) -> archived freezes historical applied_at.
+    archived = v3_store.update_application(archive_id, status="archived")
+    assert archived is not None and archived["applied_at"] == pytest.approx(now - 8 * 86400, abs=2)
+
+    # Re-tailoring via record_application_attempt freezes legacy applied_at before bumping updated_at.
+    merged_id, _ = v3_store.record_application_attempt(
+        "Retailor Legacy Role\nRust", "R5", "s-retailor-2", {"score": 85}
+    )
+    assert merged_id == retailor_id
+    after_retailor = v3_store.get_application(retailor_id)
+    assert after_retailor is not None and after_retailor["applied_at"] == pytest.approx(now - 9 * 86400, abs=2)

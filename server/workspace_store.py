@@ -173,6 +173,16 @@ def connect_sqlite(
     return conn
 
 
+_POSITIVE_HISTORICAL_TS_SQL = (
+    "COALESCE(CASE WHEN updated_at > 0 THEN updated_at END,"
+    " CASE WHEN created_at > 0 THEN created_at END)"
+)
+_EFFECTIVE_APPLIED_AT_SQL = (
+    "COALESCE(CASE WHEN applied_at > 0 THEN applied_at END,"
+    f" {_POSITIVE_HISTORICAL_TS_SQL})"
+)
+
+
 def _migrate_applications(conn: sqlite3.Connection) -> None:
     """Idempotently add archive, note, company_values, and applied_at columns onto legacy databases."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)")}
@@ -190,6 +200,16 @@ def _migrate_applications(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE applications ADD COLUMN {name} {col_def}")
         except sqlite3.Error:
             pass
+    try:
+        conn.execute(
+            f"UPDATE applications SET applied_at = {_POSITIVE_HISTORICAL_TS_SQL}"
+            " WHERE status IN ('applied', 'interviewing', 'offer')"
+            "   AND applied_at IS NULL"
+            f"  AND {_POSITIVE_HISTORICAL_TS_SQL} IS NOT NULL"
+        )
+    except sqlite3.OperationalError as exc:
+        if "no such column" not in str(exc).lower():
+            raise
 
 
 def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
@@ -915,16 +935,29 @@ class WorkspaceStore:
         now = time.time()
         with self._profile_write_tx() as conn:
             row = conn.execute(
-                "SELECT id FROM applications WHERE id = ?", (app_id,)
+                "SELECT id, status, applied_at, updated_at, created_at"
+                " FROM applications WHERE id = ?",
+                (app_id,),
             ).fetchone()
             if row is None:
                 return None
             sets = ["updated_at = ?"]
             params: list = [now]
+            stamped_applied_at = False
+            if row["applied_at"] is None and row["status"] in APPLIED_STAGE_STATUSES:
+                # Freeze legacy applied_at before updating updated_at so edits/archives never reset the clock.
+                fallback_ts = next(
+                    (v for v in (row["updated_at"], row["created_at"]) if v is not None and v > 0),
+                    None,
+                )
+                if fallback_ts is not None:
+                    sets.append("applied_at = COALESCE(applied_at, ?)")
+                    params.append(fallback_ts)
+                stamped_applied_at = True
             if status is not None:
                 sets.append("status = ?")
                 params.append(status)
-                if status in APPLIED_STAGE_STATUSES:
+                if status in APPLIED_STAGE_STATUSES and not stamped_applied_at:
                     sets.append("applied_at = COALESCE(applied_at, ?)")
                     params.append(now)
             if note is not None:
@@ -1059,6 +1092,10 @@ class WorkspaceStore:
                         extra_params = (jd_hash, resume_hash, job_text, resume_text)
                     conn.execute(
                         f"UPDATE applications SET {extra_set}"
+                        " applied_at = CASE"
+                        " WHEN applied_at IS NULL AND status IN ('applied', 'interviewing', 'offer')"
+                        f" THEN {_POSITIVE_HISTORICAL_TS_SQL}"
+                        " ELSE applied_at END,"
                         " status = CASE WHEN status = 'saved' THEN 'tailored' ELSE status END,"
                         " updated_at = ?,"
                         " cover_letter_text = COALESCE(NULLIF(?, ''), cover_letter_text),"
@@ -1276,13 +1313,15 @@ class WorkspaceStore:
                         insights["stage_counts"][bucket] += int(row["cnt"] or 0)
 
                 overdue_rows = conn.execute(
-                    """SELECT id, title, applied_at, note
-                       FROM applications
-                       WHERE status = 'applied'
-                         AND applied_at IS NOT NULL
-                         AND applied_at <= ?
-                       ORDER BY applied_at ASC, id ASC
-                       LIMIT ?""",
+                    f"""SELECT id, title,
+                               {_EFFECTIVE_APPLIED_AT_SQL} AS effective_applied_at,
+                               note
+                        FROM applications
+                        WHERE status = 'applied'
+                          AND {_EFFECTIVE_APPLIED_AT_SQL} IS NOT NULL
+                          AND {_EFFECTIVE_APPLIED_AT_SQL} <= ?
+                        ORDER BY effective_applied_at ASC, id ASC
+                        LIMIT ?""",
                     (followup_cutoff, _MAX_OVERDUE_FOLLOWUPS),
                 ).fetchall()
 
@@ -1320,10 +1359,10 @@ class WorkspaceStore:
                 {
                     "application_id": int(r["id"]),
                     "title": str(r["title"] or "").strip() or "(untitled posting)",
-                    "applied_at": float(r["applied_at"]),
+                    "applied_at": float(r["effective_applied_at"]),
                     "days_since_applied": max(
                         FOLLOWUP_NUDGE_DAYS,
-                        int((now - float(r["applied_at"])) // 86400),
+                        int((now - float(r["effective_applied_at"])) // 86400),
                     ),
                     "note": str(r["note"] or ""),
                 }
