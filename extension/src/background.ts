@@ -49,46 +49,59 @@ const UNSUPPORTED_SCAN_RESPONSE = {
     "Open a Greenhouse, Lever, Ashby, Workday, or LinkedIn application page to scan form questions.",
 };
 
+const VALID_FIELD_KINDS = new Set(["text", "select", "choice"]);
+
+function isValidScanResult(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  if (obj.ok === false) {
+    return obj.reason === "unsupported_page" && typeof obj.message === "string";
+  }
+  if (obj.ok === true) {
+    if (typeof obj.site !== "string" || typeof obj.url !== "string" || !Array.isArray(obj.questions)) {
+      return false;
+    }
+    return obj.questions.every((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      const q = item as Record<string, unknown>;
+      return (
+        typeof q.id === "string" &&
+        typeof q.label === "string" &&
+        typeof q.fieldKind === "string" &&
+        VALID_FIELD_KINDS.has(q.fieldKind) &&
+        typeof q.required === "boolean"
+      );
+    });
+  }
+  return false;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return;
+  if (!chrome.runtime.id || sender.id !== chrome.runtime.id) return;
   if (!message || typeof message !== "object") return;
   const payload = message as { type?: unknown; job?: unknown };
 
   if (payload.type === "REQUEST_FORM_SCAN") {
+    // Only extension UI pages (side panel) may trigger a scan, never content scripts.
+    if (sender.tab) return;
     if (!chrome.tabs?.query || !chrome.tabs?.sendMessage) {
       sendResponse(UNSUPPORTED_SCAN_RESPONSE);
       return;
     }
-    try {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const queryErr = chrome.runtime.lastError;
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         const tabId = tabs?.[0]?.id;
-        if (queryErr || typeof tabId !== "number") {
+        if (typeof tabId !== "number") {
           sendResponse(UNSUPPORTED_SCAN_RESPONSE);
           return;
         }
-        try {
-          chrome.tabs.sendMessage(tabId, { type: "SCAN_FORM_QUESTIONS" }, (response) => {
-            const sendErr = chrome.runtime.lastError;
-            if (
-              sendErr ||
-              !response ||
-              typeof response !== "object" ||
-              typeof (response as { ok?: unknown }).ok !== "boolean"
-            ) {
-              sendResponse(UNSUPPORTED_SCAN_RESPONSE);
-              return;
-            }
-            sendResponse(response);
-          });
-        } catch {
-          sendResponse(UNSUPPORTED_SCAN_RESPONSE);
-        }
-      });
-    } catch {
-      sendResponse(UNSUPPORTED_SCAN_RESPONSE);
-      return;
-    }
+        const response = await chrome.tabs.sendMessage(tabId, { type: "SCAN_FORM_QUESTIONS" });
+        sendResponse(isValidScanResult(response) ? response : UNSUPPORTED_SCAN_RESPONSE);
+      } catch {
+        sendResponse(UNSUPPORTED_SCAN_RESPONSE);
+      }
+    })();
     return true;
   }
 

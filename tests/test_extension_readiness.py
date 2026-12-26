@@ -232,10 +232,14 @@ def test_form_helper_is_draft_only_click_only_and_disclosed():
     )
 
     assert "SCAN_FORM_QUESTIONS" in content_ts
-    assert "sender?.id" in content_ts or "sender.id" in content_ts
+    assert "sender?.id !== chrome.runtime.id" in content_ts
+    assert "sender?.id &&" not in content_ts
     assert "REQUEST_FORM_SCAN" in background_ts
     assert "SCAN_FORM_QUESTIONS" in background_ts
-    assert "sender.id" in background_ts
+    assert "sender.id !== chrome.runtime.id" in background_ts
+    assert "sender.id &&" not in background_ts
+    assert "sender.tab" in background_ts
+    assert "lastFocusedWindow: true" in background_ts
 
     for name, src in (
         ("formScanner.ts", scanner_ts),
@@ -253,6 +257,15 @@ def test_form_helper_is_draft_only_click_only_and_disclosed():
     )
     for token in ("Scan form questions", "draft", "auto-fill"):
         assert token.lower() in privacy.lower(), f"privacy missing {token}"
+    assert "local proof vault" not in privacy.lower()
+    privacy_perm_line = next(
+        (ln for ln in privacy.splitlines() if ln.startswith("- `content_scripts`")), ""
+    )
+    assert "form" in privacy_perm_line.lower(), privacy_perm_line
+    listing_perm_line = next(
+        (ln for ln in listing.splitlines() if ln.startswith("- `content_scripts`")), ""
+    )
+    assert "form" in listing_perm_line.lower(), listing_perm_line
     assert "Scan form questions" in listing or "application form questions" in listing.lower()
     assert "draft" in listing.lower()
     for doc_name, doc in (("privacy_policy.md", privacy), ("listing.md", listing)):

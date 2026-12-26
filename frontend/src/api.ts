@@ -715,8 +715,8 @@ export async function hasBasicAuth(): Promise<boolean> {
 
 export function parseContentDispositionFilename(header: string | null): string | null {
   if (!header) return null;
-  const starMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i);
-  const plainMatch = header.match(/filename\s*=\s*(?:"([^"]*)"|([^;\s]+))/i);
+  const starMatch = header.match(/(?:^|;\s*)filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i);
+  const plainMatch = header.match(/(?:^|;\s*)filename\s*=\s*(?:"([^"]*)"|([^;\s]+))/i);
   let raw = starMatch?.[1] ?? plainMatch?.[1] ?? plainMatch?.[2] ?? "";
   if (starMatch?.[1]) {
     try {
@@ -732,7 +732,8 @@ export function parseContentDispositionFilename(header: string | null): string |
     })
     .join("");
   const cleaned = noCtrl.replace(/\\/g, "/").split("/").pop()?.trim() ?? "";
-  return cleaned || null;
+  if (!cleaned || cleaned === "." || cleaned === "..") return null;
+  return cleaned;
 }
 
 export async function fetchProtectedBlobUrl(

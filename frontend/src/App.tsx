@@ -940,6 +940,7 @@ export function App() {
       new Set(vaultIds.filter((id) => Number.isSafeInteger(id) && id >= 1)),
     );
     const { paperSize = "letter", latexTemplate = "jake" } = await getSettings();
+    if (isStale()) return;
     const decisionsJson = reviewDecisionsRef.current
       ? JSON.stringify(reviewDecisionsRef.current)
       : "";
@@ -1336,7 +1337,6 @@ export function App() {
                   <FormHelperPanel
                     resumeText={result?.optimized_resume || resumeText}
                     coverLetter={result?.cover_letter || ""}
-                    roleTitle={jobMeta?.title?.trim() || savedChapterTitle || ""}
                   />
                 </Suspense>
               )}

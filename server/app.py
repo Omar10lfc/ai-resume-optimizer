@@ -43,6 +43,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import ValidationError
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 from starlette.status import (HTTP_201_CREATED, HTTP_400_BAD_REQUEST,
@@ -749,10 +750,10 @@ def _parse_triage_prefs(raw: str) -> dict | None:
     """Validate optional JSON ``triage_prefs`` on Step 1; return None for defaults."""
     if not isinstance(raw, str) or not raw.strip():
         return None
-    if len(raw) > 4096:
+    if len(raw) > 8192:
         raise APIHTTPException(
             HTTP_413_CONTENT_TOO_LARGE,
-            "triage_prefs payload exceeds the 4096 character limit.",
+            "triage_prefs payload exceeds the 8192 character limit.",
             code="PAYLOAD_TOO_LARGE",
         )
     try:
@@ -771,11 +772,18 @@ def _parse_triage_prefs(raw: str) -> dict | None:
         )
     try:
         validated = TriagePreferencesModel.model_validate(parsed)
-    except Exception as exc:
+    except ValidationError as exc:
+        errs = jsonable_encoder(exc.errors())
+        first = errs[0] if errs else None
+        summary = "Invalid triage_prefs."
+        if isinstance(first, dict) and first.get("msg"):
+            loc = ".".join(str(part) for part in (first.get("loc") or ()))
+            summary = f"triage_prefs.{loc}: {first['msg']}" if loc else f"triage_prefs: {first['msg']}"
         raise APIHTTPException(
             HTTP_422_UNPROCESSABLE_CONTENT,
-            f"Invalid triage_prefs: {exc}",
+            summary,
             code="VALIDATION_ERROR",
+            details=errs,
         ) from None
     return normalize_triage_prefs(validated.model_dump())
 

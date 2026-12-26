@@ -593,6 +593,11 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
     }
   };
 
+  const dismissedFlagSet = new Set(dismissedFlagKeys);
+  const visibleTriageFlags = (triageFlags ?? []).filter(
+    (flag) => !dismissedFlagSet.has(`${flag.kind}:${flag.detail}:${flag.quote}`),
+  );
+
   return (
     <section className="panel p-4 mb-6" aria-label="Review gap analysis">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 mb-4 border-b border-line">
@@ -612,42 +617,40 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
       </div>
 
       {/* Dismissible pre-craft triage flags (advisory only) */}
-      {(triageFlags ?? []).filter((f) => !dismissedFlagKeys.includes(`${f.kind}:${f.quote}`)).length > 0 && (
+      {visibleTriageFlags.length > 0 ? (
         <div className="space-y-2 mb-4" role="region" aria-label="Job fit notices">
-          {(triageFlags ?? [])
-            .filter((f) => !dismissedFlagKeys.includes(`${f.kind}:${f.quote}`))
-            .map((flag) => {
-              const key = `${flag.kind}:${flag.quote}`;
-              return (
-                <div
-                  key={key}
-                  className="p-3 rounded-md2 bg-warn-tint border border-warn/25 text-xs text-ink flex items-start justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-warn">{flag.label}</span>
-                      <span className="text-ink-2">{flag.detail}</span>
-                    </div>
-                    <blockquote className="pl-2.5 border-l-2 border-warn/40 text-ink-2 italic [overflow-wrap:anywhere]">
-                      &ldquo;{flag.quote}&rdquo;
-                    </blockquote>
-                    <p className="text-2xs text-ink-3">
-                      Advisory check from your local preferences. You decide whether to apply.
-                    </p>
+          {visibleTriageFlags.map((flag) => {
+            const key = `${flag.kind}:${flag.detail}:${flag.quote}`;
+            return (
+              <div
+                key={key}
+                className="p-3 rounded-md2 bg-warn-tint border border-warn/25 text-xs text-ink flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-warn">{flag.label}</span>
+                    <span className="text-ink-2">{flag.detail}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setDismissedFlagKeys((prev) => [...prev, key])}
-                    aria-label={`Dismiss ${flag.label} notice`}
-                    className="btn btn-ghost btn-sm min-h-8 shrink-0 text-ink-2"
-                  >
-                    Dismiss
-                  </button>
+                  <blockquote className="pl-2.5 border-l-2 border-warn/40 text-ink-2 italic [overflow-wrap:anywhere]">
+                    &ldquo;{flag.quote}&rdquo;
+                  </blockquote>
+                  <p className="text-2xs text-ink-3">
+                    Advisory check from your preferences. You decide whether to apply.
+                  </p>
                 </div>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => setDismissedFlagKeys((prev) => [...prev, key])}
+                  aria-label={`Dismiss ${flag.label} notice: ${flag.detail}`}
+                  className="btn btn-ghost btn-sm min-h-8 shrink-0 text-ink-2"
+                >
+                  Dismiss
+                </button>
+              </div>
+            );
+          })}
         </div>
-      )}
+      ) : null}
 
       {/* Grouped chips */}
       <div className="space-y-4">
@@ -672,6 +675,9 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
                   const isEditing = editingId === chip.id;
                   const isNoting = noteId === chip.id;
                   const triage = triageBySkill.get(chip.label.trim().toLowerCase());
+                  const importanceLabel = triage?.importance
+                    ? IMPORTANCE_LABELS[triage.importance]
+                    : undefined;
                   return (
                     <div key={chip.id} className="min-w-0" role="listitem">
                       <div className="flex items-center gap-1 px-2 py-1 rounded-md2 bg-raised border border-line max-w-full transition-colors hover:border-line-strong">
@@ -711,29 +717,38 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
                             }
                           >
                             <span>{chip.label}</span>
-                            {triage?.importance && (
-                              <span
-                                className={`ml-1.5 inline-block px-1.5 py-[1px] rounded text-2xs font-medium align-middle ${
-                                  triage.importance === "critical" || triage.importance === "high"
-                                    ? "bg-accent-tint text-accent"
-                                    : "bg-inset text-ink-2"
-                                }`}
-                              >
-                                {IMPORTANCE_LABELS[triage.importance]}
-                              </span>
+                            {importanceLabel && (
+                              <>
+                                {" "}
+                                <span
+                                  className={`ml-1.5 inline-block px-1.5 py-[1px] rounded text-2xs font-medium align-middle ${
+                                    triage?.importance === "critical" || triage?.importance === "high"
+                                      ? "bg-accent-tint text-accent"
+                                      : "bg-inset text-ink-2"
+                                  }`}
+                                >
+                                  {importanceLabel}
+                                </span>
+                              </>
+                            )}
+                            {triage?.evidence_tier && (
+                              <span className="sr-only"> ({triage.evidence_tier})</span>
                             )}
                             {triage && (
-                              <span
-                                className={`ml-1.5 inline-block px-1.5 py-[1px] rounded text-2xs font-medium align-middle ${
-                                  triage.status === "rephrasable"
-                                    ? "bg-ok-tint text-ok"
-                                    : "bg-warn-tint text-warn"
-                                }`}
-                              >
-                                {triage.status === "rephrasable"
-                                  ? "In resume"
-                                  : "Needs note"}
-                              </span>
+                              <>
+                                {" "}
+                                <span
+                                  className={`ml-1.5 inline-block px-1.5 py-[1px] rounded text-2xs font-medium align-middle ${
+                                    triage.status === "rephrasable"
+                                      ? "bg-ok-tint text-ok"
+                                      : "bg-warn-tint text-warn"
+                                  }`}
+                                >
+                                  {triage.status === "rephrasable"
+                                    ? "In resume"
+                                    : "Needs note"}
+                                </span>
+                              </>
                             )}
                           </button>
                         )}

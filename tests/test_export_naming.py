@@ -3,9 +3,12 @@ and r3sume MIT-licensed LaTeX template options.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +27,7 @@ import agent  # noqa: E402
 import agent.config  # noqa: E402
 import agent.tracing  # noqa: E402
 from agent.document_export import (  # noqa: E402
+    RenderEngine,
     Xhtml2PdfFallbackEngine,
     build_content_disposition,
     build_export_filenames,
@@ -32,17 +36,19 @@ from agent.document_export import (  # noqa: E402
     sanitize_filename_segment,
 )
 from agent.fallback_pdf import _html_to_pdf  # noqa: E402
-from agent.html_render import render_resume_html  # noqa: E402
+from agent.html_render import _html_bottom_stop, render_resume_html  # noqa: E402
 from agent.latex_render import (  # noqa: E402
     HAVE_PDFLATEX,
     _assert_tex_file_access,
+    _compact_bottom_stop,
+    _r3sume_compact_overrides,
     latex_to_pdf,
     render_cover_letter_tex,
     render_resume_tex,
 )
 from agent.llm_gateway import FakeProviderAdapter, LLMGateway, use_gateway  # noqa: E402
 from agent.pdf_verify import verify_pdf  # noqa: E402
-from agent.resume_parser import parse_markdown_resume  # noqa: E402
+from agent.resume_parser import Contact, parse_markdown_resume  # noqa: E402
 import server.app as server_app  # noqa: E402
 from server.workspace_store import (  # noqa: E402
     NullCheckpointDeleter,
@@ -313,6 +319,87 @@ def test_pdflatex_compiles_r3sume_templates_and_a4_with_valid_dimensions(tmp_pat
         assert abs(float(box.height) - expected_h) <= 3, f"{label} height {box.height} != {expected_h}"
         check = verify_pdf(pdf_path, expected_pages=1)
         assert check["ok"], f"{label} verify_pdf failed: {check}"
+
+
+def test_cover_letter_header_and_bracket_linebreak_safety(tmp_path):
+    tex = render_cover_letter_tex(
+        "Line 1\n[Company Name]\n\nBody paragraph.",
+        contact=Contact(name="Omar", details=""),
+        latex_template="r3sume-modern",
+    )
+    center_match = re.search(r"\\begin\{center\}(.*?)\\end\{center\}", tex, re.S)
+    assert center_match is not None
+    assert "\n\n" not in center_match.group(1), "center block must not contain blank par breaks"
+    assert r"\\[4pt]" not in center_match.group(1), "omit \\[4pt] when contact details are empty"
+    assert r"\\[Company Name]" not in tex, "bare \\\\ before '[' triggers TeX optional skip error"
+    assert r"\linkcolor" not in tex, "unused \\linkcolor macro should be removed"
+
+    if HAVE_PDFLATEX:
+        pdf_path = latex_to_pdf(tex, tmp_path, "cover_bracket.pdf")
+        assert pdf_path is not None, "pdflatex failed on cover letter with [Company Name] line"
+        check = verify_pdf(pdf_path, expected_pages=1)
+        assert check["ok"], check
+
+
+def test_r3sume_sep_preserves_contact_pipes_in_pandoc():
+    data = parse_markdown_resume(
+        "# Omar Mashaly\nCairo, Egypt | omar@example.com | github.com/omar\n\n"
+        "## Experience\n### Backend Engineer | Acme | 2022 - 2024\n- Built APIs.\n"
+    )
+    has_pandoc = shutil.which("pandoc") is not None
+    for tpl in ("r3sume-modern", "r3sume-classic"):
+        tex = render_resume_tex(data, latex_template=tpl)
+        assert "$|$" in tex, f"{tpl} should use math-mode pipe in \\sep for pandoc"
+        if has_pandoc:
+            proc = subprocess.run(
+                ["pandoc", "-f", "latex", "-t", "plain"],
+                input=tex,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            assert "Egyptomar@example.com" not in proc.stdout, proc.stdout
+            assert "|" in proc.stdout, proc.stdout
+
+
+def test_extract_role_and_company_rejects_prose_labeled_role():
+    jd = (
+        "Staff Backend Engineer at Stripe\n"
+        "Location: Remote\n"
+        "Role: You will design and operate distributed payment services across global regions.\n"
+        "Company: Stripe is a financial infrastructure platform building programmable money tools for businesses worldwide.\n"
+    )
+    assert extract_role_and_company(jd) == ("Staff Backend Engineer", "Stripe")
+
+
+def test_r3sume_compact_overrides_and_a4_bottom_stops():
+    t1 = _r3sume_compact_overrides(1, "a4")
+    t2 = _r3sume_compact_overrides(2, "a4")
+    t3 = _r3sume_compact_overrides(3, "a4")
+    assert "a4paper" in t1 and "margin=0.5in" in t1
+    assert "a4paper" in t2 and "margin=0.45in" in t2
+    assert "a4paper" in t3 and "margin=0.4in" in t3 and "9.5" in t3
+
+    data = parse_markdown_resume(SAMPLE_RESUME_MD)
+    compact_tex = render_resume_tex(
+        data,
+        compact=True,
+        compact_tier=2,
+        paper_size="a4",
+        latex_template="r3sume-modern",
+    )
+    assert "margin=0.45in" in compact_tex
+    assert "a4paper" in compact_tex
+    assert _compact_bottom_stop("a4") > _compact_bottom_stop("letter")
+    assert _html_bottom_stop("a4") > _html_bottom_stop("letter")
+
+
+def test_render_engine_protocol_declares_export_options():
+    for method in (RenderEngine.render_resume, RenderEngine.compact_resume):
+        params = inspect.signature(method).parameters
+        assert "paper_size" in params
+        assert "latex_template" in params
 
 
 def test_export_documents_writes_recruiter_ready_filenames_and_cover_tex(tmp_path):
@@ -596,3 +683,84 @@ def test_pdflatex_compiles_slim_container_font_fallbacks(tmp_path):
         assert "(cid:" not in text and "\ufffd" not in text, f"{label} text layer damaged"
         check = verify_pdf(pdf_path, expected_pages=1)
         assert check["ok"], f"{label} verify_pdf failed: {check}"
+
+
+def test_cover_letter_header_and_bracket_linebreak_safety(tmp_path):
+    tex = render_cover_letter_tex(
+        "Line 1\n[Company Name]\n\nBody paragraph.",
+        contact=Contact(name="Omar", details=""),
+        latex_template="r3sume-modern",
+    )
+    center_match = re.search(r"\\begin\{center\}(.*?)\\end\{center\}", tex, re.S)
+    assert center_match is not None
+    assert "\n\n" not in center_match.group(1), "center block must not contain blank par breaks"
+    assert r"\\[4pt]" not in center_match.group(1), "omit \\[4pt] when contact details are empty"
+    assert r"\\[Company Name]" not in tex, "bare \\\\ before '[' triggers TeX optional skip error"
+    assert r"\linkcolor" not in tex, "unused \\linkcolor macro should be removed"
+
+    if HAVE_PDFLATEX:
+        pdf_path = latex_to_pdf(tex, tmp_path, "cover_bracket.pdf")
+        assert pdf_path is not None, "pdflatex failed on cover letter with [Company Name] line"
+        check = verify_pdf(pdf_path, expected_pages=1)
+        assert check["ok"], check
+
+
+def test_r3sume_sep_preserves_contact_pipes_in_pandoc():
+    data = parse_markdown_resume(
+        "# Omar Mashaly\nCairo, Egypt | omar@example.com | github.com/omar\n\n"
+        "## Experience\n### Backend Engineer | Acme | 2022 - 2024\n- Built APIs.\n"
+    )
+    has_pandoc = shutil.which("pandoc") is not None
+    for tpl in ("r3sume-modern", "r3sume-classic"):
+        tex = render_resume_tex(data, latex_template=tpl)
+        assert "$|$" in tex, f"{tpl} should use math-mode pipe in \\sep for pandoc"
+        if has_pandoc:
+            proc = subprocess.run(
+                ["pandoc", "-f", "latex", "-t", "plain"],
+                input=tex,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            assert "Egyptomar@example.com" not in proc.stdout, proc.stdout
+            assert "|" in proc.stdout, proc.stdout
+
+
+def test_extract_role_and_company_rejects_prose_labeled_role():
+    jd = (
+        "Staff Backend Engineer at Stripe\n"
+        "Location: Remote\n"
+        "Role: You will design and operate distributed payment services across global regions.\n"
+        "Company: Stripe is a financial infrastructure platform building programmable money tools for businesses worldwide.\n"
+    )
+    assert extract_role_and_company(jd) == ("Staff Backend Engineer", "Stripe")
+
+
+def test_r3sume_compact_overrides_and_a4_bottom_stops():
+    t1 = _r3sume_compact_overrides(1, "a4")
+    t2 = _r3sume_compact_overrides(2, "a4")
+    t3 = _r3sume_compact_overrides(3, "a4")
+    assert "a4paper" in t1 and "margin=0.5in" in t1
+    assert "a4paper" in t2 and "margin=0.45in" in t2
+    assert "a4paper" in t3 and "margin=0.4in" in t3 and "9.5" in t3
+
+    data = parse_markdown_resume(SAMPLE_RESUME_MD)
+    compact_tex = render_resume_tex(
+        data,
+        compact=True,
+        compact_tier=2,
+        paper_size="a4",
+        latex_template="r3sume-modern",
+    )
+    assert "margin=0.45in" in compact_tex
+    assert "a4paper" in compact_tex
+    assert _compact_bottom_stop("a4") > _compact_bottom_stop("letter")
+    assert _html_bottom_stop("a4") > _html_bottom_stop("letter")
+
+
+def test_render_engine_protocol_declares_export_options():
+    for method in (RenderEngine.render_resume, RenderEngine.compact_resume):
+        params = inspect.signature(method).parameters
+        assert "paper_size" in params
+        assert "latex_template" in params

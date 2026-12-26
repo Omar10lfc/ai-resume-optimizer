@@ -833,24 +833,21 @@ _COVER_FONT_BLOCKS = {
         "\\usepackage{lmodern}\n"
         "\\usepackage{xcolor}\n"
         "\\definecolor{accent}{RGB}{0,0,0}\n"
-        "\\newcommand{\\namefont}{\\fontsize{20}{24}\\selectfont\\bfseries\\scshape}\n"
-        "\\newcommand{\\linkcolor}{black}"
+        "\\newcommand{\\namefont}{\\fontsize{20}{24}\\selectfont\\bfseries\\scshape}"
     ),
     "r3sume-modern": (
         "\\usepackage[T1]{fontenc}\n"
         "\\IfFileExists{carlito.sty}{\\usepackage[sfdefault,lf]{carlito}}{\\usepackage[scaled]{helvet}\\renewcommand\\familydefault{\\sfdefault}}\n"
         "\\usepackage[dvipsnames]{xcolor}\n"
         "\\definecolor{accent}{RGB}{0,51,102}\n"
-        "\\newcommand{\\namefont}{\\fontsize{22}{26}\\selectfont\\bfseries\\color{accent}}\n"
-        "\\newcommand{\\linkcolor}{accent}"
+        "\\newcommand{\\namefont}{\\fontsize{22}{26}\\selectfont\\bfseries\\color{accent}}"
     ),
     "r3sume-classic": (
         "\\usepackage[T1]{fontenc}\n"
         "\\IfFileExists{XCharter.sty}{\\usepackage[sups]{XCharter}}{\\usepackage{charter}}\n"
         "\\usepackage{xcolor}\n"
         "\\definecolor{accent}{RGB}{0,0,0}\n"
-        "\\newcommand{\\namefont}{\\fontsize{22}{26}\\selectfont\\bfseries}\n"
-        "\\newcommand{\\linkcolor}{black}"
+        "\\newcommand{\\namefont}{\\fontsize{22}{26}\\selectfont\\bfseries}"
     ),
 }
 
@@ -1042,12 +1039,14 @@ def render_cover_letter_tex(
                     rendered_items.append(r'\mbox{' + _latex_escape(m_md.group(1).strip()) + r'}')
                 else:
                     rendered_items.append(r'\mbox{' + _latex_escape(display_url_text(p)) + r'}')
-        parts.append(r"\begin{center}")
+        header_lines = [r"\begin{center}"]
         if header_name:
-            parts.append(r"  {\namefont " + _latex_escape(header_name) + r"}\\[4pt]")
+            name_suffix = r"}\\[4pt]" if rendered_items else r"}"
+            header_lines.append(r"  {\namefont " + _latex_escape(header_name) + name_suffix)
         if rendered_items:
-            parts.append(r"  {\small " + r"\sep ".join(rendered_items) + r"}")
-        parts.append(r"\end{center}\vspace{6pt}")
+            header_lines.append(r"  {\small " + r"\sep ".join(rendered_items) + r"}")
+        header_lines.append(r"\end{center}\vspace{6pt}")
+        parts.append("\n".join(header_lines))
 
     normalized = (cover_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if normalized:
@@ -1058,7 +1057,7 @@ def render_cover_letter_tex(
                 if cleaned:
                     lines.append(_render_text_with_links(cleaned))
             if lines:
-                parts.append(r"\\".join(lines))
+                parts.append((r"\\{}" + "\n").join(lines))
     else:
         parts.append(_latex_escape("No cover letter generated."))
 

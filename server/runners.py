@@ -299,8 +299,9 @@ def _stream_step1(job_description: str, resume_source: str,
         yield _status("Loading documents...")
         try:
             init_state = initial_state(job_description, resume_source)
-            if triage_prefs is not None:
-                init_state["triage_prefs"] = triage_prefs
+            # Always write triage_prefs (empty dict when cleared) so same-session
+            # Step 1 re-runs overwrite stale preferences in the checkpointer.
+            init_state["triage_prefs"] = triage_prefs if triage_prefs is not None else {}
             for update in agent_app.stream(init_state,
                                            config=config, stream_mode="updates",
                                            subgraphs=False):

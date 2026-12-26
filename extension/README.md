@@ -65,9 +65,11 @@ cd frontend
 npm run test:extension   # Node fixture tests for sites.ts (no external deps)
 ```
 
-The Node test runner loads `extension/src/sites.ts` with type stripping and a
-small selector-keyed DOM stub: per-board URL matching, selector priority,
-field extraction, upsell-footer stripping, and the generic fallback.
+The Node test runner loads `extension/src/sites.ts` and `extension/src/formScanner.ts`
+with type stripping and selector-keyed DOM stubs, plus Vite SSR checks for
+`content.ts` and `background.ts`: per-board URL matching, selector priority,
+field extraction, upsell-footer stripping, click-only form scanning, sender
+validation, and the generic fallback.
 `tests/test_extension_readiness.py` guards the manifest permission shape and
 store documentation parity.
 

@@ -37,20 +37,41 @@ _COUNTRY_ALIASES: dict[str, str] = {
     "uk": "UK", "u.k.": "UK", "united kingdom": "UK", "great britain": "UK",
     "britain": "UK", "england": "UK", "scotland": "UK", "wales": "UK",
     "ca": "CA", "canada": "CA", "canadian": "CA",
+    "at": "AT", "austria": "AT", "austrian": "AT",
+    "be": "BE", "belgium": "BE", "belgian": "BE",
+    "bg": "BG", "bulgaria": "BG", "bulgarian": "BG",
+    "hr": "HR", "croatia": "HR", "croatian": "HR",
+    "cy": "CY", "cyprus": "CY", "cypriot": "CY",
+    "cz": "CZ", "czechia": "CZ", "czech republic": "CZ", "czech": "CZ",
+    "dk": "DK", "denmark": "DK", "danish": "DK",
+    "ee": "EE", "estonia": "EE", "estonian": "EE",
+    "fi": "FI", "finland": "FI", "finnish": "FI",
     "de": "DE", "germany": "DE", "deutschland": "DE", "german": "DE",
+    "gr": "GR", "greece": "GR", "greek": "GR",
+    "hu": "HU", "hungary": "HU", "hungarian": "HU",
     "fr": "FR", "france": "FR", "french": "FR",
     "nl": "NL", "netherlands": "NL", "holland": "NL", "dutch": "NL",
     "es": "ES", "spain": "ES", "spanish": "ES",
     "it": "IT", "italy": "IT", "italian": "IT",
+    "lv": "LV", "latvia": "LV", "latvian": "LV",
+    "lt": "LT", "lithuania": "LT", "lithuanian": "LT",
+    "lu": "LU", "luxembourg": "LU",
+    "mt": "MT", "malta": "MT", "maltese": "MT",
     "pl": "PL", "poland": "PL", "polish": "PL",
+    "pt": "PT", "portugal": "PT", "portuguese": "PT",
+    "ro": "RO", "romania": "RO", "romanian": "RO",
+    "sk": "SK", "slovakia": "SK", "slovak": "SK",
+    "si": "SI", "slovenia": "SI", "slovenian": "SI",
     "se": "SE", "sweden": "SE", "swedish": "SE",
     "ie": "IE", "ireland": "IE", "irish": "IE",
+    "no": "NO", "norway": "NO", "norwegian": "NO",
     "ch": "CH", "switzerland": "CH", "swiss": "CH",
     "ae": "AE", "uae": "AE", "united arab emirates": "AE", "dubai": "AE",
     "sa": "SA", "ksa": "SA", "saudi arabia": "SA",
     "eg": "EG", "egypt": "EG", "cairo": "EG",
     "in": "IN", "india": "IN", "indian": "IN",
     "au": "AU", "australia": "AU", "australian": "AU",
+    "nz": "NZ", "new zealand": "NZ",
     "sg": "SG", "singapore": "SG",
     "jp": "JP", "japan": "JP", "japanese": "JP",
     "br": "BR", "brazil": "BR", "brazilian": "BR",
@@ -58,10 +79,24 @@ _COUNTRY_ALIASES: dict[str, str] = {
     "eu": "EU", "europe": "EU", "european union": "EU", "eea": "EU",
 }
 
+_US_STATE_AMBIGUOUS_CODES = frozenset({"CA", "DE"})
+
+# Case-insensitive matching is safe only for multi-word names and unambiguous tokens;
+# 2-letter ISO codes must be uppercase so "us", "it", "in", "ca", "de" never misfire.
 _COUNTRY_SEARCH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (code, re.compile(rf"(?<![A-Za-z]){re.escape(alias)}(?![A-Za-z])", re.IGNORECASE))
+    (
+        code,
+        re.compile(rf"(?<![A-Za-z]){re.escape(alias)}(?![A-Za-z])", re.IGNORECASE),
+    )
     for alias, code in sorted(_COUNTRY_ALIASES.items(), key=lambda kv: -len(kv[0]))
-    if alias not in {"in"}  # "in" is a common preposition
+    if len(alias) > 2
+) + tuple(
+    (
+        code,
+        re.compile(rf"(?<![A-Za-z]){re.escape(code)}(?![A-Za-z])"),
+    )
+    for code in sorted(set(_COUNTRY_ALIASES.values()))
+    if len(code) == 2 and code != "IN"
 )
 
 _POSITIVE_SPONSOR_RE = re.compile(
@@ -173,11 +208,36 @@ _SKILL_FILLER_TOKENS = frozenset({
 })
 
 
-def _clip_quote(line: str) -> str:
+def _clip_quote(line: str, match: re.Match[str] | None = None) -> str:
     cleaned = line.strip()
     if len(cleaned) <= _MAX_QUOTE_LEN:
         return cleaned
-    return cleaned[: _MAX_QUOTE_LEN - 3].rstrip() + "..."
+    if match is None:
+        return cleaned[: _MAX_QUOTE_LEN - 3].rstrip() + "..."
+    # Center a <= _MAX_QUOTE_LEN window around the matched span on the stripped line.
+    leading = len(line) - len(line.lstrip())
+    start_idx = max(0, match.start() - leading)
+    end_idx = min(len(cleaned), max(start_idx, match.end() - leading))
+    if end_idx - start_idx >= _MAX_QUOTE_LEN - 6:
+        win = cleaned[start_idx : start_idx + (_MAX_QUOTE_LEN - 6)].rstrip()
+        return f"...{win}..."
+    budget = _MAX_QUOTE_LEN - 6
+    pad = max(0, (budget - (end_idx - start_idx)) // 2)
+    win_start = max(0, start_idx - pad)
+    win_end = min(len(cleaned), win_start + budget)
+    win_start = max(0, win_end - budget)
+    if win_start > 0:
+        next_space = cleaned.find(" ", win_start, start_idx)
+        if next_space != -1 and next_space + 1 <= start_idx:
+            win_start = next_space + 1
+    if win_end < len(cleaned):
+        prev_space = cleaned.rfind(" ", end_idx, win_end)
+        if prev_space != -1 and prev_space >= end_idx:
+            win_end = prev_space
+    prefix = "..." if win_start > 0 else ""
+    suffix = "..." if win_end < len(cleaned) else ""
+    snippet = cleaned[win_start:win_end].strip()
+    return f"{prefix}{snippet}{suffix}"[:_MAX_QUOTE_LEN]
 
 
 def _clean_string_list(raw: Any, *, max_items: int, max_len: int) -> list[str]:
@@ -231,11 +291,15 @@ def normalize_triage_prefs(raw: dict | None) -> dict | None:
 def _normalize_country_codes(values: list[str]) -> set[str]:
     codes: set[str] = set()
     for val in values:
-        low = val.strip().lower()
+        low = " ".join(val.strip().lower().split())
+        if not low:
+            continue
         if low in _COUNTRY_ALIASES:
             codes.add(_COUNTRY_ALIASES[low])
         elif len(low) == 2 and low.isalpha():
             codes.add(low.upper())
+        else:
+            codes.add(low)
     return codes
 
 
@@ -249,11 +313,30 @@ def _country_allowed(mentioned: str, authorized: set[str]) -> bool:
     return False
 
 
-def _mentioned_countries(line: str) -> set[str]:
+def _mentioned_countries(line: str, extra_names: set[str] | None = None) -> set[str]:
     found: set[str] = set()
     for code, pat in _COUNTRY_SEARCH_PATTERNS:
-        if pat.search(line):
+        for m in pat.finditer(line):
+            # Ignore US state abbreviations after a comma (e.g. "San Francisco, CA").
+            if (
+                code in _US_STATE_AMBIGUOUS_CODES
+                and m.group(0) == code
+                and line[: m.start()].rstrip().endswith(",")
+            ):
+                continue
+            # Ignore "IT" department/role titles (e.g. "IT Support", "IT Operations").
+            if (
+                code == "IT"
+                and m.group(0) == "IT"
+                and re.match(r"\s+(?:[A-Z][a-z]+|ops|admin)\b", line[m.end() :])
+            ):
+                continue
             found.add(code)
+            break
+    if extra_names:
+        for name in extra_names:
+            if re.search(rf"(?<![A-Za-z]){re.escape(name)}(?![A-Za-z])", line, re.IGNORECASE):
+                found.add(name)
     return found
 
 
@@ -268,22 +351,29 @@ def evaluate_triage_flags(job_text: str, triage_prefs: dict | None) -> list[dict
         return []
 
     flags: list[dict] = []
-    seen_keys: set[tuple[str, str]] = set()
+    seen_keys: set[tuple[str, str, str]] = set()
     has_no_sponsor = False
     has_country_flag = False
     has_remote_flag = False
     has_blacklist = False
     worldwide_posting = any(_WORLDWIDE_REMOTE_RE.search(ln) for ln in lines[:12])
     auth_codes = _normalize_country_codes(prefs["authorized_countries"])
+    extra_auth_names = {c for c in auth_codes if c == c.lower()}
     blacklist = prefs["company_blacklist"]
     blacklist_pats = [
         (comp, re.compile(rf"(?<![A-Za-z0-9]){re.escape(comp)}(?![A-Za-z0-9])", re.IGNORECASE))
         for comp in blacklist
     ]
 
-    def _add(kind: str, label: str, quote_line: str, detail: str) -> None:
-        quote = _clip_quote(quote_line)
-        key = (kind, quote)
+    def _add(
+        kind: str,
+        label: str,
+        quote_line: str,
+        detail: str,
+        match: re.Match[str] | None = None,
+    ) -> None:
+        quote = _clip_quote(quote_line, match)
+        key = (kind, detail, quote)
         if key in seen_keys:
             return
         seen_keys.add(key)
@@ -296,46 +386,56 @@ def evaluate_triage_flags(job_text: str, triage_prefs: dict | None) -> list[dict
 
     for idx, line in enumerate(lines):
         if prefs["needs_sponsorship"] and not has_no_sponsor:
-            if _NO_SPONSOR_RE.search(line) and not _POSITIVE_SPONSOR_RE.search(line):
+            sponsor_match = _NO_SPONSOR_RE.search(line)
+            if sponsor_match and not _POSITIVE_SPONSOR_RE.search(line):
                 _add(
                     "no_sponsorship",
                     "No sponsorship",
                     line,
                     "The posting states it does not offer visa sponsorship.",
+                    sponsor_match,
                 )
                 has_no_sponsor = True
 
         if auth_codes and not has_country_flag and not worldwide_posting:
-            if _GEO_RESTRICTION_RE.search(line) and not _WORLDWIDE_REMOTE_RE.search(line):
-                mentioned = _mentioned_countries(line)
+            geo_match = _GEO_RESTRICTION_RE.search(line)
+            if geo_match and not _WORLDWIDE_REMOTE_RE.search(line):
+                mentioned = _mentioned_countries(line, extra_auth_names)
                 if mentioned and not any(_country_allowed(c, auth_codes) for c in mentioned):
                     _add(
                         "geo_mismatch",
                         "Geo-mismatch",
                         line,
                         "Location requirement differs from your authorized countries.",
+                        geo_match,
                     )
                     has_country_flag = True
 
         remote_pref = prefs["remote_preference"]
         if not has_remote_flag and remote_pref in {"remote_only", "hybrid_ok"}:
             if not _REMOTE_OPTION_RE.search(line):
-                if remote_pref == "remote_only" and _REMOTE_ONLY_CONFLICT_RE.search(line):
-                    _add(
-                        "geo_mismatch",
-                        "Geo-mismatch",
-                        line,
-                        "Work arrangement conflicts with your remote-only preference.",
-                    )
-                    has_remote_flag = True
-                elif remote_pref == "hybrid_ok" and _HYBRID_OK_CONFLICT_RE.search(line):
-                    _add(
-                        "geo_mismatch",
-                        "Geo-mismatch",
-                        line,
-                        "Work arrangement asks for full on-site attendance.",
-                    )
-                    has_remote_flag = True
+                if remote_pref == "remote_only":
+                    remote_match = _REMOTE_ONLY_CONFLICT_RE.search(line)
+                    if remote_match:
+                        _add(
+                            "geo_mismatch",
+                            "Geo-mismatch",
+                            line,
+                            "Work arrangement conflicts with your remote-only preference.",
+                            remote_match,
+                        )
+                        has_remote_flag = True
+                elif remote_pref == "hybrid_ok":
+                    hybrid_match = _HYBRID_OK_CONFLICT_RE.search(line)
+                    if hybrid_match:
+                        _add(
+                            "geo_mismatch",
+                            "Geo-mismatch",
+                            line,
+                            "Work arrangement asks for full on-site attendance.",
+                            hybrid_match,
+                        )
+                        has_remote_flag = True
 
         if blacklist_pats and not has_blacklist:
             in_header = idx < 15
@@ -344,12 +444,14 @@ def evaluate_triage_flags(job_text: str, triage_prefs: dict | None) -> list[dict
             )
             if in_header or company_line:
                 for comp, pat in blacklist_pats:
-                    if pat.search(line):
+                    bl_match = pat.search(line)
+                    if bl_match:
                         _add(
                             "blacklist_match",
                             "Blacklist match",
                             line,
                             f"Matches {comp} from your local skip list.",
+                            bl_match,
                         )
                         has_blacklist = True
                         break

@@ -312,10 +312,30 @@ def test_step1_triage_prefs_validation_flags_and_idempotency(step1_env):
 
     too_big = client.post(
         "/api/v1/step1",
-        data={"job_description": jd, "resume_text": resume, "triage_prefs": "x" * 4097},
+        data={"job_description": jd, "resume_text": resume, "triage_prefs": "x" * 8193},
     )
     assert too_big.status_code == 413
     assert too_big.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+    # Error message stays concise without leaking Pydantic internals, and details holds errors.
+    bad_err = bad_remote.json()["error"]
+    assert "pydantic.dev" not in bad_err["message"]
+    assert "TriagePreferencesModel" not in bad_err["message"]
+    assert "input_value" not in bad_err["message"]
+    assert isinstance(bad_err.get("details"), list) and len(bad_err["details"]) >= 1
+
+    # Valid payload around ~5000 chars (within 30x60 countries / 50x80 blacklist) succeeds.
+    big_valid = {
+        "authorized_countries": [f"Country {i:02d} " + ("x" * 40) for i in range(25)],
+        "company_blacklist": [f"Company {i:02d} " + ("x" * 60) for i in range(50)],
+    }
+    raw_big_valid = json.dumps(big_valid)
+    assert 4096 < len(raw_big_valid) <= 8192
+    r_big_valid = client.post(
+        "/api/v1/step1",
+        data={"job_description": jd, "resume_text": resume, "triage_prefs": raw_big_valid},
+    )
+    assert r_big_valid.status_code == 200
 
     # Legacy omitted triage_prefs and explicit defaults share the same idempotency hash.
     r1 = client.post(
@@ -374,3 +394,76 @@ def test_step1_triage_prefs_validation_flags_and_idempotency(step1_env):
     done_flagged = _parse_sse(r_flagged.text)[-1][1]
     kinds = {f["kind"] for f in done_flagged["triage_flags"]}
     assert kinds == {"no_sponsorship", "blacklist_match"}
+
+    # Re-running Step 1 on the SAME session after clearing triage_prefs clears stale flags.
+    same_session = done_flagged["session"]
+    r_cleared = client.post(
+        "/api/v1/step1",
+        data={"job_description": jd, "resume_text": resume, "session": same_session},
+    )
+    assert r_cleared.status_code == 200
+    done_cleared = _parse_sse(r_cleared.text)[-1][1]
+    assert done_cleared["triage_flags"] == []
+
+
+def test_triage_avoids_ambiguous_two_letter_false_positives():
+    us_prefs = {"authorized_countries": ["US"]}
+    assert evaluate_triage_flags("Location: San Francisco, CA", us_prefs) == []
+    assert evaluate_triage_flags("Location: Wilmington, DE", us_prefs) == []
+
+    de_prefs = {"authorized_countries": ["Germany"]}
+    assert evaluate_triage_flags("Location: Berlin - join us", de_prefs) == []
+    assert evaluate_triage_flags(
+        "Location: Remote - IT Support\nMust be authorized to work in Germany where it operates.",
+        de_prefs,
+    ) == []
+
+    ca_flags = evaluate_triage_flags("Must reside in Canada", us_prefs)
+    assert [f["kind"] for f in ca_flags] == ["geo_mismatch"]
+    us_flags = evaluate_triage_flags("Must reside in the US\nLocation: Remote (US)", de_prefs)
+    assert [f["kind"] for f in us_flags] == ["geo_mismatch"]
+
+
+def test_triage_supports_all_eu_countries_and_unknown_names():
+    assert evaluate_triage_flags(
+        "Must reside in Portugal",
+        {"authorized_countries": ["Portugal"]},
+    ) == []
+    assert evaluate_triage_flags(
+        "Must reside in Portugal",
+        {"authorized_countries": ["EU"]},
+    ) == []
+    pt_de = evaluate_triage_flags(
+        "Must reside in Germany",
+        {"authorized_countries": ["Portugal"]},
+    )
+    assert [f["kind"] for f in pt_de] == ["geo_mismatch"]
+    nz_us = evaluate_triage_flags(
+        "Must reside in the United States",
+        {"authorized_countries": ["New Zealand"]},
+    )
+    assert [f["kind"] for f in nz_us] == ["geo_mismatch"]
+
+
+def test_triage_clip_quote_preserves_match_on_long_paragraphs():
+    long_line = (
+        ("Introductory background about our distributed systems platform and hiring process. " * 4)
+        + "We are unable to sponsor work visas at this time."
+    )
+    assert len(long_line) > 240
+    flags = evaluate_triage_flags(long_line, {"needs_sponsorship": True})
+    assert len(flags) == 1
+    assert len(flags[0]["quote"]) <= 240
+    assert "unable to sponsor work visas" in flags[0]["quote"]
+
+
+def test_triage_emits_both_country_and_remote_flags_on_same_line():
+    flags = evaluate_triage_flags(
+        "Location: Austin, United States (on-site role)",
+        {"authorized_countries": ["Germany"], "remote_preference": "remote_only"},
+    )
+    assert len(flags) == 2
+    assert {f["kind"] for f in flags} == {"geo_mismatch"}
+    details = " ".join(f["detail"] for f in flags).lower()
+    assert "authorized countries" in details
+    assert "remote-only" in details

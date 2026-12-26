@@ -731,8 +731,8 @@ const SettingsDialog: FC<{
               </div>
             </div>
 
-            <div className="pt-3 border-t border-line space-y-3">
-              <span className="field-label">Job fit preferences (local)</span>
+            <fieldset className="pt-3 border-t border-line space-y-3">
+              <legend className="field-label">Job fit preferences</legend>
               <div>
                 <label htmlFor="settings-auth-countries" className="field-label">
                   Authorized work countries
@@ -750,7 +750,10 @@ const SettingsDialog: FC<{
                   Comma-separated. Used only to surface optional location warnings in Step 1.
                 </p>
               </div>
-              <label className="flex items-start gap-2 text-xs text-ink-2 cursor-pointer">
+              <label
+                htmlFor="settings-needs-sponsorship"
+                className="flex items-start gap-2 min-h-6 py-0.5 text-xs text-ink-2 cursor-pointer"
+              >
                 <input
                   id="settings-needs-sponsorship"
                   type="checkbox"
@@ -820,10 +823,10 @@ const SettingsDialog: FC<{
                   className="input input-sm"
                 />
                 <p id="settings-company-blacklist-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
-                  Comma-separated names kept in this browser or extension only.
+                  Comma-separated names saved in this browser or extension and sent to your configured Canto server during Step 1 checks.
                 </p>
               </div>
-            </div>
+            </fieldset>
 
             <div className="pt-3 border-t border-line">
               <span className="field-label flex items-center gap-1.5">

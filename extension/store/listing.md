@@ -42,7 +42,7 @@ You need a running Canto backend (local or hosted) and your own model provider o
 
 ## Permission justification (for the store review form)
 - `sidePanel`: renders the Canto workspace beside the job posting.
-- `content_scripts` (static host matches on the 6 supported job boards): adds the dismissible "Craft in Canto" trigger and reads the job posting only when you click it.
+- `content_scripts` (static host matches on the 6 supported job boards): adds the dismissible "Craft in Canto" trigger to read a job posting only when you click it, and reads visible application form question labels on Greenhouse, Lever, Ashby, Workday, and LinkedIn only when you click "Scan form questions" in the side panel.
 - `storage`: persists your resume draft, notes, preferences, settings, and captured posting locally.
 - `http://localhost/*`, `http://127.0.0.1/*`: reaches the default local backend on any port.
 - Optional `https://*/*`, `http://*/*`: requested only when you configure a cloud backend, so the installed extension has no broad host access by default.

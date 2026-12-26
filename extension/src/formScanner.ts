@@ -40,13 +40,24 @@ const SKIP_INPUT_TYPES = new Set([
   "image",
   "file",
   "password",
+  "search",
+]);
+
+const SKIP_LABEL_DESCENDANT_TAGS = new Set([
+  "INPUT",
+  "SELECT",
+  "TEXTAREA",
+  "OPTION",
+  "OPTGROUP",
+  "BUTTON",
+  "DATALIST",
 ]);
 
 const ANTI_BOT_RE =
   /\b(?:captcha|recaptcha|hcaptcha|turnstile|bot[-_\s]?check|cf-turnstile)\b/i;
 
 const SENSITIVE_FIELD_RE =
-  /\b(?:password|passcode|ssn|social\s+security|tax\s+id|national\s+id|credit\s*card|card\s+number|cvv|cvc|iban|routing\s+number|bank\s+account)\b/i;
+  /\b(?:password|passcode|ssn|social\s+security|tax\s+id|national\s+id|credit\s*card|card\s+number|cvv|cvc|iban|routing\s+number|bank\s+account|cc-(?:number|csc|exp|name|type))\b/i;
 
 function isHost(hostname: string, domain: string): boolean {
   const host = hostname.toLowerCase();
@@ -76,15 +87,62 @@ export function detectAtsFormHost(url: string): AtsFormSite | null {
   return null;
 }
 
+function isInvisibleOrControlCode(code: number): boolean {
+  if (code < 32 || code === 127) return true;
+  if (code >= 0x80 && code <= 0x9f) return true;
+  if (code === 0x00ad || code === 0x2060 || code === 0xfeff) return true;
+  if (code >= 0x200b && code <= 0x200f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  if (code >= 0xe0000 && code <= 0xe007f) return true;
+  return false;
+}
+
 function stripControlChars(raw: string): string {
   let out = "";
   for (const ch of raw) {
-    const code = ch.charCodeAt(0);
-    if (code >= 32 && code !== 127) {
-      out += ch;
-    } else if (code === 9 || code === 10 || code === 13) {
+    const code = ch.codePointAt(0);
+    if (code === undefined) continue;
+    if (code === 9 || code === 10 || code === 13) {
       out += " ";
+    } else if (!isInvisibleOrControlCode(code)) {
+      out += ch;
     }
+  }
+  return out;
+}
+
+/** Extract visible label text while skipping nested form controls and option lists. */
+function extractLabelText(elem: Element | null): string {
+  if (!elem || isHiddenElement(elem)) return "";
+  const children = (elem as { childNodes?: ArrayLike<Node> }).childNodes;
+  if (!children) {
+    return extractVisibleText(elem);
+  }
+  let out = "";
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i] as {
+      nodeType?: number;
+      nodeValue?: string | null;
+      textContent?: string | null;
+      tagName?: string;
+      childNodes?: ArrayLike<Node>;
+    };
+    if (!child) continue;
+    if (child.nodeType === 8) continue;
+    if (child.nodeType === 3 || (!child.tagName && !child.childNodes)) {
+      out += child.nodeValue ?? child.textContent ?? "";
+      continue;
+    }
+    const tag = (child.tagName || "").toUpperCase();
+    if (SKIP_LABEL_DESCENDANT_TAGS.has(tag)) continue;
+    const childEl = child as unknown as Element;
+    if (isHiddenElement(childEl)) continue;
+    if (tag === "BR") {
+      out += " ";
+      continue;
+    }
+    out += extractLabelText(childEl);
   }
   return out;
 }
@@ -155,7 +213,7 @@ function resolveRawLabel(
     const fieldset = findAncestorByTag(elem, "FIELDSET");
     const legend = fieldset ? findChildLegend(fieldset) : null;
     if (legend && !isNodeOrAncestorHidden(legend)) {
-      const legendText = extractVisibleText(legend);
+      const legendText = extractLabelText(legend);
       if (legendText.trim()) return legendText;
     }
   }
@@ -169,7 +227,7 @@ function resolveRawLabel(
     for (const id of labelledBy.trim().split(/\s+/)) {
       const ref = document.getElementById(id);
       if (ref && !isNodeOrAncestorHidden(ref)) {
-        const text = extractVisibleText(ref).trim();
+        const text = extractLabelText(ref).trim();
         if (text) parts.push(text);
       }
     }
@@ -180,14 +238,14 @@ function resolveRawLabel(
   if (elemId) {
     const forLabel = labelByFor.get(elemId);
     if (forLabel && !isNodeOrAncestorHidden(forLabel)) {
-      const text = extractVisibleText(forLabel);
+      const text = extractLabelText(forLabel);
       if (text.trim()) return text;
     }
   }
 
   const wrappingLabel = findAncestorByTag(elem, "LABEL");
   if (wrappingLabel && !isNodeOrAncestorHidden(wrappingLabel)) {
-    const text = extractVisibleText(wrappingLabel);
+    const text = extractLabelText(wrappingLabel);
     if (text.trim()) return text;
   }
 
@@ -198,13 +256,13 @@ function resolveRawLabel(
 }
 
 function isSensitiveOrBotField(elem: Element, label: string): boolean {
-  const haystack = [
+  const haystack = stripControlChars([
     elem.getAttribute?.("name") || "",
     elem.getAttribute?.("id") || "",
     elem.getAttribute?.("autocomplete") || "",
     elem.getAttribute?.("aria-label") || "",
     label,
-  ].join(" ");
+  ].join(" "));
   return ANTI_BOT_RE.test(haystack) || SENSITIVE_FIELD_RE.test(haystack);
 }
 

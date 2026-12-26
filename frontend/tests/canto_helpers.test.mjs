@@ -2880,6 +2880,10 @@ test("Task V2.1-3: export settings defaults, persistence, and Content-Dispositio
   );
   assert.equal(apiModule.parseContentDispositionFilename(null), null);
   assert.equal(apiModule.parseContentDispositionFilename("inline"), null);
+  assert.equal(apiModule.parseContentDispositionFilename('attachment; xfilename="spoofed.pdf"'), null);
+  assert.equal(apiModule.parseContentDispositionFilename('attachment; filename=".."'), null);
+  assert.equal(apiModule.parseContentDispositionFilename('attachment; filename="."'), null);
+  assert.equal(apiModule.parseContentDispositionFilename('attachment; filename="foo/.."'), null);
 });
 
 test("Task V2.1-3: SettingsModal renders accessible paper size and LaTeX template controls", async () => {
@@ -2931,6 +2935,11 @@ test("App.tsx lazy-loads ResultsDashboard, HumanReviewModal, and Onboarding", ()
       `${name} should be lazy-loaded via React.lazy in App.tsx`,
     );
   }
+  assert.equal(
+    new RegExp(`const\\s+handleOptimizeStep2[\\s\\S]*?await\\s+getSettings\\(\\);\\s*\\r?\\n\\s*if\\s*\\(isStale\\(\\)\\)\\s*return;`).test(appSrc),
+    true,
+    "handleOptimizeStep2 must guard with if (isStale()) return; right after await getSettings()",
+  );
 });
 
 test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and HumanReviewModal SSR", async () => {
@@ -2994,6 +3003,15 @@ test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and Huma
     assert.ok(settingsHtml.includes('aria-describedby="settings-auth-countries-hint"'));
     assert.ok(settingsHtml.includes('aria-describedby="settings-remote-pref-hint"'));
     assert.ok(settingsHtml.includes('aria-describedby="settings-company-blacklist-hint"'));
+    assert.ok(settingsHtml.includes("<fieldset"), "triage prefs should use fieldset");
+    assert.ok(settingsHtml.includes("<legend"), "triage prefs should use legend");
+    assert.ok(settingsHtml.includes('for="settings-needs-sponsorship"'), "sponsorship checkbox label should bind htmlFor");
+    assert.ok(settingsHtml.includes("min-h-6"), "sponsorship checkbox label should meet 24px target height");
+    assert.equal(
+      settingsHtml.includes("kept in this browser or extension only"),
+      false,
+      "blacklist hint must not claim data stays in browser only when sent to Step 1",
+    );
     assert.equal(settingsHtml.includes("\u2014"), false);
     assert.equal(settingsHtml.includes(" \u2013 "), false);
     assertCleanProse(settingsHtml, "SettingsModal triage preferences SSR");
@@ -3034,6 +3052,12 @@ test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and Huma
             detail: "Location requirement differs from your authorized countries.",
           },
           {
+            kind: "geo_mismatch",
+            label: "Geo-mismatch",
+            quote: "Location: Austin, United States (on-site role)",
+            detail: "Work arrangement conflicts with your remote-only preference.",
+          },
+          {
             kind: "blacklist_match",
             label: "Blacklist match",
             quote: "Senior ML Engineer at Acme Corp",
@@ -3048,7 +3072,17 @@ test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and Huma
     assert.ok(flaggedHtml.includes("Geo-mismatch"));
     assert.ok(flaggedHtml.includes("Blacklist match"));
     assert.ok(flaggedHtml.includes("We are unable to sponsor work visas at this time."));
-    assert.ok(flaggedHtml.includes('aria-label="Dismiss No sponsorship notice"'));
+    assert.ok(
+      flaggedHtml.includes('aria-label="Dismiss No sponsorship notice: The posting states it does not offer visa sponsorship."'),
+    );
+    assert.ok(
+      flaggedHtml.includes('aria-label="Dismiss Geo-mismatch notice: Location requirement differs from your authorized countries."'),
+    );
+    assert.ok(
+      flaggedHtml.includes('aria-label="Dismiss Geo-mismatch notice: Work arrangement conflicts with your remote-only preference."'),
+    );
+    assert.ok(flaggedHtml.includes('class="sr-only"> (stated)</span>'));
+    assert.ok(flaggedHtml.includes("</span> <span"));
     assert.ok(flaggedHtml.includes("Critical"));
     assert.ok(flaggedHtml.includes("Preferred"));
     assert.equal(flaggedHtml.includes("\u2014"), false);
@@ -3072,20 +3106,29 @@ test("Task V2.2-1: triage prefs persistence, serializer, SettingsModal, and Huma
   }
 });
 
-test("Task V2.2-2: classifyKnockoutQuestion, draftFormAnswers, and FormHelperPanel SSR", async () => {
-  const { classifyKnockoutQuestion, draftFormAnswers } = await import("../src/lib/formHelper.ts");
-
+test("Task V2.2-2: classifyKnockoutQuestion flags knockouts without false positives", async () => {
+  const { classifyKnockoutQuestion } = await import("../src/lib/formHelper.ts");
   assert.equal(classifyKnockoutQuestion("How many years of Python experience do you have?"), "years");
   assert.equal(classifyKnockoutQuestion("Highest degree completed"), "degree");
+  assert.equal(classifyKnockoutQuestion("College major"), "degree");
   assert.equal(classifyKnockoutQuestion("Will you require visa sponsorship?"), "visa");
+  assert.equal(classifyKnockoutQuestion("Are you on F-1 OPT?"), "visa");
   assert.equal(classifyKnockoutQuestion("What are your salary expectations?"), "salary");
   assert.equal(classifyKnockoutQuestion("Why do you want to join Acme?"), null);
+  assert.equal(classifyKnockoutQuestion("Opt in to receive job alerts"), null);
+  assert.equal(classifyKnockoutQuestion("Describe a major technical challenge"), null);
+});
+
+test("Task V2.2-2: draftFormAnswers enforces strict whole-token grounding and Education accuracy", async () => {
+  const { draftFormAnswers } = await import("../src/lib/formHelper.ts");
 
   const resumeText = [
     "# Omar Example",
+    "Boston, MA | omar@example.com",
     "## Experience",
+    "Associate Software Engineer",
     "- Built FastAPI services handling 12k req/s with Redis caching for 3 years.",
-    "- Cut CI build times by 40% across 8 Python repos.",
+    "- Cut latency from 380 ms to 120 ms with Go and CI automation across 8 repos.",
     "## Education",
     "B.Sc. in Computer Engineering, Alexandria University",
   ].join("\n");
@@ -3102,70 +3145,115 @@ test("Task V2.2-2: classifyKnockoutQuestion, draftFormAnswers, and FormHelperPan
     },
   ];
 
-  const questions = [
-    { id: "q1", label: "Describe your FastAPI scaling work", fieldKind: "text", required: true },
-    { id: "q2", label: "How many years of Python experience do you have?", fieldKind: "text", required: true },
-    { id: "q3", label: "Highest degree completed", fieldKind: "select", required: true },
-    { id: "q4", label: "Will you require visa sponsorship?", fieldKind: "choice", required: true },
-    { id: "q5", label: "What are your salary expectations?", fieldKind: "text", required: true },
-    { id: "q6", label: "Why do you want to join Acme?", fieldKind: "text", required: false },
-    { id: "q7", label: "Share a favorite hobby outside engineering", fieldKind: "text", required: false },
-  ];
-
-  const drafted = draftFormAnswers(questions, {
-    resumeText,
-    coverLetter,
-    vaultItems,
-    roleTitle: "Backend Engineer",
-  });
-  assert.equal(drafted.length, 7);
+  const drafted = draftFormAnswers(
+    [
+      { id: "q1", label: "Describe your FastAPI scaling work", fieldKind: "text", required: true },
+      { id: "q2", label: "How many years of Python experience do you have?", fieldKind: "text", required: true },
+      { id: "q3", label: "Highest degree completed", fieldKind: "select", required: true },
+      { id: "q4", label: "Will you require visa sponsorship?", fieldKind: "choice", required: true },
+      { id: "q5", label: "What are your salary expectations?", fieldKind: "text", required: true },
+      { id: "q6", label: "Why do you want to work for Acme?", fieldKind: "text", required: false },
+      { id: "q7", label: "Are you open to relocation?", fieldKind: "text", required: false },
+      { id: "q8", label: "What is your preferred start date and location?", fieldKind: "text", required: false },
+      { id: "q9", label: "How many years of Rust experience do you have?", fieldKind: "text", required: true },
+      { id: "q10", label: "How many years of experience do you have?", fieldKind: "text", required: true },
+      { id: "q11", label: "Describe your Go and CI experience", fieldKind: "text", required: false },
+    ],
+    { resumeText, coverLetter, vaultItems },
+  );
 
   // Proof Vault preferred over resume bullets
   assert.match(drafted[0].draft, /42%/);
   assert.match(drafted[0].source, /Proof Vault/);
   assert.equal(drafted[0].needsUserInput, false);
 
-  // Years grounded from resume bullet without inventing counts
+  // Python is not present on this resume -> must not fall back to FastAPI's 3 years!
   assert.equal(drafted[1].knockout, "years");
-  assert.match(drafted[1].draft, /3 years|Python/i);
+  assert.equal(drafted[1].draft, "");
+  assert.equal(drafted[1].needsUserInput, true);
 
-  // Degree grounded verbatim from Education line, select marked manualOnly
+  // Degree strictly picks Education section, NOT Boston MA / 380 ms / Associate
   assert.equal(drafted[2].knockout, "degree");
   assert.equal(drafted[2].manualOnly, true);
-  assert.match(drafted[2].draft, /B\.Sc\. in Computer Engineering/);
+  assert.equal(drafted[2].draft, "B.Sc. in Computer Engineering, Alexandria University");
 
   // Visa and salary MUST NEVER fabricate answers
-  assert.equal(drafted[3].knockout, "visa");
-  assert.equal(drafted[3].manualOnly, true);
   assert.equal(drafted[3].draft, "");
   assert.equal(drafted[3].needsUserInput, true);
-
-  assert.equal(drafted[4].knockout, "salary");
   assert.equal(drafted[4].draft, "");
   assert.equal(drafted[4].needsUserInput, true);
 
-  // Motivation uses cover letter
+  // Motivation checked BEFORE generic bullet matching (so "for" never hijacks cover letter)
   assert.match(drafted[5].draft, /excited to join Acme/);
   assert.equal(drafted[5].source, "Active cover letter");
 
-  // Unmatched leaves draft empty
+  // Whole-token + stopword filtering avoids matching "are"/"and"
   assert.equal(drafted[6].draft, "");
   assert.equal(drafted[6].needsUserInput, true);
+  assert.equal(drafted[7].draft, "");
+  assert.equal(drafted[7].needsUserInput, true);
 
-  // Missing degree line leaves draft empty and asks for user input
+  // Unheld skill years question stays empty
+  assert.equal(drafted[8].draft, "");
+  assert.equal(drafted[8].needsUserInput, true);
+
+  // Generic years question (no topic tokens) may surface total-years line with needsUserInput: true
+  assert.match(drafted[9].draft, /3 years/);
+  assert.equal(drafted[9].needsUserInput, true);
+
+  // Valid 2-char skill tokens (Go, CI) match accurately
+  assert.match(drafted[10].draft, /Go and CI/);
+
+  // Missing Education section with false-positive tokens ("Boston, MA", "380 ms", "Associate") stays empty
   const noEdu = draftFormAnswers(
     [{ id: "d1", label: "Highest degree completed", fieldKind: "text", required: true }],
-    { resumeText: "- Built REST APIs.", coverLetter: "", vaultItems: [] },
+    {
+      resumeText: "Boston, MA | user@example.com\nAssociate Software Engineer\n- Cut latency from 380 ms.",
+      coverLetter: "",
+      vaultItems: [],
+    },
   );
   assert.equal(noEdu[0].draft, "");
   assert.equal(noEdu[0].needsUserInput, true);
+});
 
-  // App.tsx must lazy-load FormHelperPanel and gate it on isExtension()
+test("Task V2.2-2: FormHelperPanel SSR keeps persistent aria-live region, warn knockout chips, and no roleTitle prop", async () => {
   const appSrc = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
   assert.match(appSrc, /const\s+FormHelperPanel\s*=\s*lazy\(\(\)\s*=>/);
   assert.match(appSrc, /isExtension\(\)\s*&&/);
+  const formMount = appSrc.match(/<FormHelperPanel[\s\S]*?\/>/)?.[0] ?? "";
+  assert.ok(formMount, "FormHelperPanel JSX mount should exist in App.tsx");
+  assert.equal(formMount.includes("roleTitle"), false, "remove unused roleTitle prop from FormHelperPanel mount");
 
-  // SSR render FormHelperPanel with initialScanResult
+  const helperSrc = fs.readFileSync(path.resolve("src/components/FormHelperPanel.tsx"), "utf-8");
+  assert.equal(helperSrc.includes("roleTitle"), false, "remove unused roleTitle prop from FormHelperPanel");
+
+  const resumeText = [
+    "# Omar Example",
+    "## Experience",
+    "- Built FastAPI services handling 12k req/s with Redis caching for 3 years.",
+    "## Education",
+    "B.Sc. in Computer Engineering, Alexandria University",
+  ].join("\n");
+  const vaultItems = [
+    {
+      id: 1,
+      title: "FastAPI scaling",
+      story: "Led a FastAPI and Redis read-through cache rollout that cut p95 latency by 42%.",
+      skills: ["FastAPI", "Redis"],
+      source_app_id: null,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    },
+  ];
+  const questions = [
+    { id: "q1", label: "Describe your FastAPI scaling work", fieldKind: "text", required: true },
+    { id: "q2", label: "How many years of experience do you have?", fieldKind: "text", required: true },
+    { id: "q3", label: "Highest degree completed", fieldKind: "select", required: true },
+    { id: "q4", label: "Will you require visa sponsorship?", fieldKind: "choice", required: true },
+    { id: "q5", label: "What are your salary expectations?", fieldKind: "text", required: true },
+  ];
+
   const vite = await createServer({
     root: path.resolve("."),
     logLevel: "silent",
@@ -3174,11 +3262,16 @@ test("Task V2.2-2: classifyKnockoutQuestion, draftFormAnswers, and FormHelperPan
   });
   try {
     const { FormHelperPanel } = await vite.ssrLoadModule("/src/components/FormHelperPanel.tsx");
+
+    // Persistent sr-only aria-live region exists even BEFORE scanning
+    const emptyHtml = renderToStaticMarkup(React.createElement(FormHelperPanel, { resumeText }));
+    assert.ok(emptyHtml.includes('role="status"'), "persistent status region must mount initially");
+    assert.ok(emptyHtml.includes('aria-live="polite"'), "persistent aria-live region must mount initially");
+
     const html = renderToStaticMarkup(
       React.createElement(FormHelperPanel, {
         resumeText,
-        coverLetter,
-        roleTitle: "Backend Engineer",
+        coverLetter: "",
         initialVaultItems: vaultItems,
         initialScanResult: {
           ok: true,
@@ -3197,6 +3290,8 @@ test("Task V2.2-2: classifyKnockoutQuestion, draftFormAnswers, and FormHelperPan
     assert.ok(html.includes("Manual selection"));
     assert.ok(html.includes("Copy draft"));
     assert.ok(html.includes('aria-label="Copy draft for Describe your FastAPI scaling work"'));
+    assert.ok(html.includes("bg-warn-tint"), "knockout chips should use warn tint, not ok tint");
+    assert.equal(html.includes("bg-ok-tint"), false, "knockout chips must not use ok green tint");
     assert.equal(html.includes("\u2014"), false);
     assert.equal(html.includes(" \u2013 "), false);
     assertCleanProse(html, "FormHelperPanel SSR");

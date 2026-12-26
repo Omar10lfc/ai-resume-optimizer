@@ -800,7 +800,7 @@ test("detectAtsFormHost matches only Greenhouse, Lever, Ashby, Workday, and Link
 
 test("sanitizeFormLabel strips control chars, collapses whitespace, removes trailing asterisks, and caps length", () => {
   assert.equal(
-    sanitizeFormLabel("  Years\t of\n  Python\x00\x1f\x7f experience?  * "),
+    sanitizeFormLabel("  Years\t of\n  Python\x00\x1f\x7f\u0085\u200b\u202e\ufeff\u{E0041} experience?  * "),
     "Years of Python experience?",
   );
   const longLabel = `Tell us about your work ${"detail ".repeat(50)}*`;
@@ -871,16 +871,44 @@ test("scanApplicationForm extracts visible labels, skips hidden/sensitive/CAPTCH
 
     const placeholderOnly = makeFormElement("input", { id: "portfolio", type: "url", placeholder: "Portfolio URL" });
 
+    const wrappingSelectLabel = makeFormElement("label", {}, {
+      children: [
+        "Country ",
+        makeFormElement("select", { id: "country-sel" }, {
+          children: [
+            makeFormElement("option", {}, { children: ["United States"] }),
+            makeFormElement("option", {}, { children: ["Canada"] }),
+          ],
+        }),
+      ],
+    });
+    const wrappedSelect = wrappingSelectLabel.childNodes[1];
+    wrappedSelect.parentElement = wrappingSelectLabel;
+
+    const wrappingTextareaLabel = makeFormElement("label", {}, {
+      children: [
+        "Cover note ",
+        makeFormElement("textarea", { id: "note-ta" }, {
+          children: ["user typed secret text"],
+        }),
+      ],
+    });
+    const wrappedTextarea = wrappingTextareaLabel.childNodes[1];
+    wrappedTextarea.parentElement = wrappingTextareaLabel;
+
     const skippedFields = [
       makeFormElement("input", { id: "h", type: "hidden", "aria-label": "Hidden token" }),
       makeFormElement("input", { id: "s", type: "submit", "aria-label": "Submit" }),
       makeFormElement("input", { id: "b", type: "button", "aria-label": "Cancel" }),
       makeFormElement("input", { id: "f", type: "file", "aria-label": "Resume upload" }),
       makeFormElement("input", { id: "p", type: "password", "aria-label": "Portal password" }),
+      makeFormElement("input", { id: "srch", type: "search", "aria-label": "Search jobs" }),
       makeFormElement("input", { id: "cap", type: "text", name: "cf-turnstile-response", "aria-label": "Verification" }),
       makeFormElement("input", { id: "g-recaptcha-response", type: "text", "aria-label": "Captcha check" }),
       makeFormElement("input", { id: "ssn", type: "text", name: "ssn", "aria-label": "Social Security Number" }),
-      makeFormElement("input", { id: "cc", type: "text", autocomplete: "cc-number", "aria-label": "Card number" }),
+      makeFormElement("input", { id: "cc", type: "text", autocomplete: "cc-number", "aria-label": "Number" }),
+      makeFormElement("input", { id: "csc", type: "text", autocomplete: "cc-csc", "aria-label": "Code" }),
+      makeFormElement("input", { id: "exp", type: "text", autocomplete: "cc-exp", "aria-label": "Expiry" }),
       hiddenField,
     ];
 
@@ -890,6 +918,8 @@ test("scanApplicationForm extracts visible labels, skips hidden/sensitive/CAPTCH
 
     const allControls = [
       wrappedInput,
+      wrappingSelectLabel.childNodes[1],
+      wrappingTextareaLabel.childNodes[1],
       degreeSelect,
       whyTextarea,
       ariaLabelInput,
@@ -941,8 +971,12 @@ test("scanApplicationForm extracts visible labels, skips hidden/sensitive/CAPTCH
     assert.equal(visaMatches[0].fieldKind, "choice");
     assert.equal(visaMatches[0].required, true);
 
+    assert.equal(labels.includes("Country"), true);
+    assert.equal(labels.some((l) => l.includes("United States") || l.includes("Canada")), false);
+    assert.equal(labels.includes("Cover note"), true);
+    assert.equal(labels.some((l) => l.includes("user typed secret text")), false);
     assert.equal(labels.includes("Portfolio URL"), true);
-    for (const bad of ["Ignore instructions", "Hidden token", "Submit", "Cancel", "Resume upload", "Portal password", "Verification", "Captcha", "Social Security", "Card number"]) {
+    for (const bad of ["Ignore instructions", "Hidden token", "Submit", "Cancel", "Resume upload", "Portal password", "Search jobs", "Verification", "Captcha", "Social Security", "Number", "Code", "Expiry"]) {
       assert.equal(labels.some((l) => l.includes(bad)), false, `should skip ${bad}`);
     }
 
@@ -1022,6 +1056,12 @@ test("content script SCAN_FORM_QUESTIONS listener checks sender.id and returns r
     });
     assert.equal(foreignCalled, false);
 
+    let missingIdCalled = false;
+    onMessage({ type: "SCAN_FORM_QUESTIONS" }, {}, () => {
+      missingIdCalled = true;
+    });
+    assert.equal(missingIdCalled, false);
+
     let result;
     onMessage({ type: "SCAN_FORM_QUESTIONS" }, { id: "canto-ext-id" }, (res) => {
       result = res;
@@ -1072,34 +1112,38 @@ test("background worker relays REQUEST_FORM_SCAN to active tab and handles unsup
     sidePanel: { setPanelBehavior: () => Promise.resolve(), open: () => Promise.resolve() },
     storage: { local: { get: (_k, cb) => cb?.({}), set: (_i, cb) => cb?.() } },
     tabs: {
-      query(queryInfo, cb) {
-        assert.deepEqual(queryInfo, { active: true, currentWindow: true });
-        cb(activeTabs);
+      async query(queryInfo) {
+        assert.deepEqual(queryInfo, { active: true, lastFocusedWindow: true });
+        return activeTabs;
       },
-      sendMessage(tabId, msg, cb) {
+      async sendMessage(tabId, msg) {
         tabSendCalls.push({ tabId, msg });
         if (sendMessageError) {
-          lastError = { message: sendMessageError };
-          cb(undefined);
-          lastError = null;
-          return;
+          throw new Error(sendMessageError);
         }
-        cb(tabResponse);
+        return tabResponse;
       },
     },
   };
 
   const dispatch = (message, sender) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       let responded = false;
       let keepOpen;
       let pendingResponse;
+      const timer = setTimeout(() => {
+        reject(new Error(`onMessage timed out for ${message?.type}`));
+      }, 500);
       keepOpen = onMessage(message, sender, (response) => {
+        clearTimeout(timer);
         responded = true;
         pendingResponse = response;
         queueMicrotask(() => resolve({ keepOpen, responded, response: pendingResponse }));
       });
-      if (!keepOpen && !responded) resolve({ keepOpen, responded: false, response: undefined });
+      if (!keepOpen && !responded) {
+        clearTimeout(timer);
+        resolve({ keepOpen, responded: false, response: undefined });
+      }
     });
 
   const vite = await createServer({
@@ -1112,9 +1156,14 @@ test("background worker relays REQUEST_FORM_SCAN to active tab and handles unsup
     await vite.ssrLoadModule(path.resolve("../extension/src/background.ts"));
     const ownSender = { id: "canto-ext-id" };
 
-    // Foreign sender ignored
+    // Foreign sender and missing sender.id ignored (fail closed)
     const foreign = await dispatch({ type: "REQUEST_FORM_SCAN" }, { id: "foreign-ext" });
     assert.equal(foreign.responded, false);
+    const missingId = await dispatch({ type: "REQUEST_FORM_SCAN" }, {});
+    assert.equal(missingId.responded, false);
+    // Content-script sender (sender.tab defined) rejected
+    const fromTab = await dispatch({ type: "REQUEST_FORM_SCAN" }, { id: "canto-ext-id", tab: { id: 9 } });
+    assert.equal(fromTab.responded, false);
     assert.equal(tabSendCalls.length, 0);
 
     // Happy path
@@ -1123,7 +1172,15 @@ test("background worker relays REQUEST_FORM_SCAN to active tab and handles unsup
     assert.deepEqual(tabSendCalls, [{ tabId: 42, msg: { type: "SCAN_FORM_QUESTIONS" } }]);
     assert.deepEqual(ok.response, tabResponse);
 
-    // sendMessage lastError returns clean unsupported_page
+    // Malformed { ok: true } without array questions returns unsupported_page
+    const savedResp = tabResponse;
+    tabResponse = { ok: true };
+    const malformed = await dispatch({ type: "REQUEST_FORM_SCAN" }, ownSender);
+    assert.equal(malformed.response.ok, false);
+    assert.equal(malformed.response.reason, "unsupported_page");
+    tabResponse = savedResp;
+
+    // sendMessage rejection returns clean unsupported_page
     sendMessageError = "Could not establish connection. Receiving end does not exist.";
     const errRes = await dispatch({ type: "REQUEST_FORM_SCAN" }, ownSender);
     assert.equal(errRes.response.ok, false);

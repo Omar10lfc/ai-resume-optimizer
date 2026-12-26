@@ -64,10 +64,7 @@ ApplicationStatusFilter = Literal[
 StoryLens = Literal["", "success", "failure", "leadership"]
 PaperSize = Literal["letter", "a4"]
 LatexTemplate = Literal["jake", "r3sume-modern", "r3sume-classic"]
-GapImportance = Literal["critical", "high", "meaningful", "preferred"]
-GapEvidenceTier = Literal["stated", "structural", "inferred"]
 RemotePreference = Literal["any", "remote_only", "hybrid_ok", "onsite_ok"]
-TriageFlagKind = Literal["no_sponsorship", "geo_mismatch", "blacklist_match"]
 
 
 class TriagePreferencesModel(BaseModel):

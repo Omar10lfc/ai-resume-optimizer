@@ -125,11 +125,15 @@ def extract_role_and_company(job_text: str | None) -> tuple[str, str]:
     for ln in lines:
         m_role = re.match(r"^(?:job\s*title|role|position)\s*:\s*(.+)$", ln, re.IGNORECASE)
         if m_role and not role:
-            role = m_role.group(1).strip()
+            cand = m_role.group(1).strip()
+            if not _looks_like_prose(cand) and len(cand.split()) <= 8:
+                role = cand
             continue
         m_comp = re.match(r"^(?:company|organization|employer)\s*:\s*(.+)$", ln, re.IGNORECASE)
         if m_comp and not company:
-            company = m_comp.group(1).strip()
+            cand = m_comp.group(1).strip()
+            if not _looks_like_prose(cand) and len(cand.split()) <= 6:
+                company = cand
     if role or company:
         return role, company
 
@@ -260,6 +264,8 @@ class RenderEngine(Protocol):
         theme: str = "",
         target_pages: int = 1,
         filename: str = "Optimized_Resume.pdf",
+        paper_size: str = DEFAULT_PAPER_SIZE,
+        latex_template: str = DEFAULT_LATEX_TEMPLATE,
     ) -> Optional[EngineRender]:
         ...
 
@@ -271,6 +277,8 @@ class RenderEngine(Protocol):
         theme: str = "",
         target_pages: int = 1,
         filename: str = "Optimized_Resume.pdf",
+        paper_size: str = DEFAULT_PAPER_SIZE,
+        latex_template: str = DEFAULT_LATEX_TEMPLATE,
     ) -> Optional[EngineRender]:
         ...
 

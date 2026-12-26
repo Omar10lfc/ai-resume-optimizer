@@ -54,17 +54,18 @@ export interface DraftAnswerContext {
   resumeText: string;
   coverLetter?: string;
   vaultItems?: ProofItem[];
-  roleTitle?: string;
 }
 
 const VISA_RE =
-  /\b(?:visa|sponsorship|sponsor|work\s+authori[sz]ation|authori[sz]ed\s+to\s+work|legally\s+eligible|citizenship|right\s+to\s+work|immigration|h-?1b|opt|cpt|green\s+card)\b/i;
+  /\b(?:visa|sponsorship|sponsor|work\s+authori[sz]ation|authori[sz]ed\s+to\s+work|legally\s+eligible|citizenship|right\s+to\s+work|immigration|h-?1b|green\s+card|(?:f-?1|stem)\s+(?:opt|cpt))\b/i;
+
+const VISA_ACRONYM_RE = /\b(?:OPT|CPT)\b/;
 
 const SALARY_RE =
   /\b(?:salary|compensation|pay\s+(?:range|expectation)|expected\s+pay|desired\s+pay|hourly\s+rate|total\s+comp|base\s+pay|wage|ote|remuneration)\b/i;
 
 const DEGREE_RE =
-  /\b(?:degree|bachelor|master|phd|doctorate|diploma|gpa|university|college|education|graduat(?:e|ion)|major)\b/i;
+  /\b(?:degree|bachelor|master|phd|doctorate|diploma|gpa|university|college|education|graduat(?:e|ion)|(?:academic|college|university)\s+major|field\s+of\s+study)\b/i;
 
 const YEARS_RE =
   /\b(?:years?\s+of\s+(?:experience|exp)|how\s+many\s+years|\byoe\b|years?\s+(?:working|building|leading|managing|with))\b/i;
@@ -72,22 +73,32 @@ const YEARS_RE =
 const MOTIVATION_RE =
   /\b(?:why\s+(?:do\s+you\s+want|are\s+you\s+interested|join|apply|us|this\s+role)|cover\s+letter|interest(?:ed)?\s+in|what\s+excites|about\s+yourself|additional\s+information|anything\s+else)\b/i;
 
-const DEGREE_LINE_RE =
-  /\b(?:b\.?\s?sc?\.?|b\.?\s?a\.?|m\.?\s?sc?\.?|m\.?\s?a\.?|ph\.?\s?d\.?|bachelor|master|doctorate|associate|diploma|university|college|institute)\b/i;
+// Case-sensitive fallback so ", MA" state codes and "380 ms" latency never match.
+const STRICT_DEGREE_LINE_RE =
+  /\b(?:B\.?\s?Sc?\.|B\.?\s?A\.|M\.?\s?Sc?\.|M\.?\s?A\.|Ph\.?\s?D\.|Bachelor(?:'s)?|Master(?:'s)?\s+(?:of|in)|Doctorate|University|College)\b/;
 
 const YEARS_COUNT_RE = /\b\d+\+?\s*years?\b/i;
 
+const ALLOWED_TWO_CHAR_SKILLS = new Set([
+  "go", "ai", "ml", "ui", "ux", "ts", "js", "qa", "ci", "cd", "db", "c#", "c+",
+]);
+
 const STOPWORDS = new Set([
+  "the", "and", "for", "are", "you", "how", "why", "can", "not", "any", "all",
+  "has", "had", "was", "our", "out", "who", "may", "one", "two", "use", "did",
+  "get", "got", "own", "now", "new", "its", "per", "via", "etc", "yes",
   "what", "when", "where", "which", "your", "with", "that", "this", "have",
   "from", "about", "tell", "describe", "share", "experience", "work", "years",
   "year", "many", "does", "will", "would", "could", "should", "please", "into",
   "more", "some", "most", "want", "join", "role", "company", "team", "here",
   "list", "give", "using", "used", "highest", "completed", "currently", "been",
+  "open", "start", "date", "preferred", "location", "relocation", "apply",
+  "applying", "position", "job", "candidate",
 ]);
 
 export function classifyKnockoutQuestion(label: string): KnockoutCategory | null {
   if (!label) return null;
-  if (VISA_RE.test(label)) return "visa";
+  if (VISA_RE.test(label) || VISA_ACRONYM_RE.test(label)) return "visa";
   if (SALARY_RE.test(label)) return "salary";
   if (DEGREE_RE.test(label)) return "degree";
   if (YEARS_RE.test(label)) return "years";
@@ -95,16 +106,24 @@ export function classifyKnockoutQuestion(label: string): KnockoutCategory | null
 }
 
 function tokenize(text: string): string[] {
-  const words = text.toLowerCase().match(/[a-z0-9+#.]{3,}/g) ?? [];
-  return words.filter((w) => !STOPWORDS.has(w));
+  const raw = text.toLowerCase().match(/[a-z0-9+#.]{2,}/g) ?? [];
+  const out: string[] = [];
+  for (const token of raw) {
+    const cleaned = token.replace(/^\.+|\.+$/g, "");
+    if (!cleaned || STOPWORDS.has(cleaned)) continue;
+    if (cleaned.length >= 3 || ALLOWED_TWO_CHAR_SKILLS.has(cleaned)) {
+      out.push(cleaned);
+    }
+  }
+  return out;
 }
 
 function overlapScore(queryTokens: Set<string>, candidateText: string): number {
   if (queryTokens.size === 0 || !candidateText) return 0;
-  const hay = candidateText.toLowerCase();
+  const candidateTokens = new Set(tokenize(candidateText));
   let score = 0;
   for (const token of queryTokens) {
-    if (hay.includes(token)) score += 1;
+    if (candidateTokens.has(token)) score += 1;
   }
   return score;
 }
@@ -115,19 +134,46 @@ function clipText(text: string, maxChars: number): string {
   return `${clean.slice(0, maxChars - 3).trimEnd()}...`;
 }
 
+function isEducationHeading(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (/^#+\s*education\b/i.test(trimmed)) return true;
+  return /^education\s*:?$/i.test(trimmed);
+}
+
+function isAnyHeading(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  return /^#+\s+/.test(trimmed);
+}
+
 function findEducationLine(resumeText: string): string {
   const lines = resumeText.split(/\r?\n/);
+
+  // Pass 1: Strictly inspect an explicit Education section when present.
+  let hasEducationSection = false;
   let inEducation = false;
   for (const raw of lines) {
-    const trimmed = raw.trim().replace(/^[-*\u2022]\s+/, "");
+    const trimmed = raw.trim();
     if (!trimmed) continue;
-    if (/^#+\s*/.test(trimmed)) {
-      const heading = trimmed.replace(/^#+\s*/, "").toLowerCase();
-      inEducation = heading.includes("education");
+    if (isEducationHeading(trimmed)) {
+      hasEducationSection = true;
+      inEducation = true;
       continue;
     }
-    if (inEducation) return clipText(trimmed, 240);
-    if (DEGREE_LINE_RE.test(trimmed)) return clipText(trimmed, 240);
+    if (inEducation && isAnyHeading(trimmed)) {
+      inEducation = false;
+      continue;
+    }
+    if (inEducation) {
+      return clipText(trimmed.replace(/^[-*\u2022]\s+/, ""), 240);
+    }
+  }
+  if (hasEducationSection) return "";
+
+  // Pass 2: Fall back to strict, case-aware credential patterns only without an Education heading.
+  for (const raw of lines) {
+    const line = raw.trim().replace(/^[-*\u2022]\s+/, "");
+    if (!line || isAnyHeading(raw)) continue;
+    if (STRICT_DEGREE_LINE_RE.test(line)) return clipText(line, 240);
   }
   return "";
 }
@@ -137,9 +183,12 @@ function extractResumeLines(resumeText: string): string[] {
   let inEducation = false;
   for (const raw of resumeText.split(/\r?\n/)) {
     const rawTrimmed = raw.trim();
-    if (/^#+\s*/.test(rawTrimmed)) {
-      const heading = rawTrimmed.replace(/^#+\s*/, "").toLowerCase();
-      inEducation = heading.includes("education");
+    if (isEducationHeading(rawTrimmed)) {
+      inEducation = true;
+      continue;
+    }
+    if (isAnyHeading(rawTrimmed)) {
+      inEducation = false;
       continue;
     }
     if (inEducation) continue;
@@ -168,7 +217,7 @@ function findBestResumeLine(
   tokens: Set<string>,
   lines: string[],
   preferYearsCount: boolean,
-): string {
+): { line: string; fallback: boolean } {
   let best = "";
   let bestScore = 0;
   for (const line of lines) {
@@ -181,12 +230,13 @@ function findBestResumeLine(
       best = line;
     }
   }
-  if (bestScore > 0) return clipText(best, 500);
-  if (preferYearsCount) {
+  if (bestScore > 0) return { line: clipText(best, 500), fallback: false };
+  // Only fall back to total-years line when the question names no specific skill/topic.
+  if (preferYearsCount && tokens.size === 0) {
     const yearLine = lines.find((line) => YEARS_COUNT_RE.test(line));
-    if (yearLine) return clipText(yearLine, 500);
+    if (yearLine) return { line: clipText(yearLine, 500), fallback: true };
   }
-  return "";
+  return { line: "", fallback: false };
 }
 
 function excerptCoverLetter(coverLetter: string): string {
@@ -262,6 +312,21 @@ export function draftFormAnswers(
       };
     }
 
+    if (MOTIVATION_RE.test(q.label)) {
+      const letterDraft = excerptCoverLetter(coverLetter);
+      if (letterDraft) {
+        return {
+          ...q,
+          knockout,
+          draft: letterDraft,
+          source: "Active cover letter",
+          needsUserInput: false,
+          manualOnly,
+          guidance: `Drafted from your active cover letter. Review for tone before pasting.${manualHint}`,
+        };
+      }
+    }
+
     const tokens = new Set(tokenize(q.label));
     const preferYears = knockout === "years";
 
@@ -283,12 +348,12 @@ export function draftFormAnswers(
     }
 
     const resumeHit = findBestResumeLine(tokens, resumeLines, preferYears);
-    if (resumeHit) {
-      const needsConfirm = preferYears && !YEARS_COUNT_RE.test(resumeHit);
+    if (resumeHit.line) {
+      const needsConfirm = resumeHit.fallback || (preferYears && !YEARS_COUNT_RE.test(resumeHit.line));
       return {
         ...q,
         knockout,
-        draft: resumeHit,
+        draft: resumeHit.line,
         source: "Active resume",
         needsUserInput: needsConfirm,
         manualOnly,
@@ -296,21 +361,6 @@ export function draftFormAnswers(
           ? `Confirm your exact year count before pasting.${manualHint}`
           : `Grounded in your active resume.${manualHint}`,
       };
-    }
-
-    if (MOTIVATION_RE.test(q.label)) {
-      const letterDraft = excerptCoverLetter(coverLetter);
-      if (letterDraft) {
-        return {
-          ...q,
-          knockout,
-          draft: letterDraft,
-          source: "Active cover letter",
-          needsUserInput: false,
-          manualOnly,
-          guidance: `Drafted from your active cover letter. Review for tone before pasting.${manualHint}`,
-        };
-      }
     }
 
     return {

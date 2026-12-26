@@ -239,7 +239,7 @@ if (document.body) {
 
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (sender?.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return;
+    if (!chrome.runtime.id || sender?.id !== chrome.runtime.id) return;
     if (!message || typeof message !== "object") return;
     if ((message as { type?: unknown }).type !== "SCAN_FORM_QUESTIONS") return;
     sendResponse(scanApplicationForm());
