@@ -88,6 +88,14 @@ export const SettingsModal: FC<SettingsModalProps> = ({
   );
 };
 
+const SETTINGS_TABS = [
+  { id: "connection", label: "Connection" },
+  { id: "preferences", label: "Export & fit" },
+  { id: "data", label: "Data" },
+] as const;
+
+type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
+
 const SettingsDialog: FC<{
   onClose: () => void;
   onSettingsSaved?: () => void;
@@ -142,10 +150,12 @@ const SettingsDialog: FC<{
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pointerInteractionRef = useRef(false);
   const unmountedRef = useRef(false);
   const licenseKeyRef = useRef("");
@@ -404,6 +414,18 @@ const SettingsDialog: FC<{
     }
   };
 
+  const handleSettingsTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === "ArrowRight") nextIndex = (index + 1) % SETTINGS_TABS.length;
+    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+    else if (e.key === "Home") nextIndex = 0;
+    else if (e.key === "End") nextIndex = SETTINGS_TABS.length - 1;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    setSettingsTab(SETTINGS_TABS[nextIndex].id);
+    tabRefs.current[nextIndex]?.focus();
+  };
+
   const isStateless = storageMode === "stateless";
 
   const handleExportBackup = async () => {
@@ -482,6 +504,7 @@ const SettingsDialog: FC<{
         return;
       }
       setDeleteAllDone(true);
+      setDeleteAllText("");
       onServerDataDeleted?.();
     } catch {
       if (!unmountedRef.current) {
@@ -539,8 +562,49 @@ const SettingsDialog: FC<{
           </button>
         </div>
 
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          className="shrink-0 grid grid-cols-3 gap-1 px-5 pt-2.5 border-b border-line bg-surface"
+        >
+          {SETTINGS_TABS.map((tab, idx) => {
+            const isSelected = settingsTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                id={`settings-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`settings-panel-${tab.id}`}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setSettingsTab(tab.id)}
+                onKeyDown={(e) => handleSettingsTabKeyDown(e, idx)}
+                className={`min-h-9 px-2 pb-2 text-[13px] whitespace-nowrap border-b-2 cursor-pointer transition-colors duration-150 motion-reduce:transition-none ${
+                  isSelected
+                    ? "border-accent text-accent font-semibold"
+                    : "border-transparent text-ink-2 font-medium hover:text-ink"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
         <form onSubmit={handleSave} className="flex flex-col flex-1 min-h-0">
-          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+            <div
+              id="settings-panel-connection"
+              role="tabpanel"
+              aria-labelledby="settings-tab-connection"
+              tabIndex={0}
+              hidden={settingsTab !== "connection"}
+              className="space-y-4"
+            >
             <div>
               <label htmlFor="settings-backend-url" className="field-label flex items-center gap-1.5">
                 <Globe weight="bold" className="w-3.5 h-3.5 text-accent" />
@@ -775,7 +839,53 @@ const SettingsDialog: FC<{
               </div>
             </div>
 
-            <div className="pt-3 border-t border-line space-y-3">
+            <div className="pt-3 border-t border-line">
+              <span className="field-label flex items-center gap-1.5">
+                <Shield weight="bold" className="w-3.5 h-3.5 text-ok" />
+                Backend Basic Auth (if the server enables it)
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="settings-auth-user" className="sr-only">
+                    Basic Auth username
+                  </label>
+                  <input
+                    id="settings-auth-user"
+                    type="text"
+                    autoComplete="off"
+                    value={settings.appAuthUser}
+                    onChange={(e) => setSettings({ ...settings, appAuthUser: e.target.value })}
+                    placeholder="Username"
+                    className="input input-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-auth-pass" className="sr-only">
+                    Basic Auth password
+                  </label>
+                  <input
+                    id="settings-auth-pass"
+                    type="password"
+                    autoComplete="new-password"
+                    value={settings.appAuthPass}
+                    onChange={(e) => setSettings({ ...settings, appAuthPass: e.target.value })}
+                    placeholder="Password"
+                    className="input input-sm"
+                  />
+                </div>
+              </div>
+            </div>
+            </div>
+
+            <div
+              id="settings-panel-preferences"
+              role="tabpanel"
+              aria-labelledby="settings-tab-preferences"
+              tabIndex={0}
+              hidden={settingsTab !== "preferences"}
+              className="space-y-4"
+            >
+            <div className="space-y-3">
               <div>
                 <label htmlFor="settings-paper-size" className="field-label">
                   Export paper size
@@ -919,67 +1029,18 @@ const SettingsDialog: FC<{
                 </p>
               </div>
             </fieldset>
-
-            <div className="pt-3 border-t border-line">
-              <span className="field-label flex items-center gap-1.5">
-                <Shield weight="bold" className="w-3.5 h-3.5 text-ok" />
-                Backend Basic Auth (if the server enables it)
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label htmlFor="settings-auth-user" className="sr-only">
-                    Basic Auth username
-                  </label>
-                  <input
-                    id="settings-auth-user"
-                    type="text"
-                    autoComplete="off"
-                    value={settings.appAuthUser}
-                    onChange={(e) => setSettings({ ...settings, appAuthUser: e.target.value })}
-                    placeholder="Username"
-                    className="input input-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="settings-auth-pass" className="sr-only">
-                    Basic Auth password
-                  </label>
-                  <input
-                    id="settings-auth-pass"
-                    type="password"
-                    autoComplete="new-password"
-                    value={settings.appAuthPass}
-                    onChange={(e) => setSettings({ ...settings, appAuthPass: e.target.value })}
-                    placeholder="Password"
-                    className="input input-sm"
-                  />
-                </div>
-              </div>
             </div>
 
-            {/* Health check feedback */}
-            <div aria-live="polite">
-              {testResult && (
-                <div
-                  className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${testResult.ok
-                    ? "bg-ok-tint border-ok/30 text-ok"
-                    : "bg-danger-tint border-danger/30 text-danger"
-                    }`}
-                >
-                  {testResult.ok ? (
-                    <Check weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                  ) : (
-                    <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                  )}
-                  <span className="min-w-0 break-words [overflow-wrap:anywhere] leading-relaxed">
-                    {testResult.message}
-                  </span>
-                </div>
-              )}
-            </div>
-
+            <div
+              id="settings-panel-data"
+              role="tabpanel"
+              aria-labelledby="settings-tab-data"
+              tabIndex={0}
+              hidden={settingsTab !== "data"}
+              className="space-y-4"
+            >
             {/* Danger zone: local browser / extension data */}
-            <div className="pt-3 border-t border-line">
+            <div>
               <span className="field-label flex items-center gap-1.5">
                 <WarningCircle weight="bold" className="w-3.5 h-3.5 text-danger" />
                 Local workspace data
@@ -1095,7 +1156,13 @@ const SettingsDialog: FC<{
                 <input
                   type="text"
                   value={deleteAllText}
-                  onChange={(e) => setDeleteAllText(e.target.value)}
+                  onChange={(e) => {
+                    setDeleteAllText(e.target.value);
+                    if (deleteAllError) setDeleteAllError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.preventDefault();
+                  }}
                   placeholder="Type DELETE ALL to confirm"
                   className="input input-sm sm:max-w-[260px]"
                   aria-label="Type DELETE ALL to confirm"
@@ -1122,6 +1189,28 @@ const SettingsDialog: FC<{
                 </p>
               )}
             </div>
+            </div>
+          </div>
+
+          {/* Health check feedback pinned above footer so visible on every tab */}
+          <div aria-live="polite" className={testResult ? "shrink-0 px-5 py-2.5 border-t border-line bg-inset/40" : "sr-only"}>
+            {testResult && (
+              <div
+                className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${testResult.ok
+                  ? "bg-ok-tint border-ok/30 text-ok"
+                  : "bg-danger-tint border-danger/30 text-danger"
+                  }`}
+              >
+                {testResult.ok ? (
+                  <Check weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <span className="min-w-0 break-words [overflow-wrap:anywhere] leading-relaxed">
+                  {testResult.message}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Actions */}

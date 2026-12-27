@@ -39,7 +39,7 @@ You need a running Canto backend (local or hosted) and your own model provider o
 ## Assets
 - `promo-tile.png` (440 x 280): Canto store tile.
 - `screenshot-1.png` (1280 x 800): Canto Craft workspace view with demo data.
-- `screenshot-2.png` (1280 x 800): Canto settings dialog showing backend server URL, model provider selector, API key, license key, export paper size, and connection test.
+- `screenshot-2.png` (1280 x 800): Canto settings dialog showing Connection, Export & fit, and Data tabs with backend server URL, model provider selector, API key, Polar license key, and connection test.
 
 ## Store dashboard URLs
 - Homepage URL: https://canto-app.pages.dev/

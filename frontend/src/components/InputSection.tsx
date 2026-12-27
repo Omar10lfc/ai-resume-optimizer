@@ -105,6 +105,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
   setTargetPages,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editResumeBtnRef = useRef<HTMLButtonElement>(null);
+  const doneResumeBtnRef = useRef<HTMLButtonElement>(null);
   const [dragActive, setDragActive] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const locked = disabled || isProcessing;
@@ -163,6 +165,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
       : urlLooksValid && !urlImportBlocked;
   const isResumeReady =
     resumeMode === "upload" ? resumeFile !== null : trimmedResumeLen > 50;
+  const [resumeCollapsed, setResumeCollapsed] = useState<boolean>(() => isResumeReady);
   const canSubmit = isJobReady && isResumeReady && !locked;
   const canSaveForLater =
     jobMode === "text" &&
@@ -189,6 +192,11 @@ export const InputSection: React.FC<InputSectionProps> = ({
   ];
 
   const showWritingOptions = Boolean(setUserNotes || setResumeTheme || setTargetPages);
+  const showCompactResumeBar = isResumeReady && resumeCollapsed;
+  const compactResumeDetail =
+    resumeMode === "upload" && resumeFile
+      ? resumeFile.name
+      : plural(wordCount(resumeText), "word");
   const notesCharLimit = limits?.notes_chars ?? 4000;
   const activeThemeLabel =
     THEME_OPTIONS.find((t) => t.id === resumeTheme)?.label ?? "Classic";
@@ -222,8 +230,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
       )}
 
       {jobMeta && (
-        <div className="mb-4 px-3.5 py-3 rounded-lg2 bg-accent-tint border border-accent/25 animate-in">
-          <div className="flex items-center justify-between gap-2 mb-2.5">
+        <div className="mb-3 px-3 py-2.5 rounded-lg2 bg-accent-tint border border-accent/25 animate-in">
+          <div className="flex items-center justify-between gap-2 mb-2">
             <span className="flex items-center gap-1.5 text-2xs font-semibold text-accent min-w-0">
               <Briefcase weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">
@@ -237,12 +245,12 @@ export const InputSection: React.FC<InputSectionProps> = ({
               onClick={() => setJobMeta(null)}
               disabled={locked}
               aria-label="Clear detected job title and company"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-sm2 text-accent hover:bg-raised/60 press-scale cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-sm2 text-accent hover:bg-raised/60 press-scale cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <X weight="bold" className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             <div className="min-w-0">
               <label htmlFor="clipped-job-title" className="field-label">
                 Job title
@@ -324,13 +332,13 @@ export const InputSection: React.FC<InputSectionProps> = ({
               </label>
               <textarea
                 id="job-description-textarea"
-                rows={9}
+                rows={5}
                 value={jobText}
                 onChange={(e) => setJobText(e.target.value)}
                 placeholder="Paste the full job posting here (requirements, responsibilities, tech stack)..."
                 disabled={locked}
                 maxLength={limits?.job_chars ?? 6000}
-                className="input font-sans resize-y min-h-[12.5rem]"
+                className="input font-sans resize-y min-h-[7.5rem] md:min-h-[12.5rem]"
                 aria-describedby="job-wordcount job-limit"
               />
               <div className="flex justify-between items-center mt-1.5 text-2xs text-ink-3 font-sans tabular-nums">
@@ -399,18 +407,62 @@ export const InputSection: React.FC<InputSectionProps> = ({
           )}
         </section>
 
-        {/* 2. Resume card */}
-        <section className="panel p-4 flex flex-col" aria-label="Resume input">
+        {/* 2. Resume card (collapses to a compact bar on narrow side panels when ready) */}
+        {showCompactResumeBar && (
+          <div className="md:hidden px-3.5 py-2.5 rounded-lg2 bg-surface border border-line flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle weight="fill" className="w-4 h-4 text-ok shrink-0" aria-hidden="true" />
+              <span className="text-xs font-semibold text-ink shrink-0">Baseline resume ready</span>
+              <span className="text-2xs text-ink-3 font-sans tabular-nums truncate">
+                {compactResumeDetail}
+              </span>
+            </div>
+            <button
+              ref={editResumeBtnRef}
+              type="button"
+              onClick={() => {
+                setResumeCollapsed(false);
+                window.requestAnimationFrame(() => doneResumeBtnRef.current?.focus());
+              }}
+              aria-expanded={false}
+              aria-controls="resume-input-panel"
+              className="btn btn-ghost btn-sm min-h-8 shrink-0"
+            >
+              Edit
+            </button>
+          </div>
+        )}
+        <section
+          id="resume-input-panel"
+          className={`panel p-4 flex-col ${showCompactResumeBar ? "hidden md:flex" : "flex"}`}
+          aria-label="Resume input"
+        >
           <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
             <div>
               <h2 className="text-sm font-semibold text-ink">Your resume</h2>
               <p className="text-2xs text-ink-3 mt-0.5">The honest baseline</p>
             </div>
-            <div
-              className="flex items-center p-0.5 rounded-md2 bg-inset border border-line shrink-0"
-              role="group"
-              aria-label="Resume input mode"
-            >
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isResumeReady && (
+                <button
+                  ref={doneResumeBtnRef}
+                  type="button"
+                  onClick={() => {
+                    setResumeCollapsed(true);
+                    window.requestAnimationFrame(() => editResumeBtnRef.current?.focus());
+                  }}
+                  aria-expanded={true}
+                  aria-controls="resume-input-panel"
+                  className="md:hidden btn btn-ghost btn-sm min-h-8 shrink-0"
+                >
+                  Done
+                </button>
+              )}
+              <div
+                className="flex items-center p-0.5 rounded-md2 bg-inset border border-line shrink-0"
+                role="group"
+                aria-label="Resume input mode"
+              >
               <button
                 type="button"
                 onClick={() => setResumeMode("upload")}
@@ -435,6 +487,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
                 <FileText weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
                 <span>Paste text</span>
               </button>
+            </div>
             </div>
           </div>
 
@@ -520,13 +573,13 @@ export const InputSection: React.FC<InputSectionProps> = ({
               </label>
               <textarea
                 id="resume-markdown-textarea"
-                rows={9}
+                rows={6}
                 value={resumeText}
                 onChange={(e) => setResumeText(e.target.value)}
                 placeholder="Paste your resume here (sections, bullets, skills, education)..."
                 disabled={locked}
                 maxLength={limits?.resume_chars ?? 12000}
-                className="input font-sans resize-y min-h-[12.5rem]"
+                className="input font-sans resize-y min-h-[8.5rem] md:min-h-[12.5rem]"
                 aria-describedby="resume-wordcount resume-limit"
               />
               <div className="flex justify-between items-center mt-1.5 text-2xs text-ink-3 font-sans tabular-nums">
@@ -554,7 +607,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
       </div>
 
       {/* Action row: readiness checklist, bookmark-first Save for later, and primary Step 1 CTA */}
-      <div className="panel p-4 mt-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="mt-3 pt-3 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="space-y-1 min-w-0">
           <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Ready to run">
             {readiness.map((r) => (
@@ -575,13 +628,13 @@ export const InputSection: React.FC<InputSectionProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
           {onSaveForLater && (
             <button
               type="button"
               onClick={onSaveForLater}
               disabled={!canSaveForLater}
-              className="btn btn-secondary min-h-9"
+              className="btn btn-secondary min-h-10 shrink-0"
             >
               <BookmarkSimple weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{isSavingBookmark ? "Saving..." : "Save for later"}</span>
@@ -591,7 +644,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
             type="button"
             onClick={onAnalyze}
             disabled={!canSubmit}
-            className="btn btn-primary min-h-10"
+            className="btn btn-primary min-h-10 flex-1 sm:flex-initial justify-center"
           >
             {isProcessing ? (
               <>

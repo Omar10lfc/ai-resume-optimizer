@@ -215,10 +215,10 @@ export const Header: FC<HeaderProps> = ({
 
   return (
     <header className="w-full border-b border-line bg-surface/85 backdrop-blur-md sticky top-0 z-40">
-      <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 min-h-14 py-2 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 md:gap-3">
+      <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 min-h-12 md:min-h-14 py-1.5 md:py-2 flex flex-wrap md:flex-nowrap items-center justify-between gap-1.5 md:gap-3">
         {/* Brand lockup */}
         <div className="flex items-center gap-2 min-w-0 shrink-0 order-1 md:flex-1">
-          <CantoMark size={24} />
+          <CantoMark size={22} />
           <span className="canto-wordmark">Canto</span>
         </div>
 
@@ -227,9 +227,9 @@ export const Header: FC<HeaderProps> = ({
           <div
             role="tablist"
             aria-label="Workspace spaces"
-            className="relative grid grid-cols-3 p-1 rounded-md2 bg-inset border border-line"
+            className="relative grid grid-cols-3 p-0.5 md:p-1 rounded-md2 bg-inset border border-line"
           >
-            <div aria-hidden="true" className="pointer-events-none absolute inset-1">
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0.5 md:inset-1">
               <div
                 className={`h-full w-1/3 rounded-sm2 bg-raised shadow-card border border-line/60 ${
                   transitionMode === "pointer"
@@ -257,7 +257,7 @@ export const Header: FC<HeaderProps> = ({
                   tabIndex={isActive ? 0 : -1}
                   onClick={() => selectSpace(space.id, "pointer")}
                   onKeyDown={(e) => handleTabKeyDown(e, index)}
-                  className={`relative z-10 min-h-9 px-2 sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-sm2 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
+                  className={`relative z-10 min-h-8 md:min-h-9 px-2 sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-sm2 text-[12.5px] sm:text-[13px] font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none cursor-pointer ${
                     isActive ? "text-ink" : "text-ink-2 hover:text-ink"
                   }`}
                 >
@@ -286,7 +286,7 @@ export const Header: FC<HeaderProps> = ({
               aria-expanded={themeOpen && !themeClosing}
               aria-label={`Color theme (${pref})`}
               title="Color theme"
-              className="w-9 h-9 flex items-center justify-center rounded-md2 border border-line bg-inset text-ink-2 hover:text-ink hover:border-line-strong press-scale cursor-pointer"
+              className="w-8 h-8 md:w-9 md:h-9 flex items-center justify-center rounded-md2 border border-line bg-inset text-ink-2 hover:text-ink hover:border-line-strong press-scale cursor-pointer"
             >
               <ActiveThemeIcon weight="regular" className="w-4 h-4" />
             </button>
@@ -343,7 +343,7 @@ export const Header: FC<HeaderProps> = ({
               onClick={onOpenSettings}
               title="Settings and connection"
               aria-label="Settings and connection"
-              className="w-9 h-9 flex items-center justify-center rounded-md2 text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line press-scale cursor-pointer"
+              className="w-8 h-8 md:w-9 md:h-9 flex items-center justify-center rounded-md2 text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line press-scale cursor-pointer"
             >
               <Gear weight="regular" className="w-4 h-4" />
             </button>
@@ -356,7 +356,7 @@ export const Header: FC<HeaderProps> = ({
               disabled={isProcessing}
               aria-label={isProcessing ? "Cannot reset during a run" : "Reset workspace"}
               title={isProcessing ? "Cannot reset during a run" : "Start over (clears results, keeps your resume)"}
-              className="h-9 min-w-9 px-2 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-md2 text-[13px] font-medium text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line press-scale cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="h-8 min-w-8 md:h-9 md:min-w-9 px-2 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-md2 text-[13px] font-medium text-ink-2 hover:text-ink hover:bg-raised-hover border border-transparent hover:border-line press-scale cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <ArrowClockwise weight="regular" className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">Reset</span>

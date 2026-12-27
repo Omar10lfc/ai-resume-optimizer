@@ -1018,7 +1018,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
 
           <dl
             aria-busy={insightsLoading}
-            className="border-y border-line py-4 grid grid-cols-2 sm:grid-cols-4 gap-4"
+            className="border-y border-line py-3 sm:py-4 grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4"
           >
             {pulseMetrics.map((metric) => (
               <div key={metric.label} className="space-y-1">
@@ -1038,48 +1038,6 @@ export const JourneyView: FC<JourneyViewProps> = ({
             />
           )}
         </section>
-
-        {/* 1b. Cumulative stage conversion funnel */}
-        {funnelRows.length > 0 && (
-          <section className="space-y-4" aria-labelledby={`${baseId}-funnel`}>
-            <div className="space-y-1">
-              <h2 id={`${baseId}-funnel`} className="font-serif text-[18px] font-semibold text-ink">
-                Stage conversion
-              </h2>
-              <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
-                Cumulative active chapters that have reached each stage.
-              </p>
-            </div>
-            <ul className="space-y-3 border-t border-line pt-3">
-              {funnelRows.map((row) => (
-                <li key={row.label} className="space-y-1.5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                    <span className="text-[13px] font-semibold text-ink">
-                      {row.label}
-                    </span>
-                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] tabular-nums">
-                      {row.rate && (
-                        <span className="text-ink-3">{row.rate}</span>
-                      )}
-                      <span className="font-semibold text-ink">
-                        {formatInt(row.count)}
-                      </span>
-                    </div>
-                  </div>
-                  <div
-                    aria-hidden="true"
-                    className="h-1.5 w-full rounded-full bg-inset overflow-hidden"
-                  >
-                    <div
-                      className="h-full w-full origin-left rtl:origin-right rounded-full bg-accent transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
-                      style={{ transform: `scaleX(${Math.max(0, Math.min(1, row.ratio))})` }}
-                    />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
 
         {/* 1c. Quiet follow-up nudges */}
         {overdueFollowups.length > 0 && (
@@ -1122,86 +1080,6 @@ export const JourneyView: FC<JourneyViewProps> = ({
             </ul>
           </section>
         )}
-
-        {/* 2. What your field is asking for */}
-        <section className="space-y-4" aria-labelledby={`${baseId}-field-gaps`}>
-          <div className="space-y-1">
-            <h2 id={`${baseId}-field-gaps`} className="font-serif text-[18px] font-semibold text-ink">
-              What your field is asking for
-            </h2>
-            <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
-              Skills that come up most often across your target roles, checked against your Proof Vault.
-            </p>
-          </div>
-
-          {fieldGaps.length === 0 ? (
-            <p className="text-[13px] text-ink-3 max-w-[65ch] leading-relaxed py-2">
-              {insightsLoading
-                ? "Checking your recent chapters for recurring role skills..."
-                : "No recurring role gaps recorded yet. Craft a few chapters and Canto will highlight what your target roles ask for most."}
-            </p>
-          ) : (
-            <ul className="divide-y divide-line border-t border-line">
-              {fieldGaps.map((gap) => {
-                const roleCount =
-                  Number.isFinite(gap.role_count) && gap.role_count > 0 ? gap.role_count : 0;
-                const ratio = Math.max(0, Math.min(1, roleCount / maxRoleCount));
-                const exampleRoles = gap.example_roles.slice(0, 3).filter(Boolean);
-                return (
-                  <li
-                    key={gap.skill}
-                    className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                        <span className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
-                          {gap.skill}
-                        </span>
-                        <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
-                          Asked in {plural(roleCount, "role")}
-                        </span>
-                      </div>
-
-                      <div
-                        aria-hidden="true"
-                        className="h-1.5 w-full rounded-full bg-inset overflow-hidden"
-                      >
-                        <div
-                          className="h-full w-full origin-left rtl:origin-right rounded-full bg-accent transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
-                          style={{ transform: `scaleX(${ratio})` }}
-                        />
-                      </div>
-
-                      {exampleRoles.length > 0 && (
-                        <p className="text-[13px] text-ink-3 leading-snug max-w-[65ch] [overflow-wrap:anywhere]">
-                          Seen in: {exampleRoles.join(" · ")}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="shrink-0 self-start sm:self-center">
-                      {gap.covered_in_vault ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok-tint border border-ok/25 text-[13px] font-semibold text-ok">
-                          <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>Covered in your Vault</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onAddProofForSkill(gap.skill)}
-                          className="btn btn-secondary btn-sm min-h-9"
-                        >
-                          <Plus weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>Add proof to Vault</span>
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
 
         {/* 3. Your chapters tracker */}
         <section className="space-y-4" aria-labelledby={`${baseId}-chapters`}>
@@ -1595,6 +1473,128 @@ export const JourneyView: FC<JourneyViewProps> = ({
             )}
           </div>
         </section>
+        {/* 1b. Cumulative stage conversion funnel */}
+        {funnelRows.length > 0 && (
+          <section className="space-y-4" aria-labelledby={`${baseId}-funnel`}>
+            <div className="space-y-1">
+              <h2 id={`${baseId}-funnel`} className="font-serif text-[18px] font-semibold text-ink">
+                Stage conversion
+              </h2>
+              <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
+                Cumulative active chapters that have reached each stage.
+              </p>
+            </div>
+            <ul className="space-y-3 border-t border-line pt-3">
+              {funnelRows.map((row) => (
+                <li key={row.label} className="space-y-1.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <span className="text-[13px] font-semibold text-ink">
+                      {row.label}
+                    </span>
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] tabular-nums">
+                      {row.rate && (
+                        <span className="text-ink-3">{row.rate}</span>
+                      )}
+                      <span className="font-semibold text-ink">
+                        {formatInt(row.count)}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="h-1.5 w-full rounded-full bg-inset overflow-hidden"
+                  >
+                    <div
+                      className="h-full w-full origin-left rtl:origin-right rounded-full bg-accent transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(1, row.ratio))})` }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* 2. What your field is asking for */}
+        <section className="space-y-4" aria-labelledby={`${baseId}-field-gaps`}>
+          <div className="space-y-1">
+            <h2 id={`${baseId}-field-gaps`} className="font-serif text-[18px] font-semibold text-ink">
+              What your field is asking for
+            </h2>
+            <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
+              Skills that come up most often across your target roles, checked against your Proof Vault.
+            </p>
+          </div>
+
+          {fieldGaps.length === 0 ? (
+            <p className="text-[13px] text-ink-3 max-w-[65ch] leading-relaxed py-2">
+              {insightsLoading
+                ? "Checking your recent chapters for recurring role skills..."
+                : "No recurring role gaps recorded yet. Craft a few chapters and Canto will highlight what your target roles ask for most."}
+            </p>
+          ) : (
+            <ul className="divide-y divide-line border-t border-line">
+              {fieldGaps.map((gap) => {
+                const roleCount =
+                  Number.isFinite(gap.role_count) && gap.role_count > 0 ? gap.role_count : 0;
+                const ratio = Math.max(0, Math.min(1, roleCount / maxRoleCount));
+                const exampleRoles = gap.example_roles.slice(0, 3).filter(Boolean);
+                return (
+                  <li
+                    key={gap.skill}
+                    className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                        <span className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
+                          {gap.skill}
+                        </span>
+                        <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
+                          Asked in {plural(roleCount, "role")}
+                        </span>
+                      </div>
+
+                      <div
+                        aria-hidden="true"
+                        className="h-1.5 w-full rounded-full bg-inset overflow-hidden"
+                      >
+                        <div
+                          className="h-full w-full origin-left rtl:origin-right rounded-full bg-accent transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
+                          style={{ transform: `scaleX(${ratio})` }}
+                        />
+                      </div>
+
+                      {exampleRoles.length > 0 && (
+                        <p className="text-[13px] text-ink-3 leading-snug max-w-[65ch] [overflow-wrap:anywhere]">
+                          Seen in: {exampleRoles.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="shrink-0 self-start sm:self-center">
+                      {gap.covered_in_vault ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok-tint border border-ok/25 text-[13px] font-semibold text-ok">
+                          <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Covered in your Vault</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onAddProofForSkill(gap.skill)}
+                          className="btn btn-secondary btn-sm min-h-9"
+                        >
+                          <Plus weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Add proof to Vault</span>
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
       </div>
 
       <InterviewPocketModal

@@ -58,7 +58,6 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
   lastEventAt,
   failedNode,
 }) => {
-  const [idleExpanded, setIdleExpanded] = useState(false);
   const [doneExpanded, setDoneExpanded] = useState(false);
   const isRunning = stage === "step1_running" || stage === "step2_running";
   const [timer, setTimer] = useState<{
@@ -174,35 +173,29 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
     }
   };
 
-  if ((stage === "idle" && !failedNode && !idleExpanded) || (stage === "step2_done" && !failedNode && !doneExpanded)) {
-    const isDone = stage === "step2_done";
+  if (stage === "idle" && !failedNode) {
+    return null;
+  }
+
+  if (stage === "step2_done" && !failedNode && !doneExpanded) {
     return (
-      <div className="panel px-4 py-2.5 mb-5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
-          <h2 className="text-xs font-semibold text-ink shrink-0">Agent pipeline</h2>
-          {isDone ? (
-            <>
-              <span className="inline-flex items-center gap-1 text-2xs font-medium text-ok shrink-0">
-                <CheckCircle weight="fill" className="w-3.5 h-3.5" aria-hidden="true" />
-                All 10 stages completed
-              </span>
-              {lastDuration !== null && (
-                <span className="text-2xs font-sans text-ink-3 tabular-nums">
-                  in {formatClock(lastDuration)}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="text-2xs text-ink-3">
-              10 stages (Step 1 scan → your review → Step 2 rewrite &amp; export)
+      <div className="border-b border-line pb-2.5 mb-4 flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ok shrink-0">
+            <CheckCircle weight="fill" className="w-3.5 h-3.5" aria-hidden="true" />
+            Complete
+          </span>
+          {lastDuration !== null && (
+            <span className="text-2xs font-sans text-ink-3 tabular-nums">
+              in {formatClock(lastDuration)}
             </span>
           )}
         </div>
         <button
           type="button"
-          onClick={() => (isDone ? setDoneExpanded(true) : setIdleExpanded(true))}
+          onClick={() => setDoneExpanded(true)}
           aria-expanded={false}
-          className="btn btn-ghost btn-sm shrink-0"
+          className="btn btn-ghost btn-sm min-h-8 shrink-0"
         >
           Show stages
         </button>
@@ -214,25 +207,23 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
     <div className="panel p-4 mb-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 mb-3.5 border-b border-line">
         <div>
-          <h2 className="text-xs font-semibold text-ink">Agent pipeline</h2>
+          <h2 className="text-xs font-semibold text-ink">Run progress</h2>
           <p className="text-2xs text-ink-3 mt-0.5">
             {stage === "step2_done"
-              ? "All nodes finished"
+              ? "All stages finished"
               : stage === "idle"
-              ? failedNode
-                ? "Last run stopped on the highlighted stage"
-                : "Runs after you start Step 1"
-              : "Streaming updates as each node starts"}
+              ? "Last run stopped on the highlighted stage"
+              : "Updating as each stage starts"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {((stage === "idle" || stage === "step2_done") && !failedNode) && (
+          {stage === "step2_done" && !failedNode && (
             <button
               type="button"
-              onClick={() => (stage === "step2_done" ? setDoneExpanded(false) : setIdleExpanded(false))}
+              onClick={() => setDoneExpanded(false)}
               aria-expanded={true}
-              className="btn btn-ghost btn-sm shrink-0"
+              className="btn btn-ghost btn-sm min-h-8 shrink-0"
             >
               Hide stages
             </button>

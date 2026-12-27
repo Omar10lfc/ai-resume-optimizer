@@ -543,7 +543,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     aria-pressed={isSelected}
                     disabled={updatingStageAppId === appId}
                     onClick={() => void handleStageSelect(stageItem.id)}
-                    className={`min-h-8 px-3 py-1 rounded-full border text-[13px] cursor-pointer press-scale transition-[background-color,border-color,color,transform] duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none disabled:opacity-60 disabled:cursor-not-allowed ${
+                    className={`min-h-8 px-2.5 sm:px-3 py-1 rounded-full border text-[12.5px] sm:text-[13px] cursor-pointer press-scale transition-[background-color,border-color,color,transform] duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none disabled:opacity-60 disabled:cursor-not-allowed ${
                       isSelected
                         ? activeTone
                         : "bg-raised border-line text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover"
@@ -565,7 +565,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               No downloadable files came back with this run. The tabs below hold everything that was generated.
             </p>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-2 items-stretch sm:flex sm:flex-wrap sm:items-center gap-2">
               {downloadableArtifacts.map(({ spec, art }) => {
                 const Icon = spec.icon;
                 const href = artifactUrls[art.url] || fallbackArtifactHref(art.url);
@@ -576,11 +576,11 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     download={art.filename}
                     title={art.filename}
                     onClick={(e) => void handleAuthDownload(e, href, art.filename)}
-                    className={`btn min-h-10 ${spec.primary ? "btn-primary" : "btn-secondary"}`}
+                    className={`btn min-h-10 px-2.5 sm:px-4 text-[13px] text-center leading-tight whitespace-normal sm:whitespace-nowrap justify-center ${spec.primary ? "btn-primary col-span-2 sm:col-span-1" : "btn-secondary"}`}
                   >
                     <Icon weight={spec.primary ? "bold" : "regular"} className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>{spec.label}</span>
-                    <DownloadSimple weight="regular" className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                    <DownloadSimple weight="regular" className="hidden sm:inline-block w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
                   </a>
                 );
               })}
@@ -619,13 +619,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         )}
       </header>
 
-      {/* 2. Connected 4-tab bar */}
-      <div className="border-b border-line">
+      {/* 2. Connected 4-tab bar (2x2 on narrow side panels, underline row on sm+) */}
+      <div className="sm:border-b sm:border-line">
         <div
           role="tablist"
           aria-label="Result sections"
           onKeyDown={onTablistKeyDown}
-          className="flex items-center gap-1 overflow-x-auto"
+          className="grid grid-cols-2 sm:flex sm:items-center gap-1"
         >
           {TABS.map((tab) => {
             const isSelected = activeTab === tab.id;
@@ -643,10 +643,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 aria-controls={`panel-${tab.id}`}
                 tabIndex={isSelected ? 0 : -1}
                 onClick={() => selectTab(tab.id)}
-                className={`min-h-10 px-3.5 py-2 inline-flex items-center gap-2 text-[14px] whitespace-nowrap border-b-2 transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer shrink-0 ${
+                className={`min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-2 inline-flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-[13px] sm:text-[14px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer shrink-0 ${
                   isSelected
-                    ? "border-accent text-accent font-semibold"
-                    : "border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                    ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
+                    : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
                 }`}
               >
                 <Icon weight={isSelected ? "bold" : "regular"} className="w-4 h-4 shrink-0" aria-hidden="true" />
