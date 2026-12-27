@@ -805,7 +805,8 @@ const SettingsDialog: FC<{
                   spellCheck={false}
                   value={settings.licenseKey}
                   onChange={(e) => {
-                    setSettings({ ...settings, licenseKey: e.target.value });
+                    const nextVal = e.target.value;
+                    setSettings((prev) => ({ ...prev, licenseKey: nextVal }));
                     setLicenseError(null);
                   }}
                   placeholder="CANTO-..."
@@ -1220,7 +1221,8 @@ const SettingsDialog: FC<{
           </div>
 
           {/* Health check feedback pinned above footer so visible on every tab */}
-          <div aria-live="polite" className={testResult ? "shrink-0 px-5 py-2.5 border-t border-line bg-inset/40" : "sr-only"}>
+          <div role="status" aria-live="polite" aria-atomic="true" className={testResult ? "shrink-0 px-5 py-2.5 border-t border-line bg-inset/40" : "sr-only"}>
+            {testing && !testResult && <span>Testing connection...</span>}
             {testResult && (
               <div
                 className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${testResult.ok
@@ -1246,10 +1248,11 @@ const SettingsDialog: FC<{
               type="button"
               onClick={handleTestConnection}
               disabled={testing}
+              aria-busy={testing}
               className="btn btn-secondary btn-sm min-h-9"
             >
-              <ArrowClockwise weight="bold" className={`w-3.5 h-3.5 ${testing ? "animate-spin-slow" : ""}`} />
-              <span>{testing ? "Testing..." : "Test connection"}</span>
+              <ArrowClockwise weight="bold" className={`w-3.5 h-3.5 ${testing ? "animate-spin-slow" : ""}`} aria-hidden="true" />
+              <span>Test connection</span>
             </button>
 
             <div className="flex items-center gap-2 ml-auto">

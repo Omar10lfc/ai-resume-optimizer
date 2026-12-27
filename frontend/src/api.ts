@@ -892,6 +892,8 @@ export async function checkProviderHealthWithSettings(
     const effective = draft ? { ...stored, ...draft } : stored;
     const baseUrl = (effective.backendUrl || "").replace(/\/+$/, "");
     const headers = buildAuthHeaders(effective);
+    // /api/v1/health checks backend/LLM status only; omit the license key here.
+    delete headers["X-Canto-License-Key"];
 
     const res = await fetch(`${baseUrl}/api/v1/health`, {
       headers,

@@ -3636,6 +3636,22 @@ test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter t
   const deleteAllInput = settingsSrc.match(/value=\{deleteAllText\}[\s\S]*?aria-label="Type DELETE ALL to confirm"/)?.[0] ?? "";
   assert.ok(deleteAllInput.includes('e.key === "Enter"') && deleteAllInput.includes("e.preventDefault()"), "DELETE ALL input must block Enter submit");
 
+  const licenseInput = settingsSrc.match(/id="settings-license-key"[\s\S]*?\/>/)?.[0] ?? "";
+  assert.ok(
+    licenseInput.includes("const nextVal = e.target.value;") &&
+      licenseInput.includes("setSettings((prev) => ({ ...prev, licenseKey: nextVal }))"),
+    "licenseKey input must capture nextVal and use functional setSettings updater",
+  );
+  const liveProbe =
+    settingsSrc.match(/Health check feedback[\s\S]*?<div role="status" aria-live="polite"[\s\S]*?<\/div>\s*\{\/\* Actions \*\/\}/)?.[0] ?? "";
+  assert.ok(
+    liveProbe.includes('aria-atomic="true"') &&
+      liveProbe.includes("testing && !testResult") &&
+      liveProbe.includes("Testing connection...") &&
+      liveProbe.includes("testResult.message"),
+    "persistent health status region must announce in-progress probes and results atomically",
+  );
+
   const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
   const filterTablist = journeySrc.match(/aria-label="Filter chapters by stage"[\s\S]*?<\/div>/)?.[0] ?? "";
   for (const token of ["flex-wrap", "sm:flex-nowrap", "bg-accent-tint", "text-accent", "sm:text-ink-3"]) {
@@ -3662,6 +3678,45 @@ test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter t
     assert.ok(doneHtml.includes("Complete"), "collapsed step2_done bar must show Complete");
     assert.equal(doneHtml.includes(">Ready<"), false, "collapsed step2_done bar must not show Ready");
     assert.ok(doneHtml.includes("Show stages"));
+
+    const apiMod = await vite.ssrLoadModule("/src/api.ts");
+    const seen = [];
+    await withPatchedGlobals(
+      {
+        fetch: async (url, init) => {
+          seen.push({ url: String(url), headers: new Headers(init?.headers) });
+          return new Response(JSON.stringify({ ok: true, message: "ready", required: false, status: "not_required" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      },
+      async () => {
+        const draftSettings = {
+          backendUrl: "http://127.0.0.1:8000",
+          appAuthUser: "",
+          appAuthPass: "",
+          customGroqKey: "",
+          licenseKey: "CANTO-LIVE-SECRET",
+        };
+        const health = await apiMod.checkProviderHealthWithSettings(draftSettings);
+        assert.equal(health.ok, true);
+        await apiMod.fetchLicenseStatus(draftSettings);
+        assert.equal(seen.length, 2);
+        assert.equal(seen[0].url, "http://127.0.0.1:8000/api/v1/health");
+        assert.equal(
+          seen[0].headers.has("x-canto-license-key"),
+          false,
+          "/api/v1/health must not receive X-Canto-License-Key",
+        );
+        assert.equal(seen[1].url, "http://127.0.0.1:8000/api/v1/license/status");
+        assert.equal(
+          seen[1].headers.get("x-canto-license-key"),
+          "CANTO-LIVE-SECRET",
+          "/api/v1/license/status must still receive X-Canto-License-Key",
+        );
+      },
+    );
   } finally {
     await vite.close();
   }
