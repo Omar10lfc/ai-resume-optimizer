@@ -1,5 +1,6 @@
 """Regression tests for Docker, Compose, and Cloud Run deployment config."""
 
+import json
 from pathlib import Path
 import re
 
@@ -51,7 +52,7 @@ def _is_ignored(rel_path: str, patterns: list[str]) -> bool:
         pat = pat.lstrip("/")
         body = _glob_to_regex(pat)
         if anchored:
-            regex = rf"^{body}(?:/.*)?$" if dir_only else rf"^{body}(?:/.*)?$"
+            regex = rf"^{body}(?:/.*)?$"
         else:
             regex = rf"(?:^|/){body}(?:/.*)?$"
         if re.search(regex, target):
@@ -79,14 +80,17 @@ def test_dockerfile_hardening_and_runtime_packages():
     assert "ENV openin_any=p openout_any=p" in code
     assert "ENV APP_BIND_HOST=0.0.0.0 ALLOW_LOCAL_LLM_PROVIDERS=false" in code
     assert "USER app" in code
-    assert (
-        'CMD ["sh", "-c", "exec python -m uvicorn server.app:app '
-        '--host 0.0.0.0 --port \\"${PORT:-8000}\\" --proxy-headers"]'
-    ) in code
+    cmd_lines = [line for line in _active_lines(REPO_ROOT / "Dockerfile") if line.startswith("CMD ")]
+    assert len(cmd_lines) == 1
+    cmd = json.loads(cmd_lines[0][4:])
+    assert cmd[:2] == ["sh", "-c"]
+    shell_cmd = cmd[2]
+    assert 'if [ -n "${K_SERVICE:-}" ] && [ -z "${FORWARDED_ALLOW_IPS:-}" ]; then export FORWARDED_ALLOW_IPS=\'*\'; fi;' in shell_cmd
+    assert 'exec python -m uvicorn server.app:app --host 0.0.0.0 --port "${PORT:-8000}" --proxy-headers' in shell_cmd
     assert "--forwarded-allow-ips='*'" not in code
     assert '--forwarded-allow-ips="*"' not in code
     assert "Job Application Optimizer" not in raw
-    assert "FORWARDED_ALLOW_IPS=*" in raw
+    assert "K_SERVICE" in raw and "FORWARDED_ALLOW_IPS" in raw
 
 
 def test_dockerignore_excludes_secrets_and_dev_bloat():
@@ -180,7 +184,7 @@ def test_dockerignore_excludes_secrets_and_dev_bloat():
         "frontend/index.html",
         "requirements.txt",
         "server/app.py",
-        "agent/graph.py",
+        "agent/graphs.py",
         "LICENSE",
         "NOTICE",
     ):
@@ -280,7 +284,7 @@ def test_gcloudignore_protects_secrets_and_keeps_prebuilt_frontend():
     for keep in (
         "frontend/dist/index.html",
         "frontend/dist/assets/index.js",
-        "agent/graph.py",
+        "agent/graphs.py",
         "server/app.py",
         "requirements.txt",
     ):

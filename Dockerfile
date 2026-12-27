@@ -13,8 +13,10 @@
 #     app-level guard in agent/latex_render.py is the backstop - MiKTeX
 #     ignores those env vars).
 #   - Proxy headers: uvicorn runs with --proxy-headers and defaults to
-#     trusting 127.0.0.1; set FORWARDED_ALLOW_IPS=* (or a trusted proxy CIDR)
-#     in Cloud Run / reverse-proxy env so X-Forwarded-For is honored.
+#     trusting 127.0.0.1; on Google Cloud Run (K_SERVICE set),
+#     FORWARDED_ALLOW_IPS auto-defaults to * unless overridden. Behind other
+#     reverse proxies (Caddy/Nginx/Cloudflare), set FORWARDED_ALLOW_IPS
+#     explicitly so X-Forwarded-For is honored.
 #   - Versions are pinned: base tag below (recommended: pin to a digest),
 #     apt packages pinned by the Debian 12 base.
 #   - Health check: docker-compose.yml.
@@ -62,4 +64,4 @@ RUN mkdir -p /app/data && chown -R app:app /app/data
 
 USER app
 EXPOSE 8000
-CMD ["sh", "-c", "exec python -m uvicorn server.app:app --host 0.0.0.0 --port \"${PORT:-8000}\" --proxy-headers"]
+CMD ["sh", "-c", "if [ -n \"${K_SERVICE:-}\" ] && [ -z \"${FORWARDED_ALLOW_IPS:-}\" ]; then export FORWARDED_ALLOW_IPS='*'; fi; exec python -m uvicorn server.app:app --host 0.0.0.0 --port \"${PORT:-8000}\" --proxy-headers"]
