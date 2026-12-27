@@ -426,7 +426,10 @@ async function ensureBackendHostAccess(backendUrl: string): Promise<boolean> {
   }
 }
 
-function buildAuthHeaders(settings: ExtensionSettings): Record<string, string> {
+function buildAuthHeaders(
+  settings: ExtensionSettings,
+  options?: { includeLicenseKey?: boolean },
+): Record<string, string> {
   const headers: Record<string, string> = {};
 
   if (settings.appAuthUser && settings.appAuthPass) {
@@ -462,7 +465,7 @@ function buildAuthHeaders(settings: ExtensionSettings): Record<string, string> {
     headers["X-LLM-Base-Url"] = settings.llmBaseUrl.trim();
   }
 
-  if (settings.licenseKey) {
+  if (options?.includeLicenseKey && settings.licenseKey?.trim()) {
     headers["X-Canto-License-Key"] = settings.licenseKey.trim();
   }
 
@@ -502,9 +505,10 @@ async function getOrCreateClientId(): Promise<string> {
 
 async function getRequestConfig(
   settingsOverride?: ExtensionSettings,
+  options?: { includeLicenseKey?: boolean },
 ): Promise<{ baseUrl: string; headers: Record<string, string> }> {
   const settings = settingsOverride ?? (await getSettings());
-  const headers = buildAuthHeaders(settings);
+  const headers = buildAuthHeaders(settings, options);
   const clientId = await getOrCreateClientId();
   if (clientId) {
     headers["X-Canto-Client-Id"] = clientId;
@@ -792,9 +796,10 @@ async function streamStep<T>(
   callbacks: StreamCallbacks<T>,
   terminalEventType: "done" | "result",
   options?: StepRequestOptions,
+  includeLicenseKey = false,
 ) {
   try {
-    const { baseUrl, headers } = await getRequestConfig();
+    const { baseUrl, headers } = await getRequestConfig(undefined, { includeLicenseKey });
     if (options?.idempotencyKey) {
       headers["Idempotency-Key"] = options.idempotencyKey;
     }
@@ -819,7 +824,7 @@ export async function runStep1(
   callbacks: StreamCallbacks<Step1DonePayload>,
   options?: StepRequestOptions,
 ) {
-  return streamStep("/api/v1/step1", formData, callbacks, "done", options);
+  return streamStep("/api/v1/step1", formData, callbacks, "done", options, false);
 }
 
 export async function runStep2(
@@ -828,7 +833,7 @@ export async function runStep2(
   options?: StepRequestOptions,
 ) {
   const qs = options?.includeDiff === "original" ? "?include_diff=original" : "";
-  return streamStep(`/api/v1/step2${qs}`, formData, callbacks, "result", options);
+  return streamStep(`/api/v1/step2${qs}`, formData, callbacks, "result", options, true);
 }
 
 export async function hasBasicAuth(): Promise<boolean> {
@@ -892,8 +897,6 @@ export async function checkProviderHealthWithSettings(
     const effective = draft ? { ...stored, ...draft } : stored;
     const baseUrl = (effective.backendUrl || "").replace(/\/+$/, "");
     const headers = buildAuthHeaders(effective);
-    // /api/v1/health checks backend/LLM status only; omit the license key here.
-    delete headers["X-Canto-License-Key"];
 
     const res = await fetch(`${baseUrl}/api/v1/health`, {
       headers,
@@ -1264,7 +1267,7 @@ export async function fetchLicenseStatus(
   const baseUrl = (effective.backendUrl || "").replace(/\/+$/, "");
   const gen = licenseCacheGen;
   try {
-    const { headers } = await getRequestConfig(effective);
+    const { headers } = await getRequestConfig(effective, { includeLicenseKey: true });
     const res = await fetch(`${baseUrl}/api/v1/license/status`, { headers });
     if (!res.ok) {
       if (res.status === 403) {
@@ -1302,7 +1305,6 @@ export async function validateLicenseKey(
     throw new ApiError(400, "INVALID_INPUT", "Enter a Polar license key to verify it.");
   }
   const { baseUrl, headers } = await getRequestConfig(settingsOverride);
-  delete headers["X-Canto-License-Key"];
   const gen = licenseCacheGen;
   const res = await fetch(`${baseUrl}/api/v1/license/validate`, {
     method: "POST",

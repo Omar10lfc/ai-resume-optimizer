@@ -3643,13 +3643,15 @@ test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter t
     "licenseKey input must capture nextVal and use functional setSettings updater",
   );
   const liveProbe =
-    settingsSrc.match(/Health check feedback[\s\S]*?<div role="status" aria-live="polite"[\s\S]*?<\/div>\s*\{\/\* Actions \*\/\}/)?.[0] ?? "";
+    settingsSrc.match(/Health check feedback[\s\S]*?<div[\s\S]*?role="status"[\s\S]*?aria-live="polite"[\s\S]*?<\/div>\s*\{\/\* Actions \*\/\}/)?.[0] ?? "";
   assert.ok(
     liveProbe.includes('aria-atomic="true"') &&
+      liveProbe.includes('aria-hidden="true"') &&
+      liveProbe.includes("testing || testResult") &&
       liveProbe.includes("testing && !testResult") &&
       liveProbe.includes("Testing connection...") &&
       liveProbe.includes("testResult.message"),
-    "persistent health status region must announce in-progress probes and results atomically",
+    "persistent health status region must stay visible during probes and announce results atomically",
   );
 
   const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
@@ -3681,40 +3683,79 @@ test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter t
 
     const apiMod = await vite.ssrLoadModule("/src/api.ts");
     const seen = [];
+    const draftSettings = {
+      backendUrl: "http://127.0.0.1:8000",
+      appAuthUser: "",
+      appAuthPass: "",
+      customGroqKey: "",
+      licenseKey: "CANTO-LIVE-SECRET",
+    };
+    const events = [];
+    const streamCallbacks = {
+      onStatus() {},
+      onDone() { events.push("done"); },
+      onResult() { events.push("result"); },
+      onError(msg) { events.push(`error:${msg}`); },
+    };
     await withPatchedGlobals(
       {
+        chrome: undefined,
+        localStorage: makeMockWebStorage({
+          resume_optimizer_settings: JSON.stringify(draftSettings),
+        }),
         fetch: async (url, init) => {
-          seen.push({ url: String(url), headers: new Headers(init?.headers) });
-          return new Response(JSON.stringify({ ok: true, message: "ready", required: false, status: "not_required" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+          const urlStr = String(url);
+          seen.push({ url: urlStr, headers: new Headers(init?.headers) });
+          if (urlStr.includes("/api/v1/step1")) {
+            return new Response("event: done\ndata: {}\n\n", {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          if (urlStr.includes("/api/v1/step2")) {
+            return new Response("event: result\ndata: {}\n\n", {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          if (urlStr.includes("/api/v1/review/classify")) {
+            return new Response(JSON.stringify({ lines: [] }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({ ok: true, message: "ready", unlocked: true, required: false, status: "not_required" }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
         },
       },
       async () => {
-        const draftSettings = {
-          backendUrl: "http://127.0.0.1:8000",
-          appAuthUser: "",
-          appAuthPass: "",
-          customGroqKey: "",
-          licenseKey: "CANTO-LIVE-SECRET",
-        };
         const health = await apiMod.checkProviderHealthWithSettings(draftSettings);
         assert.equal(health.ok, true);
-        await apiMod.fetchLicenseStatus(draftSettings);
-        assert.equal(seen.length, 2);
+        await apiMod.classifyReviewNotes("note", []);
+        await apiMod.runStep1(new FormData(), streamCallbacks);
+        const licenseStatus = await apiMod.fetchLicenseStatus(draftSettings);
+        assert.equal(licenseStatus?.unlocked, true);
+        await apiMod.runStep2(new FormData(), streamCallbacks);
+        await apiMod.fetchLicenseStatus({ ...draftSettings, licenseKey: "   " });
+
+        assert.deepEqual(events, ["done", "result"]);
+        assert.equal(seen.length, 6);
         assert.equal(seen[0].url, "http://127.0.0.1:8000/api/v1/health");
-        assert.equal(
-          seen[0].headers.has("x-canto-license-key"),
-          false,
-          "/api/v1/health must not receive X-Canto-License-Key",
-        );
-        assert.equal(seen[1].url, "http://127.0.0.1:8000/api/v1/license/status");
-        assert.equal(
-          seen[1].headers.get("x-canto-license-key"),
-          "CANTO-LIVE-SECRET",
-          "/api/v1/license/status must still receive X-Canto-License-Key",
-        );
+        assert.equal(seen[0].headers.has("x-canto-license-key"), false, "/api/v1/health must omit X-Canto-License-Key");
+        assert.equal(seen[1].url, "http://127.0.0.1:8000/api/v1/review/classify");
+        assert.equal(seen[1].headers.has("x-canto-license-key"), false, "/api/v1/review/classify must omit X-Canto-License-Key");
+        assert.equal(seen[2].url, "http://127.0.0.1:8000/api/v1/step1");
+        assert.equal(seen[2].headers.has("x-canto-license-key"), false, "/api/v1/step1 must omit X-Canto-License-Key");
+        assert.equal(seen[3].url, "http://127.0.0.1:8000/api/v1/license/status");
+        assert.equal(seen[3].headers.get("x-canto-license-key"), "CANTO-LIVE-SECRET", "/api/v1/license/status must receive X-Canto-License-Key");
+        assert.equal(seen[4].url, "http://127.0.0.1:8000/api/v1/step2");
+        assert.equal(seen[4].headers.get("x-canto-license-key"), "CANTO-LIVE-SECRET", "/api/v1/step2 must receive X-Canto-License-Key");
+        assert.equal(seen[5].headers.has("x-canto-license-key"), false, "whitespace-only licenseKey must not emit X-Canto-License-Key");
       },
     );
   } finally {

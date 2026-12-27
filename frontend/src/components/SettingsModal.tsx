@@ -1221,8 +1221,18 @@ const SettingsDialog: FC<{
           </div>
 
           {/* Health check feedback pinned above footer so visible on every tab */}
-          <div role="status" aria-live="polite" aria-atomic="true" className={testResult ? "shrink-0 px-5 py-2.5 border-t border-line bg-inset/40" : "sr-only"}>
-            {testing && !testResult && <span>Testing connection...</span>}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={testing || testResult ? "shrink-0 px-5 py-2.5 border-t border-line bg-inset/40" : "sr-only"}
+          >
+            {testing && !testResult && (
+              <div className="flex items-start gap-2 p-2.5 rounded-md2 border border-line bg-surface text-xs text-ink-2">
+                <ArrowClockwise weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5 animate-spin-slow text-accent" aria-hidden="true" />
+                <span className="min-w-0 leading-relaxed">Testing connection...</span>
+              </div>
+            )}
             {testResult && (
               <div
                 className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${testResult.ok
