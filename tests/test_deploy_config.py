@@ -1,0 +1,318 @@
+"""Regression tests for Docker, Compose, and Cloud Run deployment config."""
+
+from pathlib import Path
+import re
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _active_lines(path: Path) -> list[str]:
+    return [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+def _glob_to_regex(pattern: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return "".join(out)
+
+
+def _is_ignored(rel_path: str, patterns: list[str]) -> bool:
+    """Evaluate a gitignore/dockerignore/gcloudignore pattern list."""
+    target = rel_path.lstrip("/")
+    ignored = False
+    for raw in patterns:
+        negated = raw.startswith("!")
+        pat = raw[1:] if negated else raw
+        dir_only = pat.endswith("/")
+        if dir_only:
+            pat = pat[:-1]
+        anchored = pat.startswith("/") or "/" in pat
+        pat = pat.lstrip("/")
+        body = _glob_to_regex(pat)
+        if anchored:
+            regex = rf"^{body}(?:/.*)?$" if dir_only else rf"^{body}(?:/.*)?$"
+        else:
+            regex = rf"(?:^|/){body}(?:/.*)?$"
+        if re.search(regex, target):
+            ignored = not negated
+    return ignored
+
+
+def test_dockerfile_hardening_and_runtime_packages():
+    raw = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    code = "\n".join(_active_lines(REPO_ROOT / "Dockerfile"))
+
+    for pkg in (
+        "pandoc",
+        "fonts-dejavu-core",
+        "fonts-noto-color-emoji",
+        "lmodern",
+        "chromium",
+        "texlive-latex-base",
+        "texlive-latex-extra",
+        "texlive-fonts-recommended",
+    ):
+        assert pkg in code, f"Missing apt package {pkg!r} in Dockerfile"
+
+    assert "texlive-fonts-extra" not in code
+    assert "ENV openin_any=p openout_any=p" in code
+    assert "ENV APP_BIND_HOST=0.0.0.0 ALLOW_LOCAL_LLM_PROVIDERS=false" in code
+    assert "USER app" in code
+    assert (
+        'CMD ["sh", "-c", "exec python -m uvicorn server.app:app '
+        '--host 0.0.0.0 --port \\"${PORT:-8000}\\" --proxy-headers"]'
+    ) in code
+    assert "--forwarded-allow-ips='*'" not in code
+    assert '--forwarded-allow-ips="*"' not in code
+    assert "Job Application Optimizer" not in raw
+    assert "FORWARDED_ALLOW_IPS=*" in raw
+
+
+def test_dockerignore_excludes_secrets_and_dev_bloat():
+    lines = _active_lines(REPO_ROOT / ".dockerignore")
+    required = {
+        ".env",
+        ".env.local",
+        ".env.*",
+        "!.env.example",
+        "venv/",
+        ".venv/",
+        "**/__pycache__/",
+        "**/*.pyc",
+        ".mypy_cache/",
+        ".pytest_cache/",
+        ".ruff_cache/",
+        ".hypothesis/",
+        ".coverage",
+        "data/",
+        "backups/",
+        "flagged/",
+        "draft/",
+        "session-*.md",
+        "site/",
+        "reports/",
+        "graphify-out/",
+        ".playwright-mcp/",
+        ".agents/",
+        ".claude/",
+        ".github/",
+        ".qodo/",
+        ".unslop-anything/",
+        ".vscode/",
+        "docs/",
+        "**/tests/",
+        "scripts/",
+        "traces/",
+        "new-traces/",
+        "*traces*/",
+        "*-traces/",
+        "langsmith_export/",
+        "tests_out/",
+        "scratch/",
+        "/dist/",
+        "node_modules/",
+        "frontend/node_modules/",
+        "frontend/dist/",
+        "extension/",
+        "**/*.sqlite3",
+        "**/*.sqlite3-*",
+        "**/*.db",
+        "CANTO_*.md",
+        "IMPLEMENTATION_PLAN.md",
+        "DOSSIER_COMPARISON.md",
+        "ARCHITECTURE_IMPACT_CANDIDATE1.md",
+        "NEXT_STEPS.md",
+        "baseline*.json",
+        "llm_baseline*.json",
+        "make_diagram.py",
+        "agent_diagram.png",
+        "skills-lock.json",
+        "requirements-dev.txt",
+        "pytest.ini",
+    }
+    missing = sorted(required - set(lines))
+    assert not missing, f".dockerignore missing entries: {missing}"
+    assert "extension/dist/" not in lines
+
+    for ignored_sample in (
+        ".env",
+        ".env.prod",
+        "server/__pycache__/app.pyc",
+        "agent/sub/foo.sqlite3",
+        "data/nested/cache.db",
+        "frontend/tests/app.test.mjs",
+        "traces/run.json",
+        "langsmith_export/dump.jsonl",
+        "extension/dist/content.js",
+        "dist/bundle.zip",
+    ):
+        assert _is_ignored(ignored_sample, lines), f"Expected ignored: {ignored_sample}"
+
+    for keep in (
+        ".env.example",
+        "frontend/src/main.tsx",
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "frontend/public/favicon.svg",
+        "frontend/tsconfig.json",
+        "frontend/vite.config.ts",
+        "frontend/index.html",
+        "requirements.txt",
+        "server/app.py",
+        "agent/graph.py",
+        "LICENSE",
+        "NOTICE",
+    ):
+        assert not _is_ignored(keep, lines), f".dockerignore must not exclude {keep!r}"
+
+
+def test_gcloudignore_protects_secrets_and_keeps_prebuilt_frontend():
+    path = REPO_ROOT / ".gcloudignore"
+    assert path.exists(), ".gcloudignore does not exist"
+    lines = _active_lines(path)
+
+    required = {
+        ".git/",
+        ".env",
+        ".env.local",
+        ".env.*",
+        "venv/",
+        ".venv/",
+        "**/__pycache__/",
+        "**/*.pyc",
+        ".mypy_cache/",
+        ".pytest_cache/",
+        ".ruff_cache/",
+        ".hypothesis/",
+        ".coverage",
+        "data/",
+        "backups/",
+        "flagged/",
+        "traces/",
+        "new-traces/",
+        "*traces*/",
+        "*-traces/",
+        "langsmith_export/",
+        "tests_out/",
+        "scratch/",
+        "draft/",
+        "session-*.md",
+        "site/",
+        "reports/",
+        "graphify-out/",
+        ".playwright-mcp/",
+        ".agents/",
+        ".claude/",
+        ".github/",
+        ".qodo/",
+        ".unslop-anything/",
+        ".vscode/",
+        "docs/superpowers/",
+        "tests/",
+        "scripts/",
+        "/dist/",
+        "node_modules/",
+        "frontend/node_modules/",
+        "frontend/src/",
+        "frontend/tests/",
+        "extension/",
+        "**/*.sqlite3",
+        "**/*.sqlite3-*",
+        "**/*.db",
+        "CANTO_*.md",
+        "IMPLEMENTATION_PLAN.md",
+        "DOSSIER_COMPARISON.md",
+        "ARCHITECTURE_IMPACT_CANDIDATE1.md",
+        "NEXT_STEPS.md",
+        "baseline*.json",
+        "llm_baseline*.json",
+        "make_diagram.py",
+        "agent_diagram.png",
+        "skills-lock.json",
+        "requirements-dev.txt",
+        "pytest.ini",
+        "Dockerfile",
+        "docker-compose.yml",
+        ".dockerignore",
+    }
+    missing = sorted(required - set(lines))
+    assert not missing, f".gcloudignore missing entries: {missing}"
+
+    assert "dist/" not in lines
+    assert "frontend/" not in lines
+    assert "frontend/dist/" not in lines
+
+    for ignored_sample in (
+        ".env",
+        "traces/run.json",
+        "new-traces/run.json",
+        "my-traces/run.json",
+        "langsmith_export/export.jsonl",
+        "server/__pycache__/app.pyc",
+        "nested/state.sqlite3",
+        "nested/state.sqlite3-wal",
+        "nested/cache.db",
+        "dist/out.zip",
+    ):
+        assert _is_ignored(ignored_sample, lines), f"Expected ignored: {ignored_sample}"
+
+    for keep in (
+        "frontend/dist/index.html",
+        "frontend/dist/assets/index.js",
+        "agent/graph.py",
+        "server/app.py",
+        "requirements.txt",
+    ):
+        assert not _is_ignored(keep, lines), f".gcloudignore must not exclude {keep!r}"
+
+
+def test_docker_compose_canto_naming_and_hardening():
+    raw = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    code = "\n".join(_active_lines(REPO_ROOT / "docker-compose.yml"))
+
+    assert "Job Application Optimizer" not in raw
+    for pattern in (
+        r"(?m)^services:$",
+        r"(?m)^app:$",
+        r"(?m)^image:\s*canto:dev$",
+        r"(?m)^container_name:\s*canto$",
+        r'(?m)^-\s*"127\.0\.0\.1:8000:8000"$',
+        r"(?m)^shm_size:\s*2g$",
+        r'(?m)^user:\s*"\$\{HOST_UID:-1000\}:\$\{HOST_GID:-1000\}"$',
+        r"(?m)^-\s*APP_BIND_HOST=0\.0\.0\.0$",
+        r"http://localhost:8000/api/v1/health",
+    ):
+        assert re.search(pattern, code), f"docker-compose.yml missing {pattern}"
+
+    assert not re.search(
+        r"(?i)ALLOW_LOCAL_LLM_PROVIDERS\s*[:=]\s*['\"]?true\b", code
+    ), "ALLOW_LOCAL_LLM_PROVIDERS must not be hardcoded to true"
+
+
+def test_docker_smoke_test_doc_updated_without_fake_results():
+    doc = (REPO_ROOT / "docs" / "DOCKER_SMOKE_TEST.md").read_text(encoding="utf-8")
+
+    assert "job-application-optimizer" not in doc
+    assert "canto:dev" in doc
+    assert "Status: **NOT run**" in doc

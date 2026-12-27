@@ -12,7 +12,7 @@ equivalent) context selected (`docker context ls`).
 
 ```powershell
 # from the repo root
-docker build -t job-application-optimizer:dev .
+docker build -t canto:dev .
 docker compose up -d
 ```
 
@@ -31,7 +31,7 @@ Expected:
 ## 2. Verify image basics (non-root user, sandbox on, openin_any=p)
 
 ```powershell
-docker run --rm job-application-optimizer:dev sh -c `
+docker run --rm canto:dev sh -c `
     "id -u && ls -l /usr/bin/chromium* 2>/dev/null | head -3 && kpsewhich -var-value=openin_any && kpsewhich -var-value=openout_any"
 ```
 
@@ -100,7 +100,7 @@ files exist).
 ## 6. Verify openin_any=p is in effect (A3-style)
 
 ```powershell
-docker run --rm job-application-optimizer:dev python -c `
+docker run --rm canto:dev python -c `
     "import os; print(os.environ.get('openin_any'), os.environ.get('openout_any'))"
 ```
 

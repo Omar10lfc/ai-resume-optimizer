@@ -1,21 +1,25 @@
-# Job Application Optimizer - single-container Docker (Item 9)
+# Canto - single-container Docker
 #
 # Build & run (compose is the primary path):
 #   docker compose up -d
-#   docker build -t job-application-optimizer .      # optional, compose uses this tag
+#   docker build -t canto:dev .
 #
-# Item 9 hardening notes:
+# Hardening notes:
 #   - Non-root user (app, uid 1000 by default; override the compose `user:`
 #     line with HOST_UID/HOST_GID when the host uid differs).
-#   - Chromium runs sandboxed by default (RENDER_NO_SANDBOX stays off).
+#   - Chromium runs sandboxed by default (set RENDER_NO_SANDBOX=1 on Cloud Run
+#     gVisor where Chromium's user-namespace sandbox is unavailable).
 #   - TeX Live with openin_any=p / openout_any=p set in the image (the
 #     app-level guard in agent/latex_render.py is the backstop - MiKTeX
 #     ignores those env vars).
+#   - Proxy headers: uvicorn runs with --proxy-headers and defaults to
+#     trusting 127.0.0.1; set FORWARDED_ALLOW_IPS=* (or a trusted proxy CIDR)
+#     in Cloud Run / reverse-proxy env so X-Forwarded-For is honored.
 #   - Versions are pinned: base tag below (recommended: pin to a digest),
 #     apt packages pinned by the Debian 12 base.
 #   - Health check: docker-compose.yml.
 #   - Startup warning: server/app.py warns when APP_AUTH_* is unset on a
-#     non-local bind (docker-compose.yml sets APP_BIND_HOST=0.0.0.0).
+#     non-local bind (APP_BIND_HOST=0.0.0.0).
 
 # Recommended for production: pin to a digest.
 FROM node:22-alpine AS frontend-build
@@ -27,10 +31,11 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 
-# --- non-root user + system dependencies (TeX Live + Chromium + fonts) ---
+# --- non-root user + system dependencies (TeX Live + Chromium + pandoc + fonts) ---
 RUN useradd --uid 1000 --create-home --shell /bin/bash app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        pandoc \
         fonts-dejavu-core \
         fonts-noto-color-emoji \
         lmodern \
@@ -40,9 +45,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         texlive-fonts-recommended \
     && rm -rf /var/lib/apt/lists/*
 
-# TeX Live paranoid file access (Item 9): never read/write outside the
-# compile dir.
+# TeX Live paranoid file access: never read/write outside the compile dir.
 ENV openin_any=p openout_any=p
+# Default container posture: non-local bind, local LLM providers disabled.
+ENV APP_BIND_HOST=0.0.0.0 ALLOW_LOCAL_LLM_PROVIDERS=false
 
 WORKDIR /app
 
@@ -56,4 +62,4 @@ RUN mkdir -p /app/data && chown -R app:app /app/data
 
 USER app
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "server.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec python -m uvicorn server.app:app --host 0.0.0.0 --port \"${PORT:-8000}\" --proxy-headers"]

@@ -1,14 +1,15 @@
-# Job Application Optimizer - self-hosted with Docker (Item 9)
+# Canto - self-hosted with Docker
 #
 # Usage:
 #   1. Create .env from .env.example (it is gitignored - do not commit it).
 #   2. docker compose up -d
 #   3. Open http://localhost:8000
 #
-# Item 9 notes:
+# Notes:
 #   - Port published on 127.0.0.1:8000:8000 by default (public bind:
 #     change to "0.0.0.0:8000:8000" and set APP_AUTH_USERNAME/APP_AUTH_PASSWORD
 #     in .env - the server warns if you forget).
+#   - Set ALLOW_LOCAL_LLM_PROVIDERS=true in .env to connect to local Ollama or LM Studio.
 #   - Data volume: ./data is mounted at /app/data (application history
 #     data/profile.sqlite3, artifacts/runs.sqlite3, checkpoints/). The
 #     container user is non-root (uid 1000 by default; override with
@@ -21,8 +22,8 @@
 services:
   app:
     build: .
-    image: job-application-optimizer:dev
-    container_name: job-application-optimizer
+    image: canto:dev
+    container_name: canto
     restart: unless-stopped
     # Item 9: publish on loopback by default.
     ports:
