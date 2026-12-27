@@ -1185,6 +1185,7 @@ def export_documents(
     verifier: Optional[Callable[..., dict]] = None,
     layout_measurer: Optional[Callable[[str], list[dict]]] = None,
     required_literals_fn: Optional[Callable[[str, str], list[str]]] = None,
+    docx_fallback: Optional[Callable[..., Optional[str]]] = None,
 ) -> dict:
     """Render the optimized resume and cover letter into ``request_dir``.
 
@@ -1335,11 +1336,32 @@ def export_documents(
             *pdf_checks,
         ]
 
+    docx_path = rendered.docx_path or ""
+    if not docx_path and (data.contact.name or data.sections):
+        try:
+            if docx_fallback is None:
+                from .docx_render import export_resume_docx_python
+
+                fb_docx = export_resume_docx_python
+            else:
+                fb_docx = docx_fallback
+            docx_path = (
+                fb_docx(
+                    data,
+                    request_dir,
+                    names["resume_docx"],
+                    paper_size=resolved_paper,
+                )
+                or ""
+            )
+        except Exception as exc:
+            _safe_print(f"   [DOCX] Pure-Python fallback skipped: {exc}")
+
     return {
         "resume_pdf_path": rendered.pdf_path or "",
         "cover_letter_pdf_path": cover_path,
         "cover_letter_tex_path": cover_tex_path,
-        "resume_docx_path": rendered.docx_path or "",
+        "resume_docx_path": docx_path,
         "resume_tex_path": rendered.tex_path or "",
         "resume_html_path": rendered.html_path or "",
         "resume_pages": rendered.pages or 0,

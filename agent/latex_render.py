@@ -1288,7 +1288,7 @@ def latex_to_docx(tex_content: str, output_dir: Path, filename: str = "Resume.do
 
     Returns the path to the produced DOCX, or None on failure.
     """
-    if not HAVE_PANDOC:
+    if not HAVE_PANDOC or not PANDOC_PATH:
         logger.warning("DOCX export skipped: pandoc not available.")
         return None
 
