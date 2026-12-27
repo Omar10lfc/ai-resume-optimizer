@@ -3608,3 +3608,61 @@ test("Task V2.2-5a: SettingsModal backup/stateless controls and App.tsx stateles
     await vite.close();
   }
 });
+
+test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter tabs, StepTimeline shows Complete", async () => {
+  const settingsSrc = fs.readFileSync(path.resolve("src/components/SettingsModal.tsx"), "utf-8");
+  const probeHelper = settingsSrc.match(/const clearConnectionProbe = \(resetServerLocal = false\) => \{[\s\S]*?\r?\n  \};/)?.[0] ?? "";
+  assert.ok(probeHelper.includes("testSeqRef.current += 1;"));
+  assert.ok(probeHelper.includes("setTesting(false);"));
+  assert.ok(probeHelper.includes("setTestResult(null);"));
+  assert.ok(probeHelper.includes("setServerLocalAllowed(null);"));
+
+  const handleTest = settingsSrc.match(/const handleTestConnection = async \(\) => \{[\s\S]*?\r?\n  \};/)?.[0] ?? "";
+  assert.ok(handleTest.includes("testSeqRef.current !== seq"), "try branch must ignore stale probe result");
+  assert.ok(handleTest.includes("testSeqRef.current === seq"), "finally branch must guard setTesting(false)");
+
+  const assertBlock = (label, pattern, needle) => {
+    const block = settingsSrc.match(pattern)?.[0] ?? "";
+    assert.ok(block.includes(needle), `${label} must invoke ${needle}`);
+  };
+  assertBlock("handleProviderChange", /const handleProviderChange = [\s\S]*?\r?\n  \};/, "clearConnectionProbe(false);");
+  assertBlock("settings-backend-url", /id="settings-backend-url"[\s\S]*?\/>/, "clearConnectionProbe(true);");
+  assertBlock("settings-llm-key", /id="settings-llm-key"[\s\S]*?\/>/, "clearConnectionProbe(false);");
+  assertBlock("settings-llm-base-url", /id="settings-llm-base-url"[\s\S]*?\/>/, "clearConnectionProbe(false);");
+  assertBlock("settings-llm-model-select", /id="settings-llm-model-select"[\s\S]*?className=/, "clearConnectionProbe(false);");
+  assertBlock("settings-llm-model-custom", /id="settings-llm-model-custom"[\s\S]*?\/>/, "clearConnectionProbe(false);");
+  assertBlock("settings-auth-user", /id="settings-auth-user"[\s\S]*?\/>/, "clearConnectionProbe(false);");
+  assertBlock("settings-auth-pass", /id="settings-auth-pass"[\s\S]*?\/>/, "clearConnectionProbe(false);");
+  const deleteAllInput = settingsSrc.match(/value=\{deleteAllText\}[\s\S]*?aria-label="Type DELETE ALL to confirm"/)?.[0] ?? "";
+  assert.ok(deleteAllInput.includes('e.key === "Enter"') && deleteAllInput.includes("e.preventDefault()"), "DELETE ALL input must block Enter submit");
+
+  const journeySrc = fs.readFileSync(path.resolve("src/components/JourneyView.tsx"), "utf-8");
+  const filterTablist = journeySrc.match(/aria-label="Filter chapters by stage"[\s\S]*?<\/div>/)?.[0] ?? "";
+  for (const token of ["flex-wrap", "sm:flex-nowrap", "bg-accent-tint", "text-accent", "sm:text-ink-3"]) {
+    assert.ok(filterTablist.includes(token), `Journey filter tablist must include ${token}`);
+  }
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { StepTimeline } = await vite.ssrLoadModule("/src/components/StepTimeline.tsx");
+    const doneHtml = renderToStaticMarkup(
+      React.createElement(StepTimeline, {
+        stage: "step2_done",
+        statusMessage: "",
+        nodeLog: [],
+        lastEventAt: null,
+        failedNode: null,
+      }),
+    );
+    assert.ok(doneHtml.includes("Complete"), "collapsed step2_done bar must show Complete");
+    assert.equal(doneHtml.includes(">Ready<"), false, "collapsed step2_done bar must not show Ready");
+    assert.ok(doneHtml.includes("Show stages"));
+  } finally {
+    await vite.close();
+  }
+});

@@ -159,6 +159,7 @@ const SettingsDialog: FC<{
   const pointerInteractionRef = useRef(false);
   const unmountedRef = useRef(false);
   const licenseKeyRef = useRef("");
+  const testSeqRef = useRef(0);
 
   const saveTimerRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
@@ -210,18 +211,28 @@ const SettingsDialog: FC<{
 
   useFocusTrap(true, dialogRef, requestClose, firstInputRef);
 
+  const clearConnectionProbe = (resetServerLocal = false) => {
+    testSeqRef.current += 1;
+    setTesting(false);
+    setTestResult(null);
+    if (resetServerLocal) {
+      setServerLocalAllowed(null);
+    }
+  };
+
   const handleTestConnection = async () => {
+    const seq = ++testSeqRef.current;
     setTesting(true);
     setTestResult(null);
     try {
       const result = await checkProviderHealthWithSettings(settings);
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || testSeqRef.current !== seq) return;
       setTestResult(result);
       if (result.llm && typeof result.llm.local_providers_enabled === "boolean") {
         setServerLocalAllowed(result.llm.local_providers_enabled);
       }
     } finally {
-      if (!unmountedRef.current) {
+      if (!unmountedRef.current && testSeqRef.current === seq) {
         setTesting(false);
       }
     }
@@ -272,7 +283,7 @@ const SettingsDialog: FC<{
   const handleProviderChange = (nextId: LlmProviderId) => {
     const nextOpt = getProviderOption(nextId);
     setCustomModelMode(false);
-    setTestResult(null);
+    clearConnectionProbe(false);
     setSettings((prev) => {
       const prevId = prev.llmProvider ?? "";
       const sameGroqFamily =
@@ -616,7 +627,11 @@ const SettingsDialog: FC<{
                 type="text"
                 inputMode="url"
                 value={settings.backendUrl}
-                onChange={(e) => setSettings({ ...settings, backendUrl: e.target.value })}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  clearConnectionProbe(true);
+                  setSettings((prev) => ({ ...prev, backendUrl: nextVal }));
+                }}
                 placeholder="http://localhost:8000 (or cloud endpoint)"
                 className="input input-sm"
               />
@@ -675,6 +690,7 @@ const SettingsDialog: FC<{
                     value={activeKeyValue}
                     onChange={(e) => {
                       const nextVal = e.target.value;
+                      clearConnectionProbe(false);
                       setSettings((prev) => ({
                         ...prev,
                         llmApiKey: nextVal,
@@ -706,6 +722,7 @@ const SettingsDialog: FC<{
                     value={settings.llmBaseUrl ?? ""}
                     onChange={(e) => {
                       const nextVal = e.target.value;
+                      clearConnectionProbe(false);
                       setSettings((prev) => ({ ...prev, llmBaseUrl: nextVal }));
                     }}
                     placeholder={activeProvider.defaultBaseUrl}
@@ -736,6 +753,7 @@ const SettingsDialog: FC<{
                         setCustomModelMode(true);
                       } else {
                         setCustomModelMode(false);
+                        clearConnectionProbe(false);
                         setSettings((prev) => ({ ...prev, llmModel: val }));
                       }
                     }}
@@ -762,6 +780,7 @@ const SettingsDialog: FC<{
                         value={settings.llmModel ?? ""}
                         onChange={(e) => {
                           const nextVal = e.target.value;
+                          clearConnectionProbe(false);
                           setSettings((prev) => ({ ...prev, llmModel: nextVal }));
                         }}
                         placeholder="e.g. qwen2.5:14b or gpt-4.1-mini"
@@ -854,7 +873,11 @@ const SettingsDialog: FC<{
                     type="text"
                     autoComplete="off"
                     value={settings.appAuthUser}
-                    onChange={(e) => setSettings({ ...settings, appAuthUser: e.target.value })}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      clearConnectionProbe(false);
+                      setSettings((prev) => ({ ...prev, appAuthUser: nextVal }));
+                    }}
                     placeholder="Username"
                     className="input input-sm"
                   />
@@ -868,7 +891,11 @@ const SettingsDialog: FC<{
                     type="password"
                     autoComplete="new-password"
                     value={settings.appAuthPass}
-                    onChange={(e) => setSettings({ ...settings, appAuthPass: e.target.value })}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      clearConnectionProbe(false);
+                      setSettings((prev) => ({ ...prev, appAuthPass: nextVal }));
+                    }}
                     placeholder="Password"
                     className="input input-sm"
                   />

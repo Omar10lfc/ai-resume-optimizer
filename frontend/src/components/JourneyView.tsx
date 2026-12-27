@@ -1087,11 +1087,11 @@ export const JourneyView: FC<JourneyViewProps> = ({
             Your chapters
           </h2>
 
-          <div className="border-b border-line">
+          <div className="sm:border-b sm:border-line">
             <div
               role="tablist"
               aria-label="Filter chapters by stage"
-              className="flex items-center gap-1 overflow-x-auto"
+              className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-1 sm:overflow-x-auto"
             >
               {FILTER_TABS.map((tab, idx) => {
                 const isSelected = filter === tab.id;
@@ -1110,15 +1110,21 @@ export const JourneyView: FC<JourneyViewProps> = ({
                     tabIndex={isSelected ? 0 : -1}
                     onClick={() => selectFilterTab(tab.id)}
                     onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
-                    className={`min-h-10 px-3 py-2 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap border-b-2 transition-none cursor-pointer shrink-0 ${
+                    className={`min-h-9 sm:min-h-10 px-2.5 sm:px-3 py-1.5 sm:py-2 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-none cursor-pointer shrink-0 ${
                       isSelected
-                        ? "border-accent text-accent font-semibold"
-                        : "border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                        ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
+                        : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
                     }`}
                   >
                     <span>{tab.label}</span>
                     {count !== null && (
-                      <span className="tabular-nums text-[13px] text-ink-3">{formatInt(count)}</span>
+                      <span
+                        className={`tabular-nums text-[13px] ${
+                          isSelected ? "text-accent sm:text-ink-3" : "text-ink-3"
+                        }`}
+                      >
+                        {formatInt(count)}
+                      </span>
                     )}
                   </button>
                 );
