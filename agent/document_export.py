@@ -296,7 +296,7 @@ def _overflow_warning(pages: int, target_pages: int) -> str:
 
 
 class LatexRenderEngine:
-    """Adapter around ``agent.latex_render`` (.tex + pdflatex + pandoc)."""
+    """Adapter around ``agent.latex_render`` (.tex + pdflatex)."""
 
     engine_id = "latex@1"
 
@@ -305,7 +305,6 @@ class LatexRenderEngine:
         *,
         render_tex: Optional[Callable[..., str]] = None,
         compile_pdf: Optional[Callable[..., Optional[str]]] = None,
-        compile_docx: Optional[Callable[..., Optional[str]]] = None,
         page_counter: Optional[Callable[[object], Optional[int]]] = None,
         baseline_measurer: Optional[Callable[[object], Optional[float]]] = None,
         geometry_checker: Optional[Callable[[object], dict]] = None,
@@ -313,7 +312,6 @@ class LatexRenderEngine:
     ) -> None:
         self._render_tex = render_tex
         self._compile_pdf = compile_pdf
-        self._compile_docx = compile_docx
         self._page_counter = page_counter
         self._baseline_measurer = baseline_measurer
         self._geometry_checker = geometry_checker
@@ -336,12 +334,6 @@ class LatexRenderEngine:
             return self._compile_pdf
         from . import latex_render as lr
         return lr.latex_to_pdf
-
-    def _docx_compiler(self):
-        if self._compile_docx is not None:
-            return self._compile_docx
-        from . import latex_render as lr
-        return lr.latex_to_docx
 
     def compact_resume(
         self,
@@ -395,9 +387,6 @@ class LatexRenderEngine:
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         tex_file = output_dir / f"{stem}.tex"
         tex_file.write_text(result["source"], encoding="utf-8")
-        compact_docx = self._docx_compiler()(
-            result["source"], output_dir, f"{stem}.docx"
-        )
         return EngineRender(
             pdf_path=result["pdf_path"],
             engine_id=self.engine_id,
@@ -405,7 +394,7 @@ class LatexRenderEngine:
             compacted=True,
             tier=result["tier"],
             tex_path=str(tex_file),
-            docx_path=compact_docx or "",
+            docx_path="",
         )
 
     def render_resume(
@@ -428,7 +417,6 @@ class LatexRenderEngine:
 
         tex_path = ""
         pdf_path: Optional[str] = None
-        docx_path: Optional[str] = None
         pages = 0
         compacted = False
         tier = 0
@@ -456,9 +444,6 @@ class LatexRenderEngine:
                 tex_path = str(tex_file)
 
             pdf_path = self._pdf_compiler()(tex_content, output_dir, filename)
-            docx_path = self._docx_compiler()(
-                tex_content, output_dir, f"{stem}.docx"
-            )
 
             if pdf_path:
                 pages = int(count_pages(pdf_path) or 0)
@@ -477,8 +462,6 @@ class LatexRenderEngine:
                     )
                     if tiered is not None:
                         pdf_path = tiered.pdf_path
-                        if tiered.docx_path:
-                            docx_path = tiered.docx_path
                         if tiered.tex_path:
                             tex_path = tiered.tex_path
                         compacted = True
@@ -501,14 +484,14 @@ class LatexRenderEngine:
             compacted=compacted,
             tier=tier,
             tex_path=tex_path,
-            docx_path=docx_path or "",
+            docx_path="",
             html_path="",
             overflow_warning=warning,
         )
 
 
 class ChromiumRenderEngine:
-    """Adapter around ``agent.html_render`` with LaTeX/DOCX side artifacts."""
+    """Adapter around ``agent.html_render`` with ``.tex`` side artifact."""
 
     engine_id = "html-chromium@1"
 
@@ -518,7 +501,6 @@ class ChromiumRenderEngine:
         render_html: Optional[Callable[..., str]] = None,
         compile_pdf: Optional[Callable[..., Optional[str]]] = None,
         render_tex: Optional[Callable[..., str]] = None,
-        compile_docx: Optional[Callable[..., Optional[str]]] = None,
         page_counter: Optional[Callable[[object], Optional[int]]] = None,
         baseline_measurer: Optional[Callable[[object], Optional[float]]] = None,
         geometry_checker: Optional[Callable[[object], dict]] = None,
@@ -531,7 +513,6 @@ class ChromiumRenderEngine:
         self._render_html = render_html
         self._compile_pdf = compile_pdf
         self._render_tex = render_tex
-        self._compile_docx = compile_docx
         self._page_counter = page_counter
         self._baseline_measurer = baseline_measurer
         self._geometry_checker = geometry_checker
@@ -748,14 +729,12 @@ class ChromiumRenderEngine:
             except Exception as exc:
                 _safe_print(f"   [HTML] Preview artifact skipped: {exc}")
 
-            # Keep .tex and .docx side artifacts generated from the same parsed data.
+            # Keep .tex side artifact generated from the same parsed data.
             tex_path = ""
-            docx_path: Optional[str] = None
             try:
                 from . import latex_render as lr
 
                 tex_renderer = self._render_tex or lr.render_resume_tex
-                docx_compiler = self._compile_docx or lr.latex_to_docx
                 pass_tex_opts = (
                     self._render_tex is None
                     or resolved_paper != DEFAULT_PAPER_SIZE
@@ -775,11 +754,8 @@ class ChromiumRenderEngine:
                     tex_file = output_dir / f"{stem}.tex"
                     tex_file.write_text(tex_content, encoding="utf-8")
                     tex_path = str(tex_file)
-                    docx_path = docx_compiler(
-                        tex_content, output_dir, f"{stem}.docx"
-                    )
             except Exception as exc:
-                _safe_print(f"   [HTML] .tex/DOCX side artifacts skipped: {exc}")
+                _safe_print(f"   [HTML] .tex side artifact skipped: {exc}")
 
             _safe_print(
                 f"   [Renderer] HTML theme '{resolved_theme}' (Chromium), "
@@ -792,7 +768,7 @@ class ChromiumRenderEngine:
                 compacted=compacted,
                 tier=density_used,
                 tex_path=tex_path,
-                docx_path=docx_path or "",
+                docx_path="",
                 html_path=html_path,
                 overflow_warning=warning,
             )
@@ -1185,7 +1161,7 @@ def export_documents(
     verifier: Optional[Callable[..., dict]] = None,
     layout_measurer: Optional[Callable[[str], list[dict]]] = None,
     required_literals_fn: Optional[Callable[[str, str], list[str]]] = None,
-    docx_fallback: Optional[Callable[..., Optional[str]]] = None,
+    docx_renderer: Optional[Callable[..., Optional[str]]] = None,
 ) -> dict:
     """Render the optimized resume and cover letter into ``request_dir``.
 
@@ -1339,23 +1315,24 @@ def export_documents(
     docx_path = rendered.docx_path or ""
     if not docx_path and (data.contact.name or data.sections):
         try:
-            if docx_fallback is None:
+            if docx_renderer is None:
                 from .docx_render import export_resume_docx_python
 
-                fb_docx = export_resume_docx_python
+                render_docx = export_resume_docx_python
             else:
-                fb_docx = docx_fallback
+                render_docx = docx_renderer
             docx_path = (
-                fb_docx(
+                render_docx(
                     data,
                     request_dir,
                     names["resume_docx"],
                     paper_size=resolved_paper,
+                    latex_template=resolved_tpl,
                 )
                 or ""
             )
         except Exception as exc:
-            _safe_print(f"   [DOCX] Pure-Python fallback skipped: {exc}")
+            _safe_print(f"   [DOCX] Pure-Python renderer skipped: {exc}")
 
     return {
         "resume_pdf_path": rendered.pdf_path or "",

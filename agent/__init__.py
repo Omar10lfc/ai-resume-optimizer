@@ -52,9 +52,9 @@ _EXPORT_GROUPS = {
         "_load_resume_pdf", "_load_resume_docx", "MAX_RESUME_FILE_BYTES",
     ),
     ".latex_render": (
-        "render_resume_tex", "latex_to_pdf", "latex_to_docx",
-        "HAVE_PANDOC", "HAVE_PDFLATEX",
+        "render_resume_tex", "latex_to_pdf", "HAVE_PDFLATEX",
     ),
+    ".docx_render": ("export_resume_docx_python",),
     ".pdf_verify": (
         "pdf_page_count", "pdf_last_baseline", "verify_pdf",
         "check_pdf_geometry", "run_compaction_tiers",
@@ -195,9 +195,9 @@ __all__ = [
     "loader_node", "scanner_node", "improver_node", "polisher_node",
     "reviewer_node", "ats_check_node", "cover_letter_node",
     "interview_prep_node", "pdf_exporter_node",
-    # LaTeX rendering & document export
-    "parse_markdown_resume", "render_resume_tex", "latex_to_pdf", "latex_to_docx",
-    "HAVE_PANDOC", "HAVE_PDFLATEX",
+    # LaTeX rendering, DOCX rendering & document export
+    "parse_markdown_resume", "render_resume_tex", "latex_to_pdf", "HAVE_PDFLATEX",
+    "export_resume_docx_python",
     "pdf_page_count", "pdf_last_baseline", "verify_pdf",
     "check_pdf_geometry", "run_compaction_tiers",
     "PdfGeometryError", "EngineRender", "RenderEngine",

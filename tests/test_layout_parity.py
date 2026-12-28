@@ -531,7 +531,6 @@ def test_export_documents_expands_page_target_only_with_human_notes(tmp_path):
     fake_latex = LatexRenderEngine(
         render_tex=lambda _d, **_k: "% tex",
         compile_pdf=fake_pdf,
-        compile_docx=lambda *_a: "",
         page_counter=lambda _p: 2,
         geometry_checker=lambda _p: {"ok": True, "detail": "ok"},
         available=True,

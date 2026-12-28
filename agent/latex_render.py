@@ -2,15 +2,15 @@
 
 Converts the LLM's markdown resume output into a structured representation,
 fills a bundled LaTeX template (based on the popular Jake Gutierrez resume
-template), and compiles the result into both PDF and DOCX.
+template), and emits ``.tex`` plus PDF via ``pdflatex``.
 
 Toolchain
 ---------
 - PDF: pdflatex (MiKTeX / TeX Live / Overleaf) — must be on PATH.
-- DOCX: pandoc — must be on PATH.
+- DOCX: handled separately by ``agent.docx_render`` (pure-Python ``python-docx``).
 
-Both tools are auto-detected at runtime. If a tool is missing, its export
-fails gracefully (returns None) rather than crashing the pipeline.
+If ``pdflatex`` is missing, PDF export returns None rather than crashing the
+pipeline so callers can fall back to HTML→PDF.
 
 The markdown parser is intentionally tolerant: it extracts whatever structure
 it can recognize and falls back to plain text groups so the output is never
@@ -48,17 +48,13 @@ def _find_on_path(*names: str) -> Optional[str]:
     return None
 
 
-PANDOC_PATH = _find_on_path("pandoc")
 PDFLATEX_PATH = _find_on_path("pdflatex")
 
-HAVE_PANDOC = PANDOC_PATH is not None
 HAVE_PDFLATEX = PDFLATEX_PATH is not None
 
 if not HAVE_PDFLATEX:
     logger.warning("LaTeX renderer: pdflatex not found on PATH — PDF export via "
                    "LaTeX template is unavailable (falling back to HTML→PDF).")
-if not HAVE_PANDOC:
-    logger.warning("LaTeX renderer: pandoc not found on PATH — DOCX export is unavailable.")
 
 
 # ---------------------------------------------------------------------------
@@ -68,12 +64,14 @@ from .resume_parser import (
     Contact,
     DATE_RANGE_RE,
     Entry,
+    MD_LINK_RE,
     ResumeData,
     Section,
     clean_field,
     display_url_text,
     extract_project_links_and_title,
     strip_inline,
+    trim_separators,
 )
 
 
@@ -132,6 +130,15 @@ def _clean_latex_url(url: str) -> str:
     return url
 
 
+def _strip_url_trail(raw_url: str) -> str:
+    """Clean markdown URL target while preserving balanced parentheses."""
+    parts = raw_url.strip().lstrip('<').rstrip('>').split()
+    url = parts[0].strip() if parts else ""
+    while url and url.endswith(')') and url.count(')') > url.count('('):
+        url = url[:-1]
+    return url
+
+
 def _render_text_with_links(text: str) -> str:
     """Format inline text for LaTeX, converting markdown links [label](url)
     and raw URLs into clickable \\href{url}{\\underline{label}} while properly
@@ -143,8 +150,7 @@ def _render_text_with_links(text: str) -> str:
 
     def save_link(match):
         label = match.group(1).strip()
-        raw_url = match.group(2).strip().lstrip('<').rstrip('>')
-        raw_url = raw_url.split()[0].strip().rstrip(')')
+        raw_url = _strip_url_trail(match.group(2))
         if not raw_url.startswith(('http://', 'https://', 'mailto:')):
             raw_url = ('mailto:' if '@' in raw_url else 'https://') + raw_url
         idx = len(links)
@@ -152,7 +158,7 @@ def _render_text_with_links(text: str) -> str:
         return f"__LINK_PLACEHOLDER_{idx}__"
 
     # Match markdown links: [text](url)
-    text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', save_link, text)
+    text = MD_LINK_RE.sub(save_link, text)
 
     # Strip residual markdown bold/italic/code markers
     text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
@@ -188,10 +194,10 @@ def _render_contact(contact: Contact, *, template: str = "jake") -> str:
             parts = [p.strip() for p in
                      re.split(r'\s*(?:[\|•·;]|\s+-\s+)\s*', contact.details) if p.strip()]
             for p in parts:
-                m_md = re.match(r'^\[([^\]]+)\]\(([^)]+)\)$', p)
+                m_md = MD_LINK_RE.fullmatch(p)
                 if m_md:
                     lbl = m_md.group(1).strip()
-                    url = m_md.group(2).strip().lstrip('<').rstrip('>').split()[0].rstrip(')')
+                    url = _strip_url_trail(m_md.group(2))
                     if not url.startswith(('http://', 'https://', 'mailto:')):
                         url = ('mailto:' if '@' in url else 'https://') + url
                     rendered_items.append(r'\mbox{\link{' + _clean_latex_url(url) + r'}{' + _latex_escape(lbl) + r'}}')
@@ -255,10 +261,10 @@ def _render_contact(contact: Contact, *, template: str = "jake") -> str:
         rendered = []
         for p in parts:
             # Check for markdown link [label](url)
-            m_md = re.match(r'^\[([^\]]+)\]\(([^)]+)\)$', p)
+            m_md = MD_LINK_RE.fullmatch(p)
             if m_md:
                 lbl = m_md.group(1).strip()
-                url = m_md.group(2).strip().lstrip('<').rstrip('>').split()[0].rstrip(')')
+                url = _strip_url_trail(m_md.group(2))
                 if not url.startswith(('http://', 'https://', 'mailto:')):
                     url = ('mailto:' if '@' in url else 'https://') + url
                 rendered.append(r'\href{' + _clean_latex_url(url) + r'}{\underline{' + _latex_escape(lbl) + r'}}')
@@ -303,10 +309,9 @@ def _render_contact(contact: Contact, *, template: str = "jake") -> str:
 
 def _strip_project_tech_links(raw: str) -> str:
     """Strip markdown links, bare URLs, and outer separators from a project tech field."""
-    clean = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', '', raw or '')
+    clean = MD_LINK_RE.sub('', raw or '')
     clean = re.sub(r'https?://\S+', '', clean)
-    clean = re.sub(r'^\s*[\|—–\-:]\s*', '', clean).strip()
-    return re.sub(r'\s*[\|—–\-:]\s*$', '', clean).strip()
+    return trim_separators(clean)
 
 
 def _render_section(section: Section, compact: bool = False) -> str:
@@ -1041,7 +1046,7 @@ def render_cover_letter_tex(
                 p = p.strip()
                 if not p:
                     continue
-                m_md = re.match(r'^\[([^\]]+)\]\(([^)]+)\)$', p)
+                m_md = MD_LINK_RE.fullmatch(p)
                 if m_md:
                     rendered_items.append(r'\mbox{' + _latex_escape(m_md.group(1).strip()) + r'}')
                 else:
@@ -1286,34 +1291,4 @@ def latex_to_pdf(tex_content: str, output_dir: Path, filename: str = "Resume.pdf
         dest = output_dir / filename
         import shutil as _sh
         _sh.copyfile(produced, dest)
-        return str(dest)
-
-
-def latex_to_docx(tex_content: str, output_dir: Path, filename: str = "Resume.docx",
-                  timeout: int = 120) -> Optional[str]:
-    """Convert LaTeX content into a DOCX using pandoc.
-
-    Returns the path to the produced DOCX, or None on failure.
-    """
-    if not HAVE_PANDOC or not PANDOC_PATH:
-        logger.warning("DOCX export skipped: pandoc not available.")
-        return None
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="resume_latex_") as tmp:
-        tmp_dir = Path(tmp)
-        teX_file = tmp_dir / "resume.tex"
-        teX_file.write_text(tex_content, encoding="utf-8")
-        out_docx = tmp_dir / "resume.docx"
-        rc, out = _run([PANDOC_PATH, str(teX_file), "-o", str(out_docx)],
-                       cwd=tmp_dir, timeout=timeout)
-        if rc != 0 or not out_docx.exists():
-            logger.error("pandoc failed (rc=%s):\n%s", rc, out[-1000:])
-            return None
-        dest = output_dir / filename
-        import shutil as _sh
-        _sh.copyfile(out_docx, dest)
         return str(dest)

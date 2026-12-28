@@ -67,10 +67,12 @@ from .resume_parser import (
     BOLD_LABEL_RE,
     DATE_RANGE_RE,
     Entry,
+    MD_LINK_RE,
     ResumeData,
     display_url_text,
     extract_project_links_and_title,
     strip_inline,
+    trim_separators,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,7 +161,6 @@ _RENDER_SLOTS = threading.BoundedSemaphore(2)
 # Inline text: markdown links, bare URLs, escaping
 # ---------------------------------------------------------------------------
 
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _BARE_URL_RE = re.compile(r"https?://\S+")
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
@@ -171,8 +172,10 @@ def _clean_href(raw_url: str) -> Optional[str]:
     schemes pass (the same scheme allowlist the LaTeX linkifier uses);
     anything else - javascript:, data:, or schemeless oddities - returns
     None and the caller renders plain text instead."""
-    url = raw_url.strip().lstrip("<").rstrip(">")
-    url = url.split()[0].strip().rstrip(")").rstrip(".,;")
+    parts = raw_url.strip().lstrip("<").rstrip(">").split()
+    url = parts[0].strip() if parts else ""
+    while url and (url[-1] in ".,;" or (url[-1] == ")" and url.count(")") > url.count("("))):
+        url = url[:-1]
     if not url:
         return None
     if not url.startswith(("http://", "https://", "mailto:")):
@@ -202,7 +205,7 @@ def _inline(text: str) -> str:
         links.append((label, _clean_href(match.group(2))))
         return f"\x00{idx}\x00"
 
-    work = _MD_LINK_RE.sub(_save_link, text)
+    work = MD_LINK_RE.sub(_save_link, text)
     work = _MD_BOLD_RE.sub(r"\1", work)
     work = _MD_ITALIC_RE.sub(r"\1", work)
     work = _MD_CODE_RE.sub(r"\1", work)
@@ -296,13 +299,10 @@ def _entry_head_rows(entry: Entry, title_lower: str) -> list[tuple[str, str]]:
         clean_title, _links = extract_project_links_and_title(
             raw_title=entry.header, other_fields=other_fields,
             bullet_links=entry.links)
-        md_re = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
-
         def _strip_tech_links(raw: str) -> str:
-            cleaned = md_re.sub("", raw or "")
+            cleaned = MD_LINK_RE.sub("", raw or "")
             cleaned = re.sub(r"https?://\S+", "", cleaned)
-            cleaned = re.sub(r"^\s*[\|—–\-:]\s*", "", cleaned).strip()
-            return re.sub(r"\s*[\|—–\-:]\s*$", "", cleaned).strip()
+            return trim_separators(cleaned)
 
         clean_tech = _strip_tech_links(tech_raw)
         if not clean_tech and entry.sub and entry.sub != tech_raw and entry.sub != date_field:
@@ -648,7 +648,7 @@ def render_resume_html(data: ResumeData, density: int = 0,
                  if p.strip()]
         rendered: list[str] = []
         for p in parts:
-            m_md = _MD_LINK_RE.fullmatch(p)
+            m_md = MD_LINK_RE.fullmatch(p)
             if m_md:
                 url = _clean_href(m_md.group(2))
                 display = _esc(display_url_text(m_md.group(1)))

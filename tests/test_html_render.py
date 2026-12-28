@@ -439,7 +439,6 @@ def latex_engine_fake(tmp_path):
     """Hermetic LatexRenderEngine adapter (real .tex string write, fake compile)."""
     return LatexRenderEngine(
         compile_pdf=_fake_pdf_writer(tmp_path),
-        compile_docx=lambda _tex, out_dir, fn="Optimized_Resume.docx": str(Path(out_dir) / fn),
         page_counter=lambda _p: 1,
         available=True,
     )
@@ -473,7 +472,6 @@ def test_export_documents_auto_prints_nonclassic_looks_through_chromium(
     html_engine = ChromiumRenderEngine(
         compile_pdf=_fake_pdf_writer(tmp_path),
         page_counter=lambda _p: 1,
-        compile_docx=lambda _tex, out_dir, fn="Optimized_Resume.docx": str(Path(out_dir) / fn),
         available=True,
     )
     got = export_documents(
@@ -551,7 +549,6 @@ def test_export_documents_html_failure_falls_to_latex(
 def test_export_documents_xhtml2pdf_last_resort(tmp_path):
     broken_latex = LatexRenderEngine(
         compile_pdf=lambda *_a, **_k: None,
-        compile_docx=lambda _tex, out_dir, fn="Optimized_Resume.docx": str(Path(out_dir) / fn),
         available=True,
     )
     fallback_pdf = tmp_path / "fallback.pdf"
@@ -654,7 +651,6 @@ def test_exporter_resolves_theme_defensively(tmp_path, latex_engine_fake):
         render_html=fake_render,
         compile_pdf=_fake_pdf_writer(tmp_path),
         page_counter=lambda _p: 1,
-        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
         available=True,
     )
     got = export_documents(
@@ -695,7 +691,6 @@ def test_export_documents_html_persists_adopted_preview(
         compile_pdf=_fake_pdf_writer(tmp_path),
         page_counter=lambda _p: 2,
         tiers_fn=fake_tiers,
-        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
         available=True,
     )
     got = export_documents(
@@ -735,7 +730,6 @@ def test_export_documents_html_preview_is_base_page_without_overflow(
         compile_pdf=_fake_pdf_writer(tmp_path),
         page_counter=lambda _p: 1,
         tiers_fn=fake_tiers,
-        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
         available=True,
     )
     got = export_documents(
@@ -1289,7 +1283,6 @@ def test_html_timeout_behavior_primary_and_geometry_fallback(
     sub_dir.mkdir()
     failing_latex = LatexRenderEngine(
         compile_pdf=_fake_pdf_writer(sub_dir),
-        compile_docx=lambda _t, d, fn="Optimized_Resume.docx": str(Path(d) / fn),
         page_counter=lambda p: 2 if "__compact_tier" in str(p) else 1,
         available=True,
     )
@@ -1448,5 +1441,20 @@ def test_project_four_field_headers_preserve_tech_link_and_date(header_line):
     assert "Python, FastAPI, FAISS" in page
     assert '<a href="https://github.com/janedoe/rag">GitHub</a>' in page
     assert "Jan 2024 - Mar 2024" in page
+
+
+def test_project_balanced_paren_url_preserved_in_html():
+    md = (
+        "# Jane Doe\njane@example.com\n\n"
+        "## Projects\n"
+        "**WikiRanker** | Python, FastAPI | [Wiki](https://en.wikipedia.org/wiki/Python_(programming_language)) | May 2024 - Aug 2024\n"
+        "- Ranked technical articles by link centrality.\n"
+    )
+    page = render_resume_html(parse_markdown_resume(md))
+    assert '<a href="https://en.wikipedia.org/wiki/Python_(programming_language)">Wiki</a>' in page
+    assert "Python, FastAPI" in page
+    assert "May 2024 - Aug 2024" in page
+    assert "Wiki</a>)" not in page
+    assert "))" not in page
 
 

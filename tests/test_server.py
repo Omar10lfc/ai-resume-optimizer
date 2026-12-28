@@ -2010,9 +2010,13 @@ def test_regenerate_run_artifacts_from_stored_text(client, fake_llms, monkeypatc
     assert tex.headers["content-type"].startswith("text/x-tex")
     assert b"documentclass" in tex.content
 
-    # DOCX needs pandoc: served when present, honest 404 when the renderer
-    # is unavailable (endpoint-only surface - the UI exposes PDFs only).
-    assert regen("resume-docx").status_code in (200, 404)
+    # DOCX is rendered in pure Python via python-docx (no external pandoc).
+    docx = regen("resume-docx")
+    assert docx.status_code == 200
+    assert docx.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    assert docx.content[:2] == b"PK"
 
     # Regeneration writes into FRESH request dirs under OUTPUT_ROOT, left
     # behind for the regular 24h sweep (pipeline dir + regenerated dirs).

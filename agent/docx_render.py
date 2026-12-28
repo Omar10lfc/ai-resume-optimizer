@@ -1,11 +1,13 @@
-"""Pure-Python ATS-safe DOCX resume renderer using python-docx.
+"""Primary pure-Python ATS-safe DOCX resume renderer using python-docx.
 
-Used as a zero-system-dependency fallback when ``pandoc`` is unavailable or
-fails. All ``python-docx`` imports are deferred inside functions so importing
-this module or ``agent.document_export`` stays fast and lazy.
+Renders structured ``ResumeData`` into a zero-table, zero-text-box Word
+document with zero external system dependencies. All ``python-docx`` imports
+are deferred inside functions so importing this module or
+``agent.document_export`` stays fast and lazy.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import re
 import shutil
@@ -17,32 +19,76 @@ from .resume_parser import (
     BOLD_LABEL_RE,
     DATE_RANGE_RE,
     Entry,
+    MD_LINK_RE,
     ResumeData,
     Section,
     clean_field,
     display_url_text,
     extract_project_links_and_title,
     strip_inline,
+    trim_separators,
 )
 
 logger = logging.getLogger(__name__)
 
-_FONT_NAME = "Calibri"
-_INK_HEX = "1F1F1F"
-_LINK_HEX = "1A4B7C"
-_RULE_HEX = "222222"
+
+@dataclass(frozen=True)
+class _DocxStyle:
+    font: str
+    ink: str
+    name_color: str
+    accent: str
+    link: str
+    rule: str
+    name_small_caps: bool
+
+
+_TEMPLATE_STYLES: dict[str, _DocxStyle] = {
+    "jake": _DocxStyle(
+        font="Cambria",
+        ink="111111",
+        name_color="111111",
+        accent="222222",
+        link="1A4B7C",
+        rule="222222",
+        name_small_caps=True,
+    ),
+    "r3sume-classic": _DocxStyle(
+        font="Georgia",
+        ink="111111",
+        name_color="111111",
+        accent="222222",
+        link="1A4B7C",
+        rule="222222",
+        name_small_caps=False,
+    ),
+    "r3sume-modern": _DocxStyle(
+        font="Calibri",
+        ink="1F1F1F",
+        name_color="003366",
+        accent="003366",
+        link="003366",
+        rule="003366",
+        name_small_caps=False,
+    ),
+}
+
+
+def _resolve_style(latex_template: str | None) -> _DocxStyle:
+    key = (latex_template or "").strip().lower()
+    return _TEMPLATE_STYLES.get(key, _TEMPLATE_STYLES["jake"])
+
 
 _XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CONTACT_SPLIT_RE = re.compile(r"\s*(?:[\|•·;]|\s+-\s+)\s*")
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(((?:[^()]|\([^()]*\))+)\)")
 _BARE_URL_RE = re.compile(r"https?://\S+")
 _LIST_MARKER_RE = re.compile(r"^\s*[-*•]\s+")
 _DOMAIN_RE = re.compile(r"\.(?:io|dev|ai|app|me|tech|com|org|co|net)(?:/|$)", re.I)
 _PLAIN_LABEL_RE = re.compile(r"^(.*?):\s*(.*)$")
 _EMAIL_RE = re.compile(r"^[^@\s/:]+@[^@\s/:]+\.[^@\s/:]+$")
 _HOST_PORT_RE = re.compile(
-    r"^(?:localhost|(?:[a-z0-9-]+\.)+[a-z0-9-]+):\d{1,5}(?:/|$)", re.I
+    r"^(?:localhost|(?:[a-z0-9-]+\.)+[a-z0-9-]+):\d{1,5}(?:/|\?|#|$)", re.I
 )
 _NON_ALLOWED_SCHEME_RE = re.compile(
     r"^(?:javascript|data|file|vbscript|blob|about|tel|sms):", re.I
@@ -107,30 +153,58 @@ def _clean_href(raw_url: str) -> Optional[str]:
     return f"https://{url}"
 
 
-def _style_run(run, *, size_pt: float, bold: bool = False, italic: bool = False) -> None:
+def _style_run(
+    run,
+    style: _DocxStyle,
+    *,
+    size_pt: float,
+    bold: bool = False,
+    italic: bool = False,
+    color_hex: Optional[str] = None,
+    small_caps: bool = False,
+) -> None:
     from docx.shared import Pt, RGBColor
 
-    run.font.name = _FONT_NAME
+    run.font.name = style.font
     run.font.size = Pt(size_pt)
     run.bold = bold
     run.italic = italic
-    run.font.color.rgb = RGBColor.from_string(_INK_HEX)
+    run.font.color.rgb = RGBColor.from_string(color_hex or style.ink)
+    if small_caps:
+        run.font.small_caps = True
 
 
 def _add_styled_run(
-    paragraph, text: str, *, size_pt: float, bold: bool = False, italic: bool = False
+    paragraph,
+    text: str,
+    style: _DocxStyle,
+    *,
+    size_pt: float,
+    bold: bool = False,
+    italic: bool = False,
+    color_hex: Optional[str] = None,
+    small_caps: bool = False,
 ) -> None:
     safe = _xml_safe(text)
     if not safe:
         return
     run = paragraph.add_run(safe)
-    _style_run(run, size_pt=size_pt, bold=bold, italic=italic)
+    _style_run(
+        run,
+        style,
+        size_pt=size_pt,
+        bold=bold,
+        italic=italic,
+        color_hex=color_hex,
+        small_caps=small_caps,
+    )
 
 
 def _add_hyperlink(
     paragraph,
     text: str,
     url: str,
+    style: _DocxStyle,
     *,
     size_pt: float,
     bold: bool = False,
@@ -146,7 +220,7 @@ def _add_hyperlink(
     if not display:
         return
     if not clean_url:
-        _add_styled_run(paragraph, display, size_pt=size_pt, bold=bold, italic=italic)
+        _add_styled_run(paragraph, display, style, size_pt=size_pt, bold=bold, italic=italic)
         return
 
     r_id = paragraph.part.relate_to(clean_url, RT.HYPERLINK, is_external=True)
@@ -158,14 +232,14 @@ def _add_hyperlink(
     r_pr = OxmlElement("w:rPr")
     r_fonts = OxmlElement("w:rFonts")
     for attr in ("w:ascii", "w:hAnsi", "w:cs"):
-        r_fonts.set(qn(attr), _FONT_NAME)
+        r_fonts.set(qn(attr), style.font)
     r_pr.append(r_fonts)
     if bold:
         r_pr.append(OxmlElement("w:b"))
     if italic:
         r_pr.append(OxmlElement("w:i"))
     color_el = OxmlElement("w:color")
-    color_el.set(qn("w:val"), _LINK_HEX)
+    color_el.set(qn("w:val"), style.link)
     r_pr.append(color_el)
     half_pts = str(int(round(size_pt * 2)))
     for tag in ("w:sz", "w:szCs"):
@@ -186,7 +260,13 @@ def _add_hyperlink(
 
 
 def _append_inline_runs(
-    paragraph, text: str, *, size_pt: float = 9.5, bold: bool = False, italic: bool = False
+    paragraph,
+    text: str,
+    style: _DocxStyle,
+    *,
+    size_pt: float = 9.5,
+    bold: bool = False,
+    italic: bool = False,
 ) -> None:
     """Append markdown inline text as real Word runs and clickable hyperlinks."""
     if not text:
@@ -195,32 +275,58 @@ def _append_inline_runs(
     for match in _INLINE_TOKEN_RE.finditer(text):
         if match.start() > pos:
             _add_styled_run(
-                paragraph, text[pos:match.start()], size_pt=size_pt, bold=bold, italic=italic
+                paragraph,
+                text[pos:match.start()],
+                style,
+                size_pt=size_pt,
+                bold=bold,
+                italic=italic,
             )
         if match.group("link"):
             _add_hyperlink(
                 paragraph,
                 display_url_text(match.group("link_label")),
                 match.group("link_url"),
+                style,
                 size_pt=size_pt,
                 bold=bold,
                 italic=italic,
             )
         elif match.group("bold_italic"):
             _append_inline_runs(
-                paragraph, match.group("bold_italic_text"), size_pt=size_pt, bold=True, italic=True
+                paragraph,
+                match.group("bold_italic_text"),
+                style,
+                size_pt=size_pt,
+                bold=True,
+                italic=True,
             )
         elif match.group("bold"):
             _append_inline_runs(
-                paragraph, match.group("bold_text"), size_pt=size_pt, bold=True, italic=italic
+                paragraph,
+                match.group("bold_text"),
+                style,
+                size_pt=size_pt,
+                bold=True,
+                italic=italic,
             )
         elif match.group("italic"):
             _append_inline_runs(
-                paragraph, match.group("italic_text"), size_pt=size_pt, bold=bold, italic=True
+                paragraph,
+                match.group("italic_text"),
+                style,
+                size_pt=size_pt,
+                bold=bold,
+                italic=True,
             )
         elif match.group("code"):
             _add_styled_run(
-                paragraph, match.group("code_text"), size_pt=size_pt, bold=bold, italic=italic
+                paragraph,
+                match.group("code_text"),
+                style,
+                size_pt=size_pt,
+                bold=bold,
+                italic=italic,
             )
         elif match.group("url"):
             stripped, trail = _strip_url_trail(match.group("url"))
@@ -228,22 +334,22 @@ def _append_inline_runs(
                 paragraph,
                 display_url_text(stripped),
                 stripped,
+                style,
                 size_pt=size_pt,
                 bold=bold,
                 italic=italic,
             )
             if trail:
-                _add_styled_run(paragraph, trail, size_pt=size_pt, bold=bold, italic=italic)
+                _add_styled_run(paragraph, trail, style, size_pt=size_pt, bold=bold, italic=italic)
         pos = match.end()
     if pos < len(text):
-        _add_styled_run(paragraph, text[pos:], size_pt=size_pt, bold=bold, italic=italic)
+        _add_styled_run(paragraph, text[pos:], style, size_pt=size_pt, bold=bold, italic=italic)
 
 
 def _strip_md_and_urls(raw: str) -> str:
-    cleaned = _MD_LINK_RE.sub("", raw or "")
+    cleaned = MD_LINK_RE.sub("", raw or "")
     cleaned = _BARE_URL_RE.sub("", cleaned)
-    cleaned = re.sub(r"^\s*[\|—–\-:]\s*", "", cleaned).strip()
-    return re.sub(r"\s*[\|—–\-:]\s*$", "", cleaned).strip()
+    return trim_separators(cleaned)
 
 
 _PPR_PBDR_SUCCESSORS = (
@@ -256,7 +362,7 @@ _PPR_PBDR_SUCCESSORS = (
 )
 
 
-def _set_bottom_border(paragraph) -> None:
+def _set_bottom_border(paragraph, style: _DocxStyle) -> None:
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
 
@@ -266,9 +372,20 @@ def _set_bottom_border(paragraph) -> None:
     bottom.set(qn("w:val"), "single")
     bottom.set(qn("w:sz"), "6")
     bottom.set(qn("w:space"), "2")
-    bottom.set(qn("w:color"), _RULE_HEX)
+    bottom.set(qn("w:color"), style.rule)
     p_bdr.append(bottom)
     p_pr.insert_element_before(p_bdr, *_PPR_PBDR_SUCCESSORS)
+
+
+def _style_bullet(paragraph) -> None:
+    from docx.shared import Inches, Pt
+
+    pf = paragraph.paragraph_format
+    pf.left_indent = Inches(0.24)
+    pf.first_line_indent = Inches(-0.14)
+    pf.space_before = Pt(0)
+    pf.space_after = Pt(1.2)
+    pf.line_spacing = 1.08
 
 
 def _new_tab_row(
@@ -294,7 +411,7 @@ def _new_tab_row(
     return p
 
 
-def _render_contact(doc, data: ResumeData) -> None:
+def _render_contact(doc, data: ResumeData, style: _DocxStyle) -> None:
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
 
@@ -307,7 +424,15 @@ def _render_contact(doc, data: ResumeData) -> None:
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.space_before = Pt(0)
         p.paragraph_format.space_after = Pt(1.5)
-        _add_styled_run(p, name, size_pt=17.0, bold=True)
+        _add_styled_run(
+            p,
+            name,
+            style,
+            size_pt=20.0,
+            bold=True,
+            color_hex=style.name_color,
+            small_caps=style.name_small_caps,
+        )
 
     title = _xml_safe(getattr(data.contact, "title", "")).strip()
     if title:
@@ -315,7 +440,7 @@ def _render_contact(doc, data: ResumeData) -> None:
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.space_before = Pt(0)
         p.paragraph_format.space_after = Pt(1.5)
-        _add_styled_run(p, title, size_pt=10.5, italic=True)
+        _add_styled_run(p, title, style, size_pt=10.5, italic=True)
 
     if not details:
         return
@@ -328,25 +453,25 @@ def _render_contact(doc, data: ResumeData) -> None:
     p.paragraph_format.space_after = Pt(4.0)
     for idx, part in enumerate(parts):
         if idx > 0:
-            _add_styled_run(p, " | ", size_pt=9.0)
-        m_md = _MD_LINK_RE.fullmatch(part)
+            _add_styled_run(p, " | ", style, size_pt=9.0)
+        m_md = MD_LINK_RE.fullmatch(part)
         email_cand = part.lstrip("<").rstrip(">").strip()
         if m_md:
-            _add_hyperlink(p, display_url_text(m_md.group(1)), m_md.group(2), size_pt=9.0)
+            _add_hyperlink(p, display_url_text(m_md.group(1)), m_md.group(2), style, size_pt=9.0)
         elif _EMAIL_RE.match(email_cand):
-            _add_hyperlink(p, email_cand, f"mailto:{email_cand}", size_pt=9.0)
+            _add_hyperlink(p, email_cand, f"mailto:{email_cand}", style, size_pt=9.0)
         elif (
             "linkedin.com" in part.lower()
             or "github.com" in part.lower()
             or re.match(r"^(?:https?://|www\.)", part, re.I)
             or _DOMAIN_RE.search(part)
         ):
-            _add_hyperlink(p, display_url_text(part), part, size_pt=9.0)
+            _add_hyperlink(p, display_url_text(part), part, style, size_pt=9.0)
         else:
-            _add_styled_run(p, part, size_pt=9.0)
+            _add_styled_run(p, part, style, size_pt=9.0)
 
 
-def _render_entry(doc, entry: Entry, title_lower: str, content_width) -> None:
+def _render_entry(doc, entry: Entry, title_lower: str, content_width, style: _DocxStyle) -> None:
     is_project = "project" in title_lower
     is_exp = any(k in title_lower for k in ("experience", "employment", "work", "history", "career"))
     is_edu = any(k in title_lower for k in ("education", "academic", "university", "college", "school"))
@@ -386,19 +511,19 @@ def _render_entry(doc, entry: Entry, title_lower: str, content_width) -> None:
         )
         wrote_left = False
         if clean_title:
-            _append_inline_runs(p, clean_title, size_pt=9.5, bold=True)
+            _append_inline_runs(p, clean_title, style, size_pt=9.5, bold=True)
             wrote_left = True
         for lbl, url in links:
             if wrote_left:
-                _add_styled_run(p, " | ", size_pt=9.5)
-            _add_hyperlink(p, display_url_text(lbl), url, size_pt=9.5)
+                _add_styled_run(p, " | ", style, size_pt=9.5)
+            _add_hyperlink(p, display_url_text(lbl), url, style, size_pt=9.5)
             wrote_left = True
         if clean_tech:
             if wrote_left:
-                _add_styled_run(p, " | ", size_pt=9.5)
-            _append_inline_runs(p, clean_tech, size_pt=9.5, italic=True)
+                _add_styled_run(p, " | ", style, size_pt=9.5)
+            _append_inline_runs(p, clean_tech, style, size_pt=9.5, italic=True)
         if date_text:
-            _add_styled_run(p, f"\t{date_text}", size_pt=9.0)
+            _add_styled_run(p, f"\t{date_text}", style, size_pt=9.0)
     elif is_exp:
         role = entry.header
         company = entry.sub or entry.right
@@ -416,43 +541,39 @@ def _render_entry(doc, entry: Entry, title_lower: str, content_width) -> None:
             doc, content_width, has_right=bool(date_text),
             space_before=3.5, space_after=1.0, keep_with_next=has_bullets,
         )
-        _append_inline_runs(p, role, size_pt=9.5, bold=True)
+        _append_inline_runs(p, role, style, size_pt=9.5, bold=True)
         if company:
-            _add_styled_run(p, " | ", size_pt=9.5)
-            _append_inline_runs(p, company, size_pt=9.5, italic=True)
+            _add_styled_run(p, " | ", style, size_pt=9.5)
+            _append_inline_runs(p, company, style, size_pt=9.5, italic=True)
             if loc_text:
-                _add_styled_run(p, f" ({loc_text})", size_pt=9.0)
+                _add_styled_run(p, f" ({loc_text})", style, size_pt=9.0)
         if date_text:
-            _add_styled_run(p, f"\t{date_text}", size_pt=9.0)
+            _add_styled_run(p, f"\t{date_text}", style, size_pt=9.0)
     else:
         has_row2 = bool(entry.sub or entry.sub_right)
         p1 = _new_tab_row(
             doc, content_width, has_right=bool(entry.right),
             space_before=3.0, space_after=0.5, keep_with_next=(has_row2 or has_bullets),
         )
-        _append_inline_runs(p1, entry.header, size_pt=9.5, bold=True)
+        _append_inline_runs(p1, entry.header, style, size_pt=9.5, bold=True)
         if entry.right:
-            _add_styled_run(p1, f"\t{strip_inline(entry.right)}", size_pt=9.0)
+            _add_styled_run(p1, f"\t{strip_inline(entry.right)}", style, size_pt=9.0)
         if has_row2:
             p2 = _new_tab_row(
                 doc, content_width, has_right=bool(entry.sub_right),
                 space_before=0.0, space_after=1.0, keep_with_next=has_bullets,
             )
-            _append_inline_runs(p2, entry.sub, size_pt=9.5, italic=is_edu)
+            _append_inline_runs(p2, entry.sub, style, size_pt=9.5, italic=is_edu)
             if entry.sub_right:
-                _add_styled_run(p2, f"\t{strip_inline(entry.sub_right)}", size_pt=9.0)
-
-    from docx.shared import Pt
+                _add_styled_run(p2, f"\t{strip_inline(entry.sub_right)}", style, size_pt=9.0)
 
     for item in cleaned_items:
         bp = doc.add_paragraph(style="List Bullet")
-        bp.paragraph_format.space_before = Pt(0)
-        bp.paragraph_format.space_after = Pt(1.5)
-        bp.paragraph_format.line_spacing = 1.08
-        _append_inline_runs(bp, item, size_pt=9.5)
+        _style_bullet(bp)
+        _append_inline_runs(bp, item, style, size_pt=9.5)
 
 
-def _render_simple_lines(doc, lines: list[str]) -> None:
+def _render_simple_lines(doc, lines: list[str], style: _DocxStyle) -> None:
     from docx.shared import Pt
 
     for raw in lines:
@@ -479,17 +600,21 @@ def _render_simple_lines(doc, lines: list[str]) -> None:
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(1.5)
             p.paragraph_format.line_spacing = 1.08
-            _add_styled_run(p, f"{strip_inline(m.group(1))}: ", size_pt=9.5, bold=True)
-            _append_inline_runs(p, m.group(2), size_pt=9.5)
+            _add_styled_run(p, f"{strip_inline(m.group(1))}: ", style, size_pt=9.5, bold=True)
+            _append_inline_runs(p, m.group(2), style, size_pt=9.5)
+        elif was_bullet:
+            p = doc.add_paragraph(style="List Bullet")
+            _style_bullet(p)
+            _append_inline_runs(p, body, style, size_pt=9.5)
         else:
-            p = doc.add_paragraph(style="List Bullet") if was_bullet else doc.add_paragraph()
+            p = doc.add_paragraph()
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(1.5)
             p.paragraph_format.line_spacing = 1.08
-            _append_inline_runs(p, body, size_pt=9.5)
+            _append_inline_runs(p, body, style, size_pt=9.5)
 
 
-def _render_section(doc, section: Section, content_width) -> None:
+def _render_section(doc, section: Section, content_width, style: _DocxStyle) -> None:
     from docx.shared import Pt
 
     title = _xml_safe(section.title).strip()
@@ -499,9 +624,8 @@ def _render_section(doc, section: Section, content_width) -> None:
         hp.paragraph_format.space_after = Pt(3)
         hp.paragraph_format.keep_with_next = True
         run = hp.add_run(title)
-        _style_run(run, size_pt=11.0, bold=True)
-        run.font.small_caps = True
-        _set_bottom_border(hp)
+        _style_run(run, style, size_pt=11.0, bold=True, color_hex=style.accent, small_caps=True)
+        _set_bottom_border(hp, style)
 
     populated = [
         e for e in section.entries
@@ -509,9 +633,9 @@ def _render_section(doc, section: Section, content_width) -> None:
     ]
     title_lower = title.lower()
     for entry in populated:
-        _render_entry(doc, entry, title_lower, content_width)
+        _render_entry(doc, entry, title_lower, content_width, style)
     if section.simple_lines:
-        _render_simple_lines(doc, section.simple_lines)
+        _render_simple_lines(doc, section.simple_lines, style)
 
 
 def export_resume_docx_python(
@@ -520,6 +644,7 @@ def export_resume_docx_python(
     filename: str = "Resume.docx",
     *,
     paper_size: str = "letter",
+    latex_template: str = "jake",
 ) -> Optional[str]:
     """Render ``data`` into an ATS-safe DOCX (no tables, no text boxes)."""
     if not filename or Path(filename).name != filename or "/" in filename or "\\" in filename:
@@ -529,6 +654,7 @@ def export_resume_docx_python(
     from docx import Document
     from docx.shared import Inches, Mm
 
+    style = _resolve_style(latex_template)
     doc = Document()
     sec = doc.sections[0]
     if (paper_size or "").strip().lower() == "a4":
@@ -537,15 +663,15 @@ def export_resume_docx_python(
     else:
         sec.page_width = Inches(8.5)
         sec.page_height = Inches(11.0)
-    sec.top_margin = Inches(0.55)
-    sec.bottom_margin = Inches(0.55)
-    sec.left_margin = Inches(0.6)
-    sec.right_margin = Inches(0.6)
+    sec.top_margin = Inches(0.5)
+    sec.bottom_margin = Inches(0.5)
+    sec.left_margin = Inches(0.55)
+    sec.right_margin = Inches(0.55)
     content_width = sec.page_width - sec.left_margin - sec.right_margin
 
-    _render_contact(doc, data)
+    _render_contact(doc, data, style)
     for section in data.sections:
-        _render_section(doc, section, content_width)
+        _render_section(doc, section, content_width, style)
 
     output_dir = Path(output_dir)
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

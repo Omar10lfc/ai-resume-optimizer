@@ -1,8 +1,8 @@
 """Tests for the LaTeX resume renderer.
 
 The markdown→structured and tex-template tests are pure (no external tools).
-PDF/DOCX compile tests run only when pdflatex/pandoc are present on PATH, so
-they pass on CI machines without a TeX distribution.
+PDF compile tests run only when pdflatex is present on PATH, so they pass on
+CI machines without a TeX distribution.
 """
 
 import concurrent.futures
@@ -25,9 +25,7 @@ from agent.latex_render import (  # noqa: E402
     render_resume_tex,
     render_compact_tiers,
     latex_to_pdf,
-    latex_to_docx,
     HAVE_PDFLATEX,
-    HAVE_PANDOC,
     _assert_tex_file_access,
     _clean_latex_url,
     _latex_escape,
@@ -690,31 +688,6 @@ def test_latex_to_pdf_pdf_is_parsable(tmp_path):
     text = "".join(p.extract_text() or "" for p in reader.pages)
     assert "Jake Ryan" in text
     assert "Software Engineer" in text
-
-
-# ==========================================
-# latex_to_docx (only if pandoc present)
-# ==========================================
-
-@pytest.mark.skipif(not HAVE_PANDOC, reason="pandoc not installed")
-@pytest.mark.pdf_render
-def test_latex_to_docx_compiles(tmp_path):
-    from zipfile import ZipFile
-    tex = render_resume_tex(parse_markdown_resume(SAMPLE))
-    docx = latex_to_docx(tex, tmp_path, "out.docx")
-    assert docx
-    assert Path(docx).exists() and Path(docx).stat().st_size > 0
-    xml = ZipFile(docx).read("word/document.xml").decode("utf-8")
-    assert "Jake Ryan" in xml
-    assert "Software Engineer" in xml
-
-
-def test_latex_to_docx_returns_none_without_pandoc(monkeypatch, tmp_path):
-    if not HAVE_PANDOC:
-        pytest.skip("pandoc not installed")
-    import agent.latex_render as lr
-    monkeypatch.setattr(lr, "HAVE_PANDOC", False)
-    assert latex_to_docx("dummy tex", tmp_path) is None
 
 
 # ==========================================
@@ -2434,6 +2407,23 @@ def test_project_four_field_headers_preserve_tech_link_and_date(header_line):
     assert "Python, FastAPI, FAISS" in tex
     assert r"\href{https://github.com/janedoe/rag}{\underline{GitHub}}" in tex
     assert "Jan 2024 - Mar 2024" in tex
+
+
+def test_project_balanced_paren_url_preserved_in_tex():
+    md = (
+        "# Jane Doe\njane@example.com\n\n"
+        "## Projects\n"
+        "**WikiRanker** | Python, FastAPI | [Wiki](https://en.wikipedia.org/wiki/Python_(programming_language)) | May 2024 - Aug 2024\n"
+        "- Ranked technical articles by link centrality.\n"
+    )
+    tex = render_resume_tex(parse_markdown_resume(md))
+    assert r"\href{https://en.wikipedia.org/wiki/Python\%5F(programming\%5Flanguage)}{\underline{Wiki}}" in tex
+    assert "Python, FastAPI" in tex
+    assert "May 2024 - Aug 2024" in tex
+    proj_line = next(ln for ln in tex.splitlines() if "WikiRanker" in ln)
+    assert "))" not in proj_line
+    assert r"\underline{Wiki}})" not in proj_line
+    assert proj_line.count("(") == proj_line.count(")")
 
 
 

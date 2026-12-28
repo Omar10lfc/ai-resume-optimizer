@@ -65,7 +65,6 @@ def test_dockerfile_hardening_and_runtime_packages():
     code = "\n".join(_active_lines(REPO_ROOT / "Dockerfile"))
 
     for pkg in (
-        "pandoc",
         "fonts-dejavu-core",
         "fonts-noto-color-emoji",
         "lmodern",
@@ -76,6 +75,7 @@ def test_dockerfile_hardening_and_runtime_packages():
     ):
         assert pkg in code, f"Missing apt package {pkg!r} in Dockerfile"
 
+    assert "pandoc" not in code
     assert "texlive-fonts-extra" not in code
     assert "ENV openin_any=p openout_any=p" in code
     assert "ENV APP_BIND_HOST=0.0.0.0 ALLOW_LOCAL_LLM_PROVIDERS=false" in code

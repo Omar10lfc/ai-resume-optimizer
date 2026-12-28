@@ -133,6 +133,21 @@ def normalize_date_ascii(value: str) -> str:
 # A bold label line like "**Languages**: Python" or "**Tools**: Git, Docker"
 # — typically a leaf line under a Technical Skills (or similar) section.
 BOLD_LABEL_RE = re.compile(r'^\s{0,3}\*\*(.+?)\*\*\s*:\s*(.*)$')
+# Markdown inline link [label](url) allowing one balanced pair of parens in url.
+_MD_LINK_PAT = r'\[[^\]]+\]\((?:[^()]|\([^()]*\))+\)'
+MD_LINK_RE = re.compile(r'\[([^\]]+)\]\(((?:[^()]|\([^()]*\))+)\)')
+_SEP_CHARS = frozenset("|—–-:")
+
+
+def trim_separators(raw: str) -> str:
+    """Trim leading/trailing whitespace and separator characters in O(n)."""
+    text = raw or ""
+    start, end = 0, len(text)
+    while start < end and (text[start].isspace() or text[start] in _SEP_CHARS):
+        start += 1
+    while end > start and (text[end - 1].isspace() or text[end - 1] in _SEP_CHARS):
+        end -= 1
+    return text[start:end]
 
 # First alphabetic character lowercase = the line starts mid-sentence.
 # Bracket-led lines ('[Live Demo](...)' headers) are excluded - they are
@@ -302,10 +317,10 @@ def is_link_item(text: str) -> bool:
         return False
     t = text.strip()
     # Pure markdown links and separators: [Live Demo](...) | [GitHub](...)
-    if re.match(r'^(?:\[[^\]]+\]\([^)]+\)|\s*[\|\-–—/]\s*)+$', t):
+    if re.match(rf'^(?:{_MD_LINK_PAT}|[\|\-–—/])(?:\s*(?:{_MD_LINK_PAT}|[\|\-–—/]))*$', t):
         return True
     # Strip markdown links to inspect residual text
-    clean = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', t)
+    clean = MD_LINK_RE.sub(r'\1', t)
     clean_lower = re.sub(r'\s+', ' ', clean.strip().lower())
     # Known standalone link labels/phrases
     keywords = {
@@ -938,7 +953,9 @@ def extract_project_links_and_title(
         if not url:
             return
         lbl = lbl.strip() or "Link"
-        url = url.strip().rstrip(").,;")
+        url = url.strip()
+        while url and (url[-1] in ".,;" or (url[-1] == ")" and url.count(")") > url.count("("))):
+            url = url[:-1]
         norm = url.lower().rstrip("/")
         # A repeated URL with a NEW label is real content, not a duplicate:
         # the source PDF links the SAME featured-project URL from the title,
@@ -953,10 +970,9 @@ def extract_project_links_and_title(
         links.append((lbl, url))
 
     # 1. Extract markdown links from raw_title
-    md_re = re.compile(r'\[([^\]]+)\]\(([^)]+)\)')
-    for m in md_re.finditer(raw_title):
+    for m in MD_LINK_RE.finditer(raw_title):
         add_link(m.group(1), m.group(2))
-    clean_title = md_re.sub('', raw_title)
+    clean_title = MD_LINK_RE.sub('', raw_title)
 
     # Clean raw URLs if any embedded in title
     url_re = re.compile(r'https?://\S+')
@@ -982,9 +998,9 @@ def extract_project_links_and_title(
 
     # 2. Check other header fields (e.g. if link was a separate pipe segment)
     for field in other_fields:
-        for m in md_re.finditer(field):
+        for m in MD_LINK_RE.finditer(field):
             add_link(m.group(1), m.group(2))
-        plain_field = md_re.sub('', field)
+        plain_field = MD_LINK_RE.sub('', field)
         for m in url_re.finditer(plain_field):
             u = m.group(0)
             lbl = "GitHub" if "github.com" in u.lower() else "Live Demo"
@@ -994,7 +1010,7 @@ def extract_project_links_and_title(
     for bl in bullet_links:
         sub_items = [s.strip() for s in re.split(r'\s*[\|—]\s*|\s+-\s+', bl) if s.strip()]
         for item in sub_items:
-            m_md = md_re.search(item)
+            m_md = MD_LINK_RE.search(item)
             if m_md:
                 add_link(m_md.group(1), m_md.group(2))
                 continue

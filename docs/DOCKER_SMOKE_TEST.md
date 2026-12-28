@@ -91,7 +91,7 @@ curl.exe -s -X POST http://localhost:8000/api/v1/step2 `
 
 Expected: SSE stream ending in `event: result`; artifacts appear under
 `./data/artifacts/<session>/` (e.g. `Optimized_Resume.pdf`,
-`Optimized_Resume.docx` when pandoc is present, `Optimized_Resume.tex`,
+`Optimized_Resume.docx` (generated via pure-Python `python-docx`, no `pandoc` needed), `Optimized_Resume.tex`,
 `Cover_Letter.pdf`). The files exist and are non-empty. With the default
 renderer (`auto`), non-classic themes go through Chromium; the classic
 look prints through LaTeX (both engine paths should work — check the

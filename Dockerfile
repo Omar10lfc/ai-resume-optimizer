@@ -33,11 +33,10 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 
-# --- non-root user + system dependencies (TeX Live + Chromium + pandoc + fonts) ---
+# --- non-root user + system dependencies (TeX Live + Chromium + fonts) ---
 RUN useradd --uid 1000 --create-home --shell /bin/bash app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        pandoc \
         fonts-dejavu-core \
         fonts-noto-color-emoji \
         lmodern \

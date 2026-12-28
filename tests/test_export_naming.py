@@ -7,8 +7,6 @@ import inspect
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -341,26 +339,14 @@ def test_cover_letter_header_and_bracket_linebreak_safety(tmp_path):
         assert check["ok"], check
 
 
-def test_r3sume_sep_preserves_contact_pipes_in_pandoc():
+def test_r3sume_sep_uses_math_mode_pipe_in_tex():
     data = parse_markdown_resume(
         "# Omar Mashaly\nCairo, Egypt | omar@example.com | github.com/omar\n\n"
         "## Experience\n### Backend Engineer | Acme | 2022 - 2024\n- Built APIs.\n"
     )
-    has_pandoc = shutil.which("pandoc") is not None
     for tpl in ("r3sume-modern", "r3sume-classic"):
         tex = render_resume_tex(data, latex_template=tpl)
-        assert "$|$" in tex, f"{tpl} should use math-mode pipe in \\sep for pandoc"
-        if has_pandoc:
-            proc = subprocess.run(
-                ["pandoc", "-f", "latex", "-t", "plain"],
-                input=tex,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=True,
-            )
-            assert "Egyptomar@example.com" not in proc.stdout, proc.stdout
-            assert "|" in proc.stdout, proc.stdout
+        assert "$|$" in tex, f"{tpl} should use math-mode pipe in \\sep"
 
 
 def test_extract_role_and_company_rejects_prose_labeled_role():

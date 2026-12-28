@@ -380,20 +380,20 @@ def test_export_documents_human_notes_expansion_and_hard_cap(tmp_path):
 
 
 def test_export_documents_xhtml2pdf_preserves_tex_and_docx_side_artifacts(tmp_path):
+    from docx import Document
+
     cover_pdf = tmp_path / "Alex-Cover-Letter.pdf"
     fb_pdf = tmp_path / "Alex.pdf"
     tex_file = tmp_path / "Alex.tex"
-    docx_file = tmp_path / "Alex.docx"
-    for p in (cover_pdf, fb_pdf, tex_file, docx_file):
+    for p in (cover_pdf, fb_pdf, tex_file):
         p.write_bytes(b"ok")
 
     latex_eng = LatexRenderEngine(
-        render_tex=lambda _d: "% tex",
+        render_tex=lambda _d, **_k: "% tex",
         compile_pdf=lambda *_a: None,
-        compile_docx=lambda *_a: str(docx_file),
     )
 
-    def fb_render(_text, filename, _title, out_dir):
+    def fb_render(_text, filename, _title, out_dir, **_k):
         return str(Path(out_dir) / filename)
 
     got = export_documents(
@@ -409,10 +409,14 @@ def test_export_documents_xhtml2pdf_preserves_tex_and_docx_side_artifacts(tmp_pa
         verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
         layout_measurer=lambda _p: [],
     )
+    expected_docx = tmp_path / "Alex.docx"
     assert got["render_engine"] == "xhtml2pdf@1"
     assert got["resume_pdf_path"] == str(fb_pdf)
     assert got["resume_tex_path"] == str(tex_file)
-    assert got["resume_docx_path"] == str(docx_file)
+    assert got["resume_docx_path"] == str(expected_docx)
+    assert expected_docx.exists() and expected_docx.stat().st_size > 0
+    doc = Document(str(expected_docx))
+    assert "Alex" in "\n".join(p.text for p in doc.paragraphs)
     assert got["resume_pages"] == 1
 
 
@@ -422,7 +426,7 @@ def test_pdf_verify_measurements_work_on_real_and_missing_files(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Pure-Python python-docx fallback (Task L-2)
+# Primary pure-Python python-docx renderer (pandoc removed)
 # ---------------------------------------------------------------------------
 
 _RICH_RESUME_MD = """# Jane Doe
@@ -466,37 +470,42 @@ def _docx_hyperlink_urls(doc) -> list[str]:
     return urls
 
 
-def test_export_documents_docx_fallback_when_pandoc_fails(tmp_path, monkeypatch):
+def test_export_documents_primary_docx_across_all_engines(tmp_path):
     from docx import Document
+    import agent.latex_render as lr
 
-    cover_pdf = tmp_path / "Jane-Doe-ML-Platform-Engineer-Example-Corp-Cover-Letter.pdf"
-    resume_pdf = tmp_path / "Jane-Doe-ML-Platform-Engineer-Example-Corp.pdf"
-    cover_pdf.write_bytes(b"%PDF-fake")
-    resume_pdf.write_bytes(b"%PDF-fake")
+    assert not hasattr(lr, "latex_to_docx")
+    assert not hasattr(lr, "HAVE_PANDOC")
 
-    latex_eng = LatexRenderEngine(
-        render_tex=lambda _d, **_k: "% tex",
-        compile_pdf=lambda _t, out_dir, fname: str(Path(out_dir) / fname),
-        compile_docx=lambda *_a: None,
-        page_counter=lambda _p: 1,
-    )
-    got = export_documents(
+    expected_name = "Jane-Doe-ML-Platform-Engineer-Example-Corp.docx"
+
+    # 1) LatexRenderEngine
+    latex_dir = tmp_path / "latex"
+    latex_dir.mkdir()
+    got_latex = export_documents(
         _RICH_RESUME_MD,
         "Dear hiring team,\n",
-        tmp_path,
+        latex_dir,
         job_text=_SAMPLE_JOB,
         renderer_mode="latex",
-        latex_engine=latex_eng,
+        latex_engine=LatexRenderEngine(
+            render_tex=lambda _d, **_k: "% tex",
+            compile_pdf=lambda _t, out_dir, fname: (
+                (Path(out_dir) / fname).write_bytes(b"%PDF-fake")
+                and str(Path(out_dir) / fname)
+            ),
+            page_counter=lambda _p: 1,
+        ),
         html_engine=_FakeRenderEngine("html-chromium@1", available=False),
         fallback_engine=Xhtml2PdfFallbackEngine(
-            render_pdf=lambda _t, fname, _title, out_dir: str(Path(out_dir) / fname),
+            render_pdf=lambda _t, fname, _title, out_dir, **_k: str(Path(out_dir) / fname),
             page_counter=lambda _p: 1,
         ),
         verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
         layout_measurer=lambda _p: [],
     )
-    expected_docx = tmp_path / "Jane-Doe-ML-Platform-Engineer-Example-Corp.docx"
-    assert got["resume_docx_path"] == str(expected_docx)
+    expected_docx = latex_dir / expected_name
+    assert got_latex["resume_docx_path"] == str(expected_docx)
     assert expected_docx.exists() and expected_docx.stat().st_size > 0
 
     doc = Document(str(expected_docx))
@@ -514,10 +523,71 @@ def test_export_documents_docx_fallback_when_pandoc_fails(tmp_path, monkeypatch)
     assert "###" not in full_text
     assert "`" not in full_text
 
-    # Verify bold skill label from markdown parse AND bold/italic/code inline runs on AST
     bold_runs = [r.text for p in doc.paragraphs for r in p.runs if r.bold]
     assert any("Languages:" in t for t in bold_runs)
 
+    urls = _docx_hyperlink_urls(doc)
+    assert "mailto:jane@example.com" in urls
+    assert any("linkedin.com/in/janedoe" in u for u in urls)
+    assert "https://janedoe.dev" in urls
+    assert "https://example.com/triton" in urls
+    assert "https://github.com/janedoe/rag" in urls
+
+    # 2) ChromiumRenderEngine
+    chrom_dir = tmp_path / "chromium"
+    chrom_dir.mkdir()
+    got_chrom = export_documents(
+        _RICH_RESUME_MD,
+        "Dear,\n",
+        chrom_dir,
+        job_text=_SAMPLE_JOB,
+        renderer_mode="html",
+        latex_engine=_FakeRenderEngine("latex@1", available=False),
+        html_engine=ChromiumRenderEngine(
+            available=True,
+            render_html=lambda _d, **_k: "<html></html>",
+            compile_pdf=lambda _h, od, fname: (
+                (Path(od) / fname).write_bytes(b"%PDF-fake") and str(Path(od) / fname)
+            ),
+            render_tex=lambda _d, **_k: "% tex",
+            page_counter=lambda _p: 1,
+        ),
+        fallback_engine=Xhtml2PdfFallbackEngine(
+            render_pdf=lambda _t, fname, _title, od, **_k: str(Path(od) / fname),
+            page_counter=lambda _p: 1,
+        ),
+        verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
+        layout_measurer=lambda _p: [],
+    )
+    assert got_chrom["render_engine"].startswith("html-chromium")
+    assert Path(got_chrom["resume_docx_path"]).name == expected_name
+    assert len(Document(got_chrom["resume_docx_path"]).tables) == 0
+
+    # 3) Xhtml2PdfFallbackEngine (starter tier)
+    starter_dir = tmp_path / "starter"
+    starter_dir.mkdir()
+    got_starter = export_documents(
+        _RICH_RESUME_MD,
+        "Dear,\n",
+        starter_dir,
+        job_text=_SAMPLE_JOB,
+        renderer_mode="auto",
+        latex_engine=_FakeRenderEngine("latex@1", available=False),
+        html_engine=_FakeRenderEngine("html-chromium@1", available=False),
+        fallback_engine=Xhtml2PdfFallbackEngine(
+            render_pdf=lambda _t, fname, _title, od, **_k: (
+                (Path(od) / fname).write_bytes(b"%PDF-fake") and str(Path(od) / fname)
+            ),
+            page_counter=lambda _p: 1,
+        ),
+        verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
+        layout_measurer=lambda _p: [],
+    )
+    assert got_starter["render_engine"] == "xhtml2pdf@1"
+    assert Path(got_starter["resume_docx_path"]).name == expected_name
+    assert len(Document(got_starter["resume_docx_path"]).tables) == 0
+
+    # Verify bold/italic/code inline runs on AST
     from agent.docx_render import export_resume_docx_python
     from agent.resume_parser import Contact, Entry, ResumeData, Section
 
@@ -547,50 +617,39 @@ def test_export_documents_docx_fallback_when_pandoc_fails(tmp_path, monkeypatch)
     assert any("streaming" in r.text for p in inline_doc.paragraphs for r in p.runs if r.italic)
     assert "https://example.com/docs" in _docx_hyperlink_urls(inline_doc)
 
-    urls = _docx_hyperlink_urls(doc)
-    assert "mailto:jane@example.com" in urls
-    assert any("linkedin.com/in/janedoe" in u for u in urls)
-    assert "https://janedoe.dev" in urls
-    assert "https://example.com/triton" in urls
-    assert "https://github.com/janedoe/rag" in urls
 
-    # Real LatexRenderEngine path when pandoc flags are disabled
-    import agent.latex_render as lr
+def test_docx_render_template_styles(tmp_path):
+    from docx import Document
+    from agent.docx_render import export_resume_docx_python
 
-    monkeypatch.setattr(lr, "HAVE_PANDOC", True)
-    monkeypatch.setattr(lr, "PANDOC_PATH", None)
-    assert lr.latex_to_docx("% tex", tmp_path) is None
+    data = parse_markdown_resume(_RICH_RESUME_MD)
 
-    monkeypatch.setattr(lr, "HAVE_PANDOC", False)
-    real_dir = tmp_path / "real_pandoc_off"
-    real_dir.mkdir()
-    real_eng = LatexRenderEngine(
-        render_tex=lambda _d, **_k: "% tex",
-        compile_pdf=lambda _t, out_dir, fname: (
-            (Path(out_dir) / fname).write_bytes(b"%PDF-fake")
-            and str(Path(out_dir) / fname)
-        ),
-        page_counter=lambda _p: 1,
-    )
-    got_real = export_documents(
-        _RICH_RESUME_MD,
-        "Dear,\n",
-        real_dir,
-        job_text=_SAMPLE_JOB,
-        renderer_mode="latex",
-        latex_engine=real_eng,
-        html_engine=_FakeRenderEngine("html-chromium@1", available=False),
-        fallback_engine=Xhtml2PdfFallbackEngine(
-            render_pdf=lambda _t, fname, _title, out_dir: str(Path(out_dir) / fname),
-            page_counter=lambda _p: 1,
-        ),
-        verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
-        layout_measurer=lambda _p: [],
-    )
-    assert Path(got_real["resume_docx_path"]).exists()
+    jake_doc = Document(export_resume_docx_python(data, tmp_path, "jake.docx", latex_template="jake"))
+    jake_name_run = jake_doc.paragraphs[0].runs[0]
+    assert jake_name_run.font.name == "Cambria"
+    assert abs(jake_name_run.font.size.pt - 20.0) < 0.1
+    assert jake_name_run.bold is True
+    assert jake_name_run.font.small_caps is True
+    jake_bullets = [p for p in jake_doc.paragraphs if p.style.name == "List Bullet"]
+    assert jake_bullets
+    assert abs(jake_bullets[0].paragraph_format.left_indent.inches - 0.24) < 0.01
+    assert abs(jake_bullets[0].paragraph_format.first_line_indent.inches - (-0.14)) < 0.01
+
+    classic_doc = Document(export_resume_docx_python(data, tmp_path, "classic.docx", latex_template="r3sume-classic"))
+    classic_name_run = classic_doc.paragraphs[0].runs[0]
+    assert classic_name_run.font.name == "Georgia"
+    assert not classic_name_run.font.small_caps
+
+    modern_doc = Document(export_resume_docx_python(data, tmp_path, "modern.docx", latex_template="r3sume-modern"))
+    modern_name_run = modern_doc.paragraphs[0].runs[0]
+    assert modern_name_run.font.name == "Calibri"
+    assert not modern_name_run.font.small_caps
+    assert str(modern_name_run.font.color.rgb).upper() == "003366"
+    summary_p = next(p for p in modern_doc.paragraphs if p.text == "Summary")
+    assert str(summary_p.runs[0].font.color.rgb).upper() == "003366"
 
 
-def test_export_documents_docx_fallback_paper_size_letter_and_a4(tmp_path):
+def test_export_documents_docx_paper_size_letter_and_a4(tmp_path):
     from docx import Document
 
     def _run(sub: str, paper: str) -> Document:
@@ -613,7 +672,6 @@ def test_export_documents_docx_fallback_paper_size_letter_and_a4(tmp_path):
                 available=False,
                 render_tex=lambda _d, **_k: "",
                 compile_pdf=lambda *_a: None,
-                compile_docx=lambda *_a: None,
             ),
             html_engine=ChromiumRenderEngine(available=False),
             fallback_engine=fb_eng,
@@ -627,107 +685,102 @@ def test_export_documents_docx_fallback_paper_size_letter_and_a4(tmp_path):
     assert abs(letter_sec.page_width.inches - 8.5) < 0.02
     assert abs(letter_sec.page_height.inches - 11.0) < 0.02
     letter_tabs = [p.paragraph_format.tab_stops[0].position.inches for p in letter_doc.paragraphs if p.paragraph_format.tab_stops]
-    assert letter_tabs and all(abs(pos - 7.3) < 0.02 for pos in letter_tabs)
+    assert letter_tabs and all(abs(pos - 7.40) < 0.02 for pos in letter_tabs)
 
     a4_doc = _run("a4", "a4")
     a4_sec = a4_doc.sections[0]
     assert abs(a4_sec.page_width.mm - 210.0) < 0.5
     assert abs(a4_sec.page_height.mm - 297.0) < 0.5
     a4_tabs = [p.paragraph_format.tab_stops[0].position.inches for p in a4_doc.paragraphs if p.paragraph_format.tab_stops]
-    assert a4_tabs and all(abs(pos - (210.0 / 25.4 - 1.2)) < 0.02 for pos in a4_tabs)
+    assert a4_tabs and all(abs(pos - (210.0 / 25.4 - 1.10)) < 0.02 for pos in a4_tabs)
 
 
-def test_export_documents_docx_fallback_covers_chromium_and_starter_tier(tmp_path):
-    from docx import Document
-
-    # 1) Chromium engine succeeds on PDF but pandoc returns None -> fallback runs.
-    chrom_dir = tmp_path / "chromium"
-    chrom_dir.mkdir()
-    chrom_eng = ChromiumRenderEngine(
-        available=True,
-        render_html=lambda _d, **_k: "<html></html>",
-        compile_pdf=lambda _h, od, fname: (
-            (Path(od) / fname).write_bytes(b"%PDF-fake") and str(Path(od) / fname)
-        ),
-        render_tex=lambda _d, **_k: "% tex",
-        compile_docx=lambda *_a: None,
-        page_counter=lambda _p: 1,
-    )
-    got_chrom = export_documents(
-        _RICH_RESUME_MD,
-        "Dear,\n",
-        chrom_dir,
-        renderer_mode="html",
-        latex_engine=_FakeRenderEngine("latex@1", available=False),
-        html_engine=chrom_eng,
-        fallback_engine=Xhtml2PdfFallbackEngine(
-            render_pdf=lambda _t, fname, _title, od: str(Path(od) / fname),
-            page_counter=lambda _p: 1,
-        ),
-        verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
-        layout_measurer=lambda _p: [],
-    )
-    assert got_chrom["render_engine"].startswith("html-chromium")
-    assert Path(got_chrom["resume_docx_path"]).exists()
-    assert len(Document(got_chrom["resume_docx_path"]).tables) == 0
-
-    # 2) Starter tier: both LaTeX and Chromium unavailable -> Xhtml2Pdf + python-docx fallback.
-    starter_dir = tmp_path / "starter"
-    starter_dir.mkdir()
-    got_starter = export_documents(
-        _RICH_RESUME_MD,
-        "Dear,\n",
-        starter_dir,
-        renderer_mode="auto",
-        latex_engine=_FakeRenderEngine("latex@1", available=False),
-        html_engine=_FakeRenderEngine("html-chromium@1", available=False),
-        fallback_engine=Xhtml2PdfFallbackEngine(
-            render_pdf=lambda _t, fname, _title, od: (
-                (Path(od) / fname).write_bytes(b"%PDF-fake") and str(Path(od) / fname)
-            ),
-            page_counter=lambda _p: 1,
-        ),
-        verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
-        layout_measurer=lambda _p: [],
-    )
-    assert got_starter["render_engine"] == "xhtml2pdf@1"
-    assert Path(got_starter["resume_docx_path"]).exists()
-
-
-def test_export_documents_skips_docx_fallback_when_pandoc_succeeds(tmp_path):
-    primary_docx = tmp_path / "pandoc.docx"
-    primary_docx.write_bytes(b"pandoc-docx")
+def test_export_documents_injects_docx_renderer_seam(tmp_path):
+    captured: dict = {}
     resume_pdf = tmp_path / "Resume.pdf"
     resume_pdf.write_bytes(b"%PDF-fake")
-    fb_called = False
 
-    def fail_if_called(*_a, **_k):
-        nonlocal fb_called
-        fb_called = True
-        return str(tmp_path / "fallback.docx")
+    def fake_docx_renderer(data, request_dir, filename, *, paper_size, latex_template):
+        captured.update({
+            "name": data.contact.name,
+            "request_dir": request_dir,
+            "filename": filename,
+            "paper_size": paper_size,
+            "latex_template": latex_template,
+        })
+        out = Path(request_dir) / filename
+        out.write_bytes(b"PK-fake")
+        return str(out)
 
     got = export_documents(
         _RICH_RESUME_MD,
         "Dear,\n",
         tmp_path,
+        job_text=_SAMPLE_JOB,
+        paper_size="a4",
+        latex_template="r3sume-modern",
         renderer_mode="latex",
         latex_engine=LatexRenderEngine(
             render_tex=lambda _d, **_k: "% tex",
             compile_pdf=lambda _t, od, fname: str(resume_pdf),
-            compile_docx=lambda *_a: str(primary_docx),
             page_counter=lambda _p: 1,
         ),
         html_engine=_FakeRenderEngine("html-chromium@1", available=False),
         fallback_engine=Xhtml2PdfFallbackEngine(
-            render_pdf=lambda _t, fname, _title, od: str(Path(od) / fname),
+            render_pdf=lambda _t, fname, _title, od, **_k: str(Path(od) / fname),
             page_counter=lambda _p: 1,
         ),
-        docx_fallback=fail_if_called,
+        docx_renderer=fake_docx_renderer,
         verifier=lambda *_a, **_k: {"pages": 1, "ok": True, "checks": []},
         layout_measurer=lambda _p: [],
     )
-    assert not fb_called
-    assert got["resume_docx_path"] == str(primary_docx)
+    expected = tmp_path / "Jane-Doe-ML-Platform-Engineer-Example-Corp.docx"
+    assert got["resume_docx_path"] == str(expected)
+    assert captured == {
+        "name": "Jane Doe",
+        "request_dir": tmp_path,
+        "filename": expected.name,
+        "paper_size": "a4",
+        "latex_template": "r3sume-modern",
+    }
+
+
+def test_docx_render_balanced_paren_project_url(tmp_path):
+    from docx import Document
+    from agent.docx_render import export_resume_docx_python
+
+    md = (
+        "# Jane Doe\njane@example.com\n\n"
+        "## Projects\n"
+        "**WikiRanker** | Python, FastAPI | [Wiki](https://en.wikipedia.org/wiki/Python_(programming_language)) | May 2024 - Aug 2024\n"
+        "- Ranked technical articles by link centrality.\n"
+    )
+    doc = Document(export_resume_docx_python(parse_markdown_resume(md), tmp_path, "wiki.docx"))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "WikiRanker" in full_text
+    assert "Python, FastAPI" in full_text
+    assert "May 2024 - Aug 2024" in full_text
+    assert "Wiki)" not in full_text and "))" not in full_text
+    urls = _docx_hyperlink_urls(doc)
+    assert "https://en.wikipedia.org/wiki/Python_(programming_language)" in urls
+
+
+def test_link_item_and_trim_separators_are_linear_time():
+    import time
+    from agent.resume_parser import is_link_item, trim_separators
+
+    t0 = time.perf_counter()
+    assert is_link_item("| " * 40 + "x") is False
+    assert is_link_item("[a](https://a.com) " * 40 + "x") is False
+    assert trim_separators("| " * 40 + "x" + " |" * 40) == "x"
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.1, f"Unexpected backtracking delay: {elapsed:.4f}s"
+
+    assert is_link_item(
+        "[Live Demo](https://a.com) | [Wiki](https://en.wikipedia.org/wiki/Python_(programming_language))"
+    ) is True
+    assert is_link_item("[Live Demo](https://a.com)/[Repo](https://b.com)") is True
+    assert trim_separators(" \u00a0 | — – - :  Python, FastAPI  : - – — | ") == "Python, FastAPI"
 
 
 def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
@@ -747,7 +800,9 @@ def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
                 "[Nl](https://evil.example/\nfoo) | [Cr](https://evil.example/\rfoo) | "
                 "[Proto](//evil.example) | [Custom](custom:123) | "
                 "[BadMail](mailto:user:123@evil.com) | [Localhost](localhost:3000/api) | "
+                "[LocalQuery](localhost:3000?a=1) | "
                 "[HostPort](example.com:8080/health) | "
+                "[HostHash](example.com:8080#top) | "
                 "[EmptyMail](mailto:) | [EmptyHttp](https://) | "
                 "[Data](data:text/html,hi) | [File](file:///etc/passwd)"
             ),
@@ -812,7 +867,9 @@ def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
     assert not any("custom:123" in u.lower() for u in urls)
     assert "mailto:user:123@evil.com" not in urls
     assert "https://localhost:3000/api" in urls
+    assert "https://localhost:3000?a=1" in urls
     assert "https://example.com:8080/health" in urls
+    assert "https://example.com:8080#top" in urls
     assert "mailto:" not in urls
     assert "https://" not in urls
 
@@ -845,6 +902,8 @@ def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
             rpr_idx = [rpr_order[c.tag] for c in r_pr if c.tag in rpr_order]
             assert rpr_idx == sorted(rpr_idx), f"Invalid CT_RPr order: {[c.tag for c in r_pr]}"
 
+    assert any(p._p.find(".//" + qn("w:smallCaps")) is not None for p in doc.paragraphs)
+    assert any(p._p.find(".//" + qn("w:ind")) is not None for p in doc.paragraphs if p.style.name == "List Bullet")
     # Path traversal filename must be rejected
     assert export_resume_docx_python(data, tmp_path, "../escape.docx") is None
     assert not (tmp_path.parent / "escape.docx").exists()
