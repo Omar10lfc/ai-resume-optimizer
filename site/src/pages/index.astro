@@ -2,7 +2,14 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { AuthorshipStage } from "../components/AuthorshipStage";
 import { FaqAccordion } from "../components/FaqAccordion";
-import { CheckIcon } from "@phosphor-icons/react";
+import {
+  BookmarkSimpleIcon,
+  ChatTextIcon,
+  CheckIcon,
+  CompassIcon,
+  ListChecksIcon,
+  NotePencilIcon,
+} from "@phosphor-icons/react";
 import {
   FOUNDING_PRICE,
   INCLUDED_FEATURES,
@@ -15,7 +22,7 @@ import {
 
 <BaseLayout
   title="Canto - Your career, in your own words."
-  description="Tailor honest resumes, cover letters, and behavioural stories right beside every job posting. Pay once, bring your own key."
+  description="Tailor honest resumes, cover letters, and behavioral stories right beside every job posting. Pay once, bring your own key."
 >
   <section class="mx-auto max-w-6xl px-4 pt-10 pb-16 sm:px-6 md:pt-14 md:pb-24 lg:px-8">
     <div class="mx-auto max-w-4xl text-center space-y-5">
@@ -23,7 +30,7 @@ import {
         Your career, in your own words.
       </h1>
       <p class="mx-auto max-w-[46ch] text-[1.05rem] sm:text-[1.125rem] leading-relaxed text-ink-2">
-        Tailor honest resumes, cover letters, and behavioural stories right beside every job posting. Pay once, bring your own key.
+        Tailor honest resumes, cover letters, and behavioral stories right beside every job posting. Pay once, bring your own key.
       </p>
       <div class="pt-1">
         <a
@@ -43,27 +50,39 @@ import {
   </section>
 
   <section id="how-it-works" class="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-20 lg:px-8">
-    <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink max-w-[30ch] text-balance">
-      One calm flow from posting to offer
-    </h2>
+    <div class="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
+      <div class="lg:col-span-4">
+        <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink text-balance">
+          From job posting to interview prep
+        </h2>
+      </div>
 
-    <ol class="mt-10 grid grid-cols-1 gap-10 border-t border-line pt-8 md:grid-cols-3 md:gap-8">
-      {WORKFLOW_STAGES.map((stage) => (
-        <li class="space-y-3">
-          <h3 class="text-[1.1rem] font-semibold text-ink leading-snug">
-            {stage.title}
-          </h3>
-          <p class="text-[1rem] leading-relaxed text-ink-2 max-w-[42ch]">
-            {stage.body}
-          </p>
-        </li>
-      ))}
-    </ol>
+      <ol class="lg:col-span-8 divide-y divide-line border-t border-b border-line">
+        {WORKFLOW_STAGES.map((stage, index) => (
+          <li class="py-6 grid grid-cols-[2rem_1fr] gap-4 items-baseline">
+            <span
+              class="font-serif text-[1.35rem] font-semibold text-accent tabular-nums"
+              aria-hidden="true"
+            >
+              {index + 1}
+            </span>
+            <div class="space-y-2">
+              <h3 class="text-[1.1rem] font-semibold text-ink leading-snug">
+                {stage.title}
+              </h3>
+              <p class="text-[1rem] leading-relaxed text-ink-2 max-w-[58ch]">
+                {stage.body}
+              </p>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </div>
   </section>
 
   <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-20 lg:px-8">
     <h2 class="font-serif text-[1.85rem] sm:text-[2.25rem] font-semibold tracking-[-0.02em] leading-[1.15] text-ink max-w-[28ch] text-balance">
-      Built for honesty in every round
+      Keep every claim tied to your work
     </h2>
 
     <div class="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -73,37 +92,79 @@ import {
             Every bullet shows its source
           </h3>
           <p class="text-[1rem] leading-relaxed text-ink-2">
-            Instead of rewriting your resume into mystery prose, Canto traces each line back to your original draft or a Proof Vault story you approved. Numbers and tool claims stay strictly tied to evidence you provided.
+            Canto traces every resume bullet back to your original draft or a Proof Vault story you approved. Numbers, dates, and tool claims stay tied to evidence you provided.
           </p>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-5 border-t border-line text-[0.9rem] text-ink-2">
-          <div class="flex items-start gap-2.5">
-            <span class="mt-2 h-2 w-2 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
-            <span>Emerald marks lines sharpened from your baseline resume.</span>
+        <div class="space-y-3 pt-1">
+          <div class="bg-accent-tint border-l-2 border-accent rounded-r-sm2 px-4 py-3 space-y-1">
+            <p class="inline-flex items-center gap-1.5 text-[0.8125rem] font-semibold text-accent">
+              <NotePencilIcon size={15} weight="bold" aria-hidden="true" />
+              <span>From your draft</span>
+            </p>
+            <p class="text-[0.9rem] leading-snug text-ink">
+              Cut dispatch webhook p95 latency from 420ms to 165ms.
+            </p>
           </div>
-          <div class="flex items-start gap-2.5">
-            <span class="mt-2 h-2 w-2 rounded-full bg-gold-mark shrink-0" aria-hidden="true"></span>
-            <span>Ochre marks verified details added from your Proof Vault.</span>
+          <div class="bg-gold-tint border-l-2 border-gold-mark rounded-r-sm2 px-4 py-3 space-y-1">
+            <p class="inline-flex items-center gap-1.5 text-[0.8125rem] font-semibold text-gold">
+              <BookmarkSimpleIcon size={15} weight="fill" aria-hidden="true" />
+              <span>From Proof Vault</span>
+            </p>
+            <p class="text-[0.9rem] leading-snug text-ink">
+              Added idempotent retries across 14 carrier integrations.
+            </p>
           </div>
         </div>
       </article>
 
-      <article class="card-inset p-7 sm:p-8 lg:col-span-5 space-y-3">
-        <h3 class="text-[1.15rem] font-semibold text-ink">
-          Deep stories you prepare once
-        </h3>
-        <p class="text-[1rem] leading-relaxed text-ink-2">
-          Save two or three real projects across success, failure, and leadership lenses. An optional eight-prompt builder unpacks hurdles, disagreements, trade-offs, and measurable outcomes so one story serves many interviews.
-        </p>
+      <article class="rounded-lg2 border border-accent/20 bg-accent-tint p-7 sm:p-8 lg:col-span-5 flex flex-col justify-between gap-6">
+        <div class="space-y-3">
+          <h3 class="text-[1.15rem] font-semibold text-ink">
+            Deep stories you prepare once
+          </h3>
+          <p class="text-[1rem] leading-relaxed text-ink-2">
+            Save two or three real projects across success, failure, and leadership lenses. An optional eight-prompt builder unpacks hurdles, disagreements, trade-offs, and measurable outcomes so one story serves many interviews.
+          </p>
+        </div>
+        <dl class="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-3 border-t border-accent/20 pt-5 text-[0.875rem]">
+          <div class="space-y-0.5 min-w-0">
+            <dt class="font-semibold text-ink">Success</dt>
+            <dd class="text-ink-2 leading-snug">Measured outcome</dd>
+          </div>
+          <div class="space-y-0.5 min-w-0">
+            <dt class="font-semibold text-ink">Failure</dt>
+            <dd class="text-ink-2 leading-snug">Root cause</dd>
+          </div>
+          <div class="space-y-0.5 min-w-0">
+            <dt class="font-semibold text-ink">Leadership</dt>
+            <dd class="text-ink-2 leading-snug">Trade-off</dd>
+          </div>
+        </dl>
       </article>
 
-      <article class="card-inset p-7 sm:p-8 lg:col-span-5 space-y-3">
-        <h3 class="text-[1.15rem] font-semibold text-ink">
-          Pocket cards shaped for the room
-        </h3>
-        <p class="text-[1rem] leading-relaxed text-ink-2">
-          Move a chapter to Interviewing and open a focused card with your 60 to 90 second pitch, R-STAR-L stories with reflection lines, and spoken answers tailored to the company values you paste in.
-        </p>
+      <article class="card-inset p-7 sm:p-8 lg:col-span-5 flex flex-col justify-between gap-6">
+        <div class="space-y-3">
+          <h3 class="text-[1.15rem] font-semibold text-ink">
+            Pocket cards ready for interviews
+          </h3>
+          <p class="text-[1rem] leading-relaxed text-ink-2">
+            Move a chapter to Interviewing and open a focused card with your 60 to 90 second pitch, R-STAR-L stories with reflection lines, and spoken answers tailored to the company values you paste in.
+          </p>
+        </div>
+        <ul class="border-t border-line pt-5 space-y-2.5 text-[0.875rem] text-ink-2">
+          <li class="flex items-start gap-2.5">
+            <ChatTextIcon size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-gold" />
+            <span>60 to 90 second role pitch</span>
+          </li>
+          <li class="flex items-start gap-2.5">
+            <ListChecksIcon size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-gold" />
+            <span>R-STAR-L stories with reflection</span>
+          </li>
+          <li class="flex items-start gap-2.5">
+            <CompassIcon size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-gold" />
+            <span>Answers linked to company values</span>
+          </li>
+        </ul>
       </article>
 
       <article class="card-surface p-6 sm:p-8 lg:col-span-7 grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
@@ -219,7 +280,7 @@ import {
           Apply with work you can stand behind.
         </h2>
         <p class="text-[1rem] leading-relaxed text-ink-2">
-          Test two full runs with your own API key before deciding, or unlock Canto for life today.
+          Try two full runs with your own API key before deciding, or buy a lifetime license now.
         </p>
       </div>
       <a

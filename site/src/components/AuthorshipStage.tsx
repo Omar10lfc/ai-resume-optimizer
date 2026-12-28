@@ -34,7 +34,7 @@ export function AuthorshipStage() {
           {(
             [
               { id: "sheet", label: "Authorship Sheet" },
-              { id: "workspace", label: "Chrome workspace" },
+              { id: "workspace", label: "Craft workspace" },
             ] as const
           ).map((tab) => {
             const active = view === tab.id;

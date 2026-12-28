@@ -1,6 +1,8 @@
 """Extension readiness guards: least-privilege MV3 permissions + store assets."""
+from datetime import datetime
 import json
 from pathlib import Path
+import re
 import struct
 import zipfile
 
@@ -369,20 +371,60 @@ def test_site_launch_metadata_headers_and_copy():
         "site/src/pages/terms.astro",
         "site/src/pages/refunds.astro",
         "site/src/data/site.ts",
+        "site/src/components/AuthorshipStage.tsx",
     ):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "\u2014" not in text, rel
         assert " \u2013 " not in text, rel
         assert scan_prohibited_terms(text) == [], rel
+        lower = text.lower()
+        for forbidden in (
+            "behavioural",
+            "for the room",
+            "support hoops",
+            "no hoops",
+            "unlock canto for life",
+            "-&gt;",
+        ):
+            assert forbidden not in lower, f"{rel} contains forbidden phrase {forbidden!r}"
+        assert not re.search(
+            r'(?:^|[.!?]\s+|"|>)[\s]*instead of ',
+            text,
+            re.IGNORECASE | re.MULTILINE,
+        ), f"{rel} opens a sentence/block with 'Instead of '"
+        assert not re.search(r"(?<!-)->(?!>)", text), f"{rel} contains ASCII arrow '->'"
 
     index_page = (ROOT / "site" / "src" / "pages" / "index.astro").read_text(encoding="utf-8")
     terms_page = (ROOT / "site" / "src" / "pages" / "terms.astro").read_text(encoding="utf-8")
     privacy_page = (ROOT / "site" / "src" / "pages" / "privacy.astro").read_text(encoding="utf-8")
+    refunds_page = (ROOT / "site" / "src" / "pages" / "refunds.astro").read_text(encoding="utf-8")
     for token in ("Gemini", "OpenRouter"):
         assert token in index_page, f"index.astro missing {token}"
         assert token in terms_page, f"terms.astro missing {token}"
+    for token in ("as is", "limitation of liability"):
+        assert token in terms_page.lower(), f"terms.astro missing {token}"
     for token in ("Delete local Journey", "Vault data", "Forget local data", "Cloudflare Web Analytics", "cookieless"):
         assert token in privacy_page, f"privacy.astro missing {token}"
+
+    sitemap_dates = dict(
+        re.findall(
+            r"<loc>https://canto-app\.pages\.dev(/[^<]*)</loc>\s*<lastmod>(\d{4}-\d{2}-\d{2})</lastmod>",
+            sitemap,
+        )
+    )
+    assert "/" in sitemap_dates, f"sitemap.xml missing valid / lastmod: {sitemap_dates}"
+    datetime.strptime(sitemap_dates["/"], "%Y-%m-%d")
+    for route, page_text in (
+        ("/privacy/", privacy_page),
+        ("/terms/", terms_page),
+        ("/refunds/", refunds_page),
+    ):
+        match = re.search(r"Last updated:\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})", page_text)
+        assert match, f"{route} missing Last updated date"
+        iso_date = datetime.strptime(match.group(1), "%d %B %Y").strftime("%Y-%m-%d")
+        assert sitemap_dates.get(route) == iso_date, (
+            f"{route} sitemap lastmod {sitemap_dates.get(route)!r} != {iso_date!r}"
+        )
 
 
 def test_store_listing_and_screenshot_parity():

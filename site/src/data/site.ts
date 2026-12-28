@@ -86,7 +86,7 @@ export const SAMPLE_BULLETS: readonly SampleBullet[] = [
     whyClearer:
       "Brought forward cross-team judgment from your Vault that rarely fits on a one-page resume draft.",
     talkingPoint:
-      "Instead of forcing a rewrite that slowed either side, I proposed a one-sprint read-view pilot so both teams saw real query times before committing.",
+      "I proposed a one-sprint read-view pilot so both teams could test real query times without slowing writes or delaying analytics.",
     reflection:
       "Sharing query benchmarks before the design meeting would have saved two debate rounds.",
     linkBack:
@@ -104,8 +104,8 @@ export const WORKFLOW_STAGES = [
     body: "Every missing requirement becomes a clear chip. Edit notes, attach real stories from your Proof Vault, and reject any tool you have not actually used so nothing invented reaches your page.",
   },
   {
-    title: "Export and prepare for the room",
-    body: "Download print-ready PDF, DOCX, and LaTeX files alongside an Authorship Sheet, spoken talking points, and R-STAR-L behavioural stories tied to your own notes and the company values you paste.",
+    title: "Export and prepare for interviews",
+    body: "Download print-ready PDF, DOCX, and LaTeX files alongside an Authorship Sheet, spoken talking points, and R-STAR-L behavioral stories tied to your own notes and the company values you paste.",
   },
 ] as const;
 
@@ -113,7 +113,7 @@ export const INCLUDED_FEATURES = [
   "Chrome side panel and web workspace",
   "Truth-checked resume, cover letter, and fit breakdown",
   "Interactive Authorship Sheet on every tailored bullet",
-  "Behavioural Proof Vault with 8-prompt story builder",
+  "Behavioral Proof Vault with 8-prompt story builder",
   "R-STAR-L Interview Pocket Card with company values",
   "Print-ready PDF, DOCX, and LaTeX exports",
   "2 free trial runs with your own API key before buying",
@@ -149,6 +149,6 @@ export const FAQ_ITEMS = [
     id: "refunds",
     question: "What is your refund policy?",
     answer:
-      "If Canto does not help your job search, email cantoapp.support@gmail.com within 14 days of purchase for a full refund through Polar. No hoops and no awkward questions.",
+      "If Canto does not help your job search, email cantoapp.support@gmail.com within 14 days of purchase for a full refund through Polar. Include the checkout email or Polar order ID so we can locate your order quickly.",
   },
 ] as const;
