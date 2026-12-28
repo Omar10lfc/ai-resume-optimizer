@@ -216,6 +216,17 @@
   transform: scale(0.98);
 }
 
+.cta-primary:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 399px) {
+  .site-header .cta-primary {
+    padding: 0.5rem 0.7rem;
+    font-size: 0.8125rem;
+  }
+}
+
 .card-surface {
   background-color: var(--surface);
   border: 1px solid var(--line);

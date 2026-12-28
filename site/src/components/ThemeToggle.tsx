@@ -38,7 +38,7 @@ export function ThemeToggle() {
       type="button"
       onClick={toggle}
       aria-label={mounted ? label : "Toggle color theme"}
-      className="inline-flex h-10 w-10 items-center justify-center rounded-sm2 border border-line bg-surface text-ink-2 transition-[background-color,border-color,color,transform] duration-150 hover:bg-raised-hover hover:text-ink active:scale-[0.98] cursor-pointer"
+      className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-sm2 border border-line bg-surface text-ink-2 transition-[background-color,border-color,color,transform] duration-150 hover:bg-raised-hover hover:text-ink active:scale-[0.98] cursor-pointer"
     >
       {mounted && theme === "dark" ? (
         <SunIcon size={18} weight="regular" aria-hidden="true" />

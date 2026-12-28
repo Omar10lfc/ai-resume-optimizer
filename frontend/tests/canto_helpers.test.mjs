@@ -3784,6 +3784,8 @@ test("Task L-4 demo fixtures and UI copy exclude cliché placeholders and en-das
     "example.com",
     "45k",
     "99.95%",
+    "5+ years",
+    "Helm",
     "2022\u2013Present",
   ]) {
     assert.equal(

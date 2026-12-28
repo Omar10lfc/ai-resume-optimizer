@@ -152,7 +152,7 @@ const DEMO_RESULT: OptimizationResult = {
     "- **Added idempotent webhook retries with dead-letter alerts across 14 carrier integrations:** After retried carrier events sent duplicate notices, I shipped event-level idempotency keys and dead-letter alerts across all 14 carrier integrations.",
     "- **Moved 9 nightly billing scripts onto one monitored Python worker queue:** Consolidating 9 cron jobs into one worker queue gave us clear retries and logs with zero dropped invoices during cutover.",
   ].join("\n"),
-  ats_result: "Matched 14 / 17 target keywords (82%).\nMissing: OpenTelemetry, Kubernetes, Helm.",
+  ats_result: "Matched 14 / 17 target keywords (82%).\nMissing: OpenTelemetry, Kubernetes.",
   feedback: "Strong measurable impact in webhook latency, retry reliability, and billing cutover. Add telemetry details only if accurate.",
   ats_percentage: 82,
   llm_quality_score: 92,
@@ -214,7 +214,7 @@ const DEMO_RESULT: OptimizationResult = {
   ],
   requirement_matches: [
     {
-      requirement: "5+ years building production Python and FastAPI backend services",
+      requirement: "3+ years building production Python and FastAPI backend services",
       status: "covered",
       evidence: ["Cut dispatch webhook p95 latency from 420ms to 165ms"],
       missing: [],
@@ -540,7 +540,7 @@ const DEMO_FIXTURE: BreakFixture = {
     field_gaps: [
       {
         skill: "OpenTelemetry",
-        role_count: 3,
+        role_count: 2,
         example_roles: [
           "Senior Backend Engineer at Northline Freight",
           "Principal Reliability Engineer at Lattice Cloud",
@@ -558,7 +558,7 @@ const DEMO_FIXTURE: BreakFixture = {
       },
       {
         skill: "GraphQL",
-        role_count: 2,
+        role_count: 1,
         example_roles: ["Senior Platform Engineer at Northwind"],
         covered_in_vault: false,
       },

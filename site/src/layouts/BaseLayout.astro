@@ -64,10 +64,10 @@ const ogImageUrl = new URL("/images/canto-workspace.png", Astro.site ?? SITE_URL
     <div id="top-sentinel" class="h-px w-full pointer-events-none" aria-hidden="true"></div>
 
     <header id="site-header" class="site-header sticky top-0 z-40 h-16">
-      <div class="mx-auto flex h-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+      <div class="mx-auto flex h-full max-w-6xl items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 lg:px-8">
         <a
           href="/"
-          class="inline-flex items-center gap-2.5 text-ink no-underline focus-visible:outline-none"
+          class="inline-flex items-center gap-2 sm:gap-2.5 text-ink no-underline focus-visible:outline-none"
         >
           <svg
             width="28"
@@ -75,7 +75,7 @@ const ogImageUrl = new URL("/images/canto-workspace.png", Astro.site ?? SITE_URL
             viewBox="0 0 64 64"
             fill="none"
             aria-hidden="true"
-            class="shrink-0"
+            class="w-6 h-6 sm:w-7 sm:h-7 shrink-0"
           >
             <path
               d="M16 25C16 13.5 24.5 6 38.5 6C44.5 6 48 8.8 48 13.5V56.8C48 58.25 46.32 59.05 45.2 58.13L32 47.4L18.8 58.13C17.68 59.05 16 58.25 16 56.8V25Z"
@@ -90,7 +90,7 @@ const ogImageUrl = new URL("/images/canto-workspace.png", Astro.site ?? SITE_URL
             />
             <circle cx="38.5" cy="25.5" r="3.8" fill="var(--gold-mark, #B4691E)" />
           </svg>
-          <span class="font-serif text-[1.4rem] font-semibold tracking-[-0.02em] leading-none">
+          <span class="font-serif text-[1.2rem] sm:text-[1.4rem] font-semibold tracking-[-0.02em] leading-none">
             Canto
           </span>
         </a>
@@ -107,7 +107,7 @@ const ogImageUrl = new URL("/images/canto-workspace.png", Astro.site ?? SITE_URL
           </a>
         </nav>
 
-        <div class="flex items-center gap-2 sm:gap-3">
+        <div class="flex items-center gap-1.5 sm:gap-3">
           <ThemeToggle client:load />
           <a
             href={POLAR_CHECKOUT_URL}
