@@ -3750,12 +3750,18 @@ test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter t
         assert.equal(seen[1].url, "http://127.0.0.1:8000/api/v1/review/classify");
         assert.equal(seen[1].headers.has("x-canto-license-key"), false, "/api/v1/review/classify must omit X-Canto-License-Key");
         assert.equal(seen[2].url, "http://127.0.0.1:8000/api/v1/step1");
-        assert.equal(seen[2].headers.has("x-canto-license-key"), false, "/api/v1/step1 must omit X-Canto-License-Key");
+        assert.equal(seen[2].headers.get("x-canto-license-key"), "CANTO-LIVE-SECRET", "/api/v1/step1 must receive X-Canto-License-Key");
         assert.equal(seen[3].url, "http://127.0.0.1:8000/api/v1/license/status");
         assert.equal(seen[3].headers.get("x-canto-license-key"), "CANTO-LIVE-SECRET", "/api/v1/license/status must receive X-Canto-License-Key");
         assert.equal(seen[4].url, "http://127.0.0.1:8000/api/v1/step2");
         assert.equal(seen[4].headers.get("x-canto-license-key"), "CANTO-LIVE-SECRET", "/api/v1/step2 must receive X-Canto-License-Key");
         assert.equal(seen[5].headers.has("x-canto-license-key"), false, "whitespace-only licenseKey must not emit X-Canto-License-Key");
+
+        const settingsSrc = fs.readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
+        assert.match(settingsSrc, /testResult\.ok === true/);
+        assert.match(settingsSrc, /testResult\.ok === null/);
+        assert.match(settingsSrc, /bg-inset border-line text-ink-2/);
+        assert.match(settingsSrc, /<Info\s/);
       },
     );
   } finally {

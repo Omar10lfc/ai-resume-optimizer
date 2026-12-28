@@ -1,7 +1,9 @@
 """Environment setup, model constants, output directories, and tuning knobs."""
+import logging
 import os
 import shutil
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -73,6 +75,74 @@ INTERVIEW_PREP_MODEL = os.environ.get("INTERVIEW_PREP_MODEL", _EMERGENCY_MODEL)
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip()
 
 
+_LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", ""})
+
+
+def effective_bind_host() -> str:
+    return (
+        os.environ.get("APP_BIND_HOST")
+        or os.environ.get("HOST")
+        or "127.0.0.1"
+    ).strip().lower()
+
+
+def is_nonlocal_bind() -> bool:
+    return effective_bind_host() not in _LOCAL_BIND_HOSTS
+
+
+def is_hosted_byok_mode() -> bool:
+    return (
+        os.environ.get("POLAR_LICENSE_REQUIRED", "").strip().lower() in {"1", "true", "yes", "on"}
+        or os.environ.get("SKIP_STARTUP_HEALTHCHECK", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+
+
+def server_has_llm_key() -> bool:
+    if LLM_PROVIDER in {"ollama", "lmstudio", "openai-compatible"} or bool(LLM_BASE_URL):
+        return True
+    key = os.environ.get("GROQ_API_KEY", "").strip()
+    return bool(key) and key != "your_groq_key_here"
+
+
+def parse_allowed_origins(raw: str | None = None) -> list[str]:
+    source = os.environ.get("ALLOWED_ORIGINS", "") if raw is None else raw
+    log = logging.getLogger(__name__)
+    origins: list[str] = []
+    seen: set[str] = set()
+    for token in source.split(","):
+        origin = token.strip().rstrip("/")
+        if not origin:
+            continue
+        if "*" in origin or "?" in origin or "#" in origin or any(ch.isspace() for ch in origin):
+            log.warning("Ignoring invalid ALLOWED_ORIGINS entry: %r", origin)
+            continue
+        parts = urlsplit(origin)
+        try:
+            port = parts.port
+        except ValueError:
+            log.warning("Ignoring invalid ALLOWED_ORIGINS entry: %r", origin)
+            continue
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.path
+            or parts.query
+            or parts.fragment
+        ):
+            log.warning("Ignoring invalid ALLOWED_ORIGINS entry: %r", origin)
+            continue
+        host = parts.hostname.lower()
+        if ":" in host:
+            host = f"[{host}]"
+        normalized = f"{parts.scheme.lower()}://{host}{f':{port}' if port else ''}"
+        if normalized not in seen:
+            seen.add(normalized)
+            origins.append(normalized)
+    return origins
+
+
 def local_llm_providers_allowed() -> bool:
     """Allow per-request loopback LLM endpoints (Ollama / LM Studio) only locally
     unless explicitly enabled via ALLOW_LOCAL_LLM_PROVIDERS."""
@@ -81,12 +151,7 @@ def local_llm_providers_allowed() -> bool:
         return True
     if explicit in {"0", "false", "no", "off"}:
         return False
-    bind_host = (
-        os.environ.get("APP_BIND_HOST")
-        or os.environ.get("HOST")
-        or "127.0.0.1"
-    ).strip().lower()
-    return bind_host in {"127.0.0.1", "localhost", "::1", ""}
+    return not is_nonlocal_bind()
 # Hard cap per LLM call in seconds (the SDK's own default is 10 minutes - a hung
 # call used to stall the serialized pipeline for everyone).
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", 120))

@@ -168,8 +168,53 @@ def test_health_reports_skipped_without_startup_check(client, monkeypatch):
                         set())
     body = client.get("/api/v1/health").json()
     assert body["ok"] is None
-    assert "skipped" in body["message"]
+    assert "Server ready" in body["message"]
+    assert "SKIP_STARTUP_HEALTHCHECK" not in body["message"]
     assert body["url_import"] == {"enabled": False, "allowed_domains": []}
+
+
+def test_health_hosted_byok_mode_without_server_key(monkeypatch):
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setattr(server_app.agent_config, "LLM_BASE_URL", "")
+    monkeypatch.setattr(server_app.agent_config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(server_app.agent_config, "ALLOWED_JOB_URL_DOMAINS", set())
+    app_instance = server_app.create_app()
+    with TestClient(app_instance) as c:
+        body = c.get("/api/v1/health").json()
+    assert body["ok"] is None
+    assert "BYOK server ready" in body["message"]
+    assert ".env" not in body["message"]
+    assert "SKIP_STARTUP_HEALTHCHECK" not in body["message"]
+
+
+def test_allowed_origins_cors_validates_and_rejects_wildcard(monkeypatch, caplog):
+    monkeypatch.setenv(
+        "ALLOWED_ORIGINS",
+        "HTTPS://Canto-App.Pages.Dev, https://canto-app.pages.dev/, *, https://*.evil.test, http://bad/path, https://example.com?, https://example.com#",
+    )
+    assert server_app.agent_config.parse_allowed_origins() == ["https://canto-app.pages.dev"]
+    assert server_app.agent_config.parse_allowed_origins("HTTPS://[::1]:8443/") == ["https://[::1]:8443"]
+    with caplog.at_level(logging.WARNING):
+        app_instance = server_app.create_app()
+    c = TestClient(app_instance)
+    ok_resp = c.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "https://canto-app.pages.dev",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert ok_resp.headers.get("access-control-allow-origin") == "https://canto-app.pages.dev"
+    bad_resp = c.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "https://attacker.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert bad_resp.headers.get("access-control-allow-origin") is None
+    assert any("ALLOWED_ORIGINS" in rec.message for rec in caplog.records)
 
 
 def test_health_reports_url_import_allowlist(client, monkeypatch):
@@ -205,13 +250,46 @@ def test_health_reflects_startup_check_when_lifespan_ran(monkeypatch):
 
 def test_startup_warning_when_auth_unset_and_nonlocal_bind(monkeypatch, capsys):
     """Item 9: the lifespan prints the startup warning when APP_AUTH_* is
-    unset and APP_BIND_HOST is non-local."""
+    unset and APP_BIND_HOST is non-local with PROFILE_DB_ENABLED=False
+    or explicit ALLOW_SHARED_LOCAL_PROFILE_DB=1/on."""
     monkeypatch.setattr(server_app, "AUTH_CREDENTIALS", None)
     monkeypatch.setenv("APP_BIND_HOST", "0.0.0.0")
+    monkeypatch.setattr(server_app.agent_config, "PROFILE_DB_ENABLED", False)
     with TestClient(server_app.app) as c:
         assert c.get("/api/v1/health").status_code == 200
     assert ("APP_AUTH_USERNAME/APP_AUTH_PASSWORD are not set"
             in capsys.readouterr().out)
+
+    monkeypatch.setattr(server_app.agent_config, "PROFILE_DB_ENABLED", True)
+    monkeypatch.setenv("ALLOW_SHARED_LOCAL_PROFILE_DB", "1")
+    with TestClient(server_app.app) as c:
+        assert c.get("/api/v1/health").status_code == 200
+    assert ("APP_AUTH_USERNAME/APP_AUTH_PASSWORD are not set"
+            in capsys.readouterr().out)
+
+    monkeypatch.setenv("ALLOW_SHARED_LOCAL_PROFILE_DB", "on")
+    with TestClient(server_app.app) as c:
+        assert c.get("/api/v1/health").status_code == 200
+    assert ("APP_AUTH_USERNAME/APP_AUTH_PASSWORD are not set"
+            in capsys.readouterr().out)
+
+
+def test_startup_refuses_unauthenticated_nonlocal_bind_with_profile_db(monkeypatch):
+    monkeypatch.setattr(server_app, "AUTH_CREDENTIALS", None)
+    monkeypatch.setenv("APP_BIND_HOST", "0.0.0.0")
+    monkeypatch.setattr(server_app.agent_config, "PROFILE_DB_ENABLED", True)
+    monkeypatch.delenv("ALLOW_SHARED_LOCAL_PROFILE_DB", raising=False)
+    monkeypatch.delenv("PROFILE_DB_PATH", raising=False)
+    with pytest.raises(RuntimeError, match="PROFILE_DB_PATH=off"):
+        with TestClient(server_app.app):
+            pass
+
+    # Setting PROFILE_DB_PATH=off in env after import must NOT bypass the guard
+    # while PROFILE_DB_ENABLED stays True on the store.
+    monkeypatch.setenv("PROFILE_DB_PATH", "off")
+    with pytest.raises(RuntimeError, match="PROFILE_DB_PATH=off"):
+        with TestClient(server_app.app):
+            pass
 
 
 def test_no_startup_warning_when_local_bind_or_auth_set(monkeypatch, capsys):

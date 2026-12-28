@@ -3,6 +3,9 @@ and importing test modules, so this runs before ``agent.config`` reads its
 environment."""
 
 import os
+import sys
+
+import pytest
 
 # Round 8 made the checkpoint store durable BY DEFAULT (the workspace's
 # gitignored data/checkpoints/checkpoints.sqlite3). Tests pin the escape
@@ -42,3 +45,15 @@ os.environ["LLM_PROVIDER"] = "groq"
 # seeding a dummy key prevents import-time config failures on CI runners or
 # clean checkouts without a local .env file.
 os.environ.setdefault("GROQ_API_KEY", "gsk_test_dummy_key_for_tests")
+
+
+@pytest.fixture(autouse=True)
+def _reset_server_rate_limits():
+    def _reset() -> None:
+        mod = sys.modules.get("server.app")
+        if mod is not None and hasattr(mod, "reset_rate_limits"):
+            mod.reset_rate_limits()
+
+    _reset()
+    yield
+    _reset()

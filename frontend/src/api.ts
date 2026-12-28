@@ -824,7 +824,7 @@ export async function runStep1(
   callbacks: StreamCallbacks<Step1DonePayload>,
   options?: StepRequestOptions,
 ) {
-  return streamStep("/api/v1/step1", formData, callbacks, "done", options, false);
+  return streamStep("/api/v1/step1", formData, callbacks, "done", options, true);
 }
 
 export async function runStep2(

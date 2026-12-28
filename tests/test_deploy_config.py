@@ -305,6 +305,7 @@ def test_docker_compose_canto_naming_and_hardening():
         r"(?m)^shm_size:\s*2g$",
         r'(?m)^user:\s*"\$\{HOST_UID:-1000\}:\$\{HOST_GID:-1000\}"$',
         r"(?m)^-\s*APP_BIND_HOST=0\.0\.0\.0$",
+        r"(?m)^-\s*ALLOW_SHARED_LOCAL_PROFILE_DB=1$",
         r"http://localhost:8000/api/v1/health",
     ):
         assert re.search(pattern, code), f"docker-compose.yml missing {pattern}"
@@ -312,6 +313,8 @@ def test_docker_compose_canto_naming_and_hardening():
     assert not re.search(
         r"(?i)ALLOW_LOCAL_LLM_PROVIDERS\s*[:=]\s*['\"]?true\b", code
     ), "ALLOW_LOCAL_LLM_PROVIDERS must not be hardcoded to true"
+    dockerfile_code = "\n".join(_active_lines(REPO_ROOT / "Dockerfile"))
+    assert "ALLOW_SHARED_LOCAL_PROFILE_DB" not in dockerfile_code
 
 
 def test_docker_smoke_test_doc_updated_without_fake_results():

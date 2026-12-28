@@ -40,6 +40,8 @@ services:
       # Item 9: the startup warning (server/app.py) fires when APP_AUTH_*
       # is unset and this address is non-local.
       - APP_BIND_HOST=0.0.0.0
+      # Safe here only because ports above bind strictly to 127.0.0.1:8000:8000.
+      - ALLOW_SHARED_LOCAL_PROFILE_DB=1
     healthcheck:
       test: ["CMD", "python", "-c", "import base64, os, urllib.request; req = urllib.request.Request('http://localhost:8000/api/v1/health'); u = os.environ.get('APP_AUTH_USERNAME', ''); p = os.environ.get('APP_AUTH_PASSWORD', ''); u and p and req.add_header('Authorization', 'Basic ' + base64.b64encode(f'{u}:{p}'.encode('utf-8')).decode('ascii')); urllib.request.urlopen(req)"]
       interval: 30s

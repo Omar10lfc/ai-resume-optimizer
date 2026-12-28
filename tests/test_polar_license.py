@@ -492,8 +492,8 @@ def test_review_fixes_benefit_bool_reservations_step1_and_idempotency(
     )
     assert unlocked_retry.status_code == 200
 
-    # Step 1 is NOT blocked even when trial_runs_remaining == 0.
-    s1 = client.post(
+    # Step 1 enforces license pre-check on server key when trial_runs_remaining == 0.
+    s1_blocked = client.post(
         "/api/v1/step1",
         data={
             "job_description": _step2_form()["job_description"],
@@ -501,8 +501,8 @@ def test_review_fixes_benefit_bool_reservations_step1_and_idempotency(
         },
         headers={CLIENT_TRIAL_ID_HEADER: "trial-idem-user"},
     )
-    assert s1.status_code == 200
-    assert _parse_sse_events(s1.text)[-1]["type"] == "done"
+    assert s1_blocked.status_code == 402
+    assert s1_blocked.json()["error"]["code"] == "LICENSE_REQUIRED"
 
     # GET /api/v1/license/status validates a supplied key even when POLAR_LICENSE_REQUIRED=false.
     monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "0")
@@ -513,3 +513,83 @@ def test_review_fixes_benefit_bool_reservations_step1_and_idempotency(
     assert opt_status.status_code == 200
     assert opt_status.json()["status"] == "granted"
     assert opt_status.json()["unlocked"] is True
+
+
+def test_step1_byok_and_license_access_guards(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        runners,
+        "stream_step1",
+        lambda *_a, **_kw: iter([{"type": "done", "session": "00000000-0000-4000-8000-000000000002", "missing_skills": ""}]),
+    )
+    monkeypatch.setattr(
+        server_app,
+        "validate_polar_license_key",
+        lambda key, **_kw: (
+            LicenseValidationResult(valid=True, status="granted", message="ok")
+            if key == "CANTO-GOOD"
+            else LicenseValidationResult(valid=False, status="upstream_error", message="down")
+            if key == "CANTO-DOWN"
+            else LicenseValidationResult(valid=False, status="invalid", message="bad")
+        ),
+    )
+    form = {
+        "job_description": _step2_form()["job_description"],
+        "resume_text": _step2_form()["resume_text"],
+    }
+    client = _make_client(monkeypatch)
+
+    # 1) Pure-BYOK server (no server key) + no client key -> 400 API_KEY_REQUIRED & releases idempotency key.
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setattr(agent.config, "LLM_BASE_URL", "")
+    monkeypatch.setattr(agent.config, "LLM_PROVIDER", "groq")
+    r_nokey = client.post("/api/v1/step1", data=form, headers={"Idempotency-Key": "idem-s1-nokey"})
+    assert r_nokey.status_code == 400
+    assert r_nokey.json()["error"]["code"] == "API_KEY_REQUIRED"
+    assert ".env" not in r_nokey.json()["error"]["message"]
+
+    # Retry with same Idempotency-Key + client BYOK key succeeds (key was released).
+    r_byok_retry = client.post(
+        "/api/v1/step1",
+        data=form,
+        headers={
+            "Idempotency-Key": "idem-s1-nokey",
+            "X-LLM-Provider": "groq",
+            "X-LLM-Api-Key": "gsk_client_key",
+        },
+    )
+    assert r_byok_retry.status_code == 200
+    assert _parse_sse_events(r_byok_retry.text)[-1]["type"] == "done"
+
+    # 2) Server key + POLAR_LICENSE_REQUIRED=1
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_server_key")
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "1")
+    trial_headers = {CLIENT_TRIAL_ID_HEADER: "step1-trial-client"}
+
+    # Remaining trial > 0 -> 200 without decrementing trial quota.
+    r_trial_ok = client.post("/api/v1/step1", data=form, headers=trial_headers)
+    assert r_trial_ok.status_code == 200
+    assert client.get("/api/v1/license/status", headers=trial_headers).json()["trial_runs_remaining"] == 1
+
+    # Invalid / upstream error / valid license key checks.
+    assert client.post(
+        "/api/v1/step1", data=form, headers={**trial_headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-BAD"}
+    ).status_code == 403
+    assert client.post(
+        "/api/v1/step1", data=form, headers={**trial_headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-DOWN"}
+    ).status_code == 503
+    assert client.post(
+        "/api/v1/step1", data=form, headers={**trial_headers, CLIENT_LICENSE_KEY_HEADER: "CANTO-GOOD"}
+    ).status_code == 200
+
+    # Exhaust trials -> 402 LICENSE_REQUIRED on server key, but 200 with client BYOK key.
+    server_app.default_trial_tracker().record_run("step1-trial-client")
+    r_exhausted = client.post("/api/v1/step1", data=form, headers=trial_headers)
+    assert r_exhausted.status_code == 402
+    assert r_exhausted.json()["error"]["code"] == "LICENSE_REQUIRED"
+    r_byok_bypass = client.post(
+        "/api/v1/step1",
+        data=form,
+        headers={**trial_headers, "X-LLM-Provider": "gemini", "X-LLM-Api-Key": "AIza_client"},
+    )
+    assert r_byok_bypass.status_code == 200

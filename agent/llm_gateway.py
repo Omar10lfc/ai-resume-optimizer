@@ -393,6 +393,10 @@ def ensure_provider_configured(
                 f"API key is required for {active_provider}. "
                 f"Enter your {active_provider} API key in Settings."
             )
+        if _cfg.is_hosted_byok_mode():
+            raise EnvironmentError(
+                "Add your API key in Settings (free Groq or Gemini keys work) to run Canto."
+            )
         raise EnvironmentError(
             "GROQ_API_KEY is not set. "
             "Please set it in your .env file or as an environment variable.\n"

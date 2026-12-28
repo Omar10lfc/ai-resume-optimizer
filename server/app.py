@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
@@ -126,6 +127,110 @@ _RUN_LOCK = threading.Lock()   # one pipeline at a time
 _REGEN_LIMITS: dict[int, float] = {}
 _REGEN_LIMITS_LOCK = threading.Lock()
 _REGEN_LIMIT_PER_APP_SECONDS = 60.0
+
+_RATE_LIMIT_WINDOW_SECONDS = 60.0
+
+
+class _SlidingWindowRateLimiter:
+    """Bounded per-(bucket, ip) sliding-window limiter using monotonic time."""
+
+    def __init__(self, max_keys: int = 4096) -> None:
+        self._max_keys = max(1, int(max_keys))
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def allow(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: float = _RATE_LIMIT_WINDOW_SECONDS,
+        now: float | None = None,
+    ) -> tuple[bool, int]:
+        ts = time.monotonic() if now is None else now
+        cutoff = ts - window_seconds
+        with self._lock:
+            dq = self._hits.get(key)
+            if dq is None:
+                while len(self._hits) >= self._max_keys:
+                    self._hits.popitem(last=False)
+                dq = deque()
+                self._hits[key] = dq
+            else:
+                self._hits.move_to_end(key)
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, math.ceil((dq[0] + window_seconds) - ts))
+                return False, retry_after
+            dq.append(ts)
+            return True, 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+def _trusted_proxy_hops() -> int:
+    raw = os.environ.get("TRUSTED_PROXY_HOPS", "").strip()
+    if raw:
+        try:
+            hops = int(raw)
+        except ValueError:
+            return 0
+        return hops if hops >= 0 else 0
+    return 1 if os.environ.get("K_SERVICE", "").strip() else 0
+
+
+def _client_ip(request: Request) -> str:
+    """Resolve client IP from the rightmost trusted X-Forwarded-For hop so
+    spoofed leftmost prefixes cannot bypass per-IP rate limits."""
+    hops_trusted = _trusted_proxy_hops()
+    if hops_trusted > 0:
+        xff = request.headers.get("X-Forwarded-For", "")
+        entries = [part.strip() for part in xff.split(",") if part.strip()]
+        if len(entries) >= hops_trusted:
+            return entries[-hops_trusted][:64]
+    host = request.client.host if request.client else ""
+    return (host or "unknown")[:64]
+
+
+def _rate_limit_from_env(env_var: str, default_limit: int) -> int:
+    raw = os.environ.get(env_var, "").strip()
+    if not raw:
+        return default_limit
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default_limit
+    return parsed if parsed > 0 else default_limit
+
+
+def _enforce_ip_rate_limit(
+    request: Request,
+    bucket: str,
+    env_var: str,
+    default_limit: int,
+) -> None:
+    limiter: _SlidingWindowRateLimiter | None = getattr(request.app.state, "rate_limiter", None)
+    if limiter is None:
+        return
+    limit = _rate_limit_from_env(env_var, default_limit)
+    key = f"{bucket}:{_client_ip(request)}"
+    allowed, retry_after = limiter.allow(key, limit, _RATE_LIMIT_WINDOW_SECONDS)
+    if not allowed:
+        raise APIHTTPException(
+            HTTP_429_TOO_MANY_REQUESTS,
+            "Rate limit exceeded. Try again shortly.",
+            code="RATE_LIMITED",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def reset_rate_limits(target_app: FastAPI | None = None) -> None:
+    instance = app if target_app is None else target_app
+    limiter = getattr(instance.state, "rate_limiter", None)
+    if limiter is not None:
+        limiter.reset()
 
 _UPLOAD_SUFFIXES = {".pdf", ".docx"}
 _ARTIFACT_CONTENT_TYPES = {
@@ -398,6 +503,51 @@ def _build_license_status(
         "trial_runs_remaining": remaining,
         "checkout_url": cfg.checkout_url,
     }
+
+
+def _enforce_step1_access(request: Request, llm_override: ProviderOverride | None) -> None:
+    """Require a BYOK or server key and pre-check license/trial status without consuming quota."""
+    client_has_key = bool(
+        llm_override
+        and (llm_override.api_key or llm_override.provider in LOCAL_CLIENT_PROVIDERS)
+    )
+    if not client_has_key and not agent_config.server_has_llm_key():
+        raise APIHTTPException(
+            HTTP_400_BAD_REQUEST,
+            "Add your API key in Settings (free Groq or Gemini keys work) to run Canto.",
+            code="API_KEY_REQUIRED",
+        )
+    if not client_has_key:
+        cfg = load_polar_config()
+        if cfg.required:
+            key = _client_license_key(request)
+            if key:
+                check = validate_polar_license_key(key, config=cfg)
+                if check.valid:
+                    return
+                if check.status == "upstream_error":
+                    raise APIHTTPException(
+                        HTTP_503_SERVICE_UNAVAILABLE,
+                        check.message,
+                        code="LICENSE_VERIFICATION_UNAVAILABLE",
+                        details={"checkout_url": cfg.checkout_url},
+                    )
+                raise APIHTTPException(
+                    HTTP_403_FORBIDDEN,
+                    check.message,
+                    code="LICENSE_INVALID",
+                    details={"status": check.status, "checkout_url": cfg.checkout_url},
+                )
+            if default_trial_tracker().remaining(_client_trial_id(request), cfg.trial_runs_limit) <= 0:
+                raise APIHTTPException(
+                    HTTP_402_PAYMENT_REQUIRED,
+                    "Your free trial runs are used. Enter a Polar license key in Settings or get a lifetime license.",
+                    code="LICENSE_REQUIRED",
+                    details={
+                        "trial_runs_limit": cfg.trial_runs_limit,
+                        "checkout_url": cfg.checkout_url,
+                    },
+                )
 
 
 def _enforce_step2_license(
@@ -858,14 +1008,24 @@ async def lifespan(app: FastAPI):
     # Item 9: startup warning when APP_AUTH_* is unset on a non-local bind
     # (docker-compose.yml publishes on 127.0.0.1 by default and sets
     # APP_BIND_HOST=0.0.0.0 inside the container).
-    if AUTH_CREDENTIALS is None:
-        bind_host = (os.environ.get("APP_BIND_HOST")
-                     or os.environ.get("HOST") or "127.0.0.1").strip().lower()
-        if bind_host not in ("127.0.0.1", "localhost", "::1", ""):
-            print("[Auth] WARNING: APP_AUTH_USERNAME/APP_AUTH_PASSWORD are not "
-                  "set and the server is bound to a non-local address "
-                  f"({bind_host}); anyone who can reach the port can spend the "
-                  "model quota. Set APP_AUTH_* or bind to 127.0.0.1.")
+    if AUTH_CREDENTIALS is None and agent_config.is_nonlocal_bind():
+        bind_host = agent_config.effective_bind_host()
+        profile_enabled = default_workspace_store()._is_profile_enabled()
+        allow_shared_profile = (
+            os.environ.get("ALLOW_SHARED_LOCAL_PROFILE_DB", "").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        if profile_enabled and not allow_shared_profile:
+            raise RuntimeError(
+                "Refusing to start unauthenticated on a non-local bind with PROFILE_DB_PATH enabled. "
+                "Set PROFILE_DB_PATH=off for stateless hosted mode, configure "
+                "APP_AUTH_USERNAME/APP_AUTH_PASSWORD, or set ALLOW_SHARED_LOCAL_PROFILE_DB=1 "
+                "only behind localhost port-forwarding."
+            )
+        print("[Auth] WARNING: APP_AUTH_USERNAME/APP_AUTH_PASSWORD are not "
+              "set and the server is bound to a non-local address "
+              f"({bind_host}); anyone who can reach the port can spend the "
+              "model quota. Set APP_AUTH_* or bind to 127.0.0.1.")
     agent_config.init_output_dirs()
     agent_config.start_background_cleanup()
     # MR3: runs left 'running' by a previous process are dead (their mid-run
@@ -881,7 +1041,11 @@ async def lifespan(app: FastAPI):
     # hit a confusing provider error deep inside Step 2. One cheap /models
     # call (zero generation tokens).
     health = None
-    if os.environ.get("SKIP_STARTUP_HEALTHCHECK", "").lower() != "1":
+    skip_health = (
+        os.environ.get("SKIP_STARTUP_HEALTHCHECK", "").strip().lower() in {"1", "true", "yes", "on"}
+        or (agent_config.is_hosted_byok_mode() and not agent_config.server_has_llm_key())
+    )
+    if not skip_health:
         ok, message = check_provider_health()
         print(f"[Health] Groq: {'OK' if ok else 'PROBLEM'} - {message}")
         if not ok:
@@ -905,11 +1069,19 @@ def create_app() -> FastAPI:
                   lifespan=lifespan,
                   dependencies=[Depends(require_auth)])
 
-    # Dev convenience for direct, non-proxy browser calls (Vite dev origin) and
-    # for the browser-extension client (chrome-extension://<32-char id>).
+    app.state.rate_limiter = _SlidingWindowRateLimiter(max_keys=4096)
+
+    # Dev convenience for direct, non-proxy browser calls (Vite dev origin),
+    # explicitly allowlisted hosted origins (ALLOWED_ORIGINS), and the
+    # browser-extension client (chrome-extension://<32-char id>).
+    allow_origins = list(dict.fromkeys([
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        *agent_config.parse_allowed_origins(),
+    ]))
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_origins=allow_origins,
         allow_origin_regex=os.environ.get(
             "EXTENSION_ORIGINS", r"^chrome-extension://[a-p]{32}$"),
         allow_methods=["*"],
@@ -958,6 +1130,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/health", response_model=HealthResponse)
     def get_health(request: Request) -> dict:
+        _enforce_ip_rate_limit(request, "health", "RATE_LIMIT_HEALTH_PER_MIN", 60)
         # BYOK clients verify THEIR key/provider, not the server's (one cheap
         # /models call, zero generation tokens).
         override = _client_llm_override(request)
@@ -977,11 +1150,16 @@ def create_app() -> FastAPI:
                     model=override.model,
                 )
             return _health_with_url_import({"ok": ok, "message": message})
+        if agent_config.is_hosted_byok_mode() and not agent_config.server_has_llm_key():
+            return _health_with_url_import({
+                "ok": None,
+                "message": "BYOK server ready. Add your model API key in Settings to run.",
+            })
         health = getattr(request.app.state, "health", None)
         if health is None:
             return _health_with_url_import({
                 "ok": None,
-                "message": "Startup health check skipped (SKIP_STARTUP_HEALTHCHECK=1).",
+                "message": "Server ready. Click Test connection with your settings to verify provider access.",
             })
         return _health_with_url_import(health)
 
@@ -993,6 +1171,7 @@ def create_app() -> FastAPI:
     def post_license_validate(
         request: Request, payload: LicenseValidateRequest
     ) -> dict[str, Any]:
+        _enforce_ip_rate_limit(request, "license", "RATE_LIMIT_LICENSE_PER_MIN", 20)
         return _build_license_status(
             request,
             license_key_override=payload.license_key,
@@ -1006,6 +1185,7 @@ def create_app() -> FastAPI:
               resume_file: UploadFile | None = File(None),
               session: str = Form(""),
               triage_prefs: str = Form("")) -> StreamingResponse:
+        _enforce_ip_rate_limit(request, "step1", "RATE_LIMIT_STEP1_PER_MIN", 20)
         idem_key = _parse_idempotency_key(request)
         llm_override = _client_llm_override(request)
         parsed_triage_prefs = _parse_triage_prefs(triage_prefs)
@@ -1013,6 +1193,7 @@ def create_app() -> FastAPI:
             job_description, resume_text, resume_file)
         temp = [resume_path] if resume_path else []
         idem_claimed = False
+        access_rejected = False
         try:
             session = _safeguard_session(session)
             if idem_key:
@@ -1044,6 +1225,11 @@ def create_app() -> FastAPI:
                 if replay is not None:
                     return replay
                 idem_claimed = True
+            try:
+                _enforce_step1_access(request, llm_override)
+            except APIHTTPException:
+                access_rejected = True
+                raise
             step1_params = inspect.signature(runners.stream_step1).parameters
             step1_kwargs: dict[str, Any] = {}
             if "llm_override" in step1_params or any(
@@ -1063,9 +1249,12 @@ def create_app() -> FastAPI:
             )
         except BaseException:
             if idem_claimed and idem_key:
-                default_workspace_store().fail_idempotency_key(
-                    idem_key, "Request setup failed."
-                )
+                if access_rejected:
+                    default_workspace_store().release_idempotency_key(idem_key)
+                else:
+                    default_workspace_store().fail_idempotency_key(
+                        idem_key, "Request setup failed."
+                    )
             _cleanup_paths(temp)
             raise
         return _pipeline_streaming_response(
@@ -1073,7 +1262,8 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/api/v1/review/classify", response_model=ClassifyNotesResponse)
-    def classify_review(payload: ClassifyNotesRequest) -> dict:
+    def classify_review(request: Request, payload: ClassifyNotesRequest) -> dict:
+        _enforce_ip_rate_limit(request, "classify", "RATE_LIMIT_CLASSIFY_PER_MIN", 60)
         if len(payload.free_text or "") > agent_config.MAX_NOTES_CHARS:
             raise APIHTTPException(
                 HTTP_413_CONTENT_TOO_LARGE,
@@ -1118,6 +1308,7 @@ def create_app() -> FastAPI:
         # original resume in the result payload.
         # resume_theme (round 14): the resume look (classic | serif | modern);
         # empty = the RESUME_THEME env knob, else the default.
+        _enforce_ip_rate_limit(request, "step2", "RATE_LIMIT_STEP2_PER_MIN", 15)
         idem_key = _parse_idempotency_key(request)
         llm_override = _client_llm_override(request)
         effective_include_diff = (include_diff or include_diff_form or "").strip()

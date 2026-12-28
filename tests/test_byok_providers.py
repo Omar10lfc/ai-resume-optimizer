@@ -490,3 +490,19 @@ def test_idempotency_key_reused_with_different_local_base_url_fails_loudly(tmp_p
         )
         assert r2.status_code == 422
         assert r2.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.parametrize("flag_env", ["POLAR_LICENSE_REQUIRED", "SKIP_STARTUP_HEALTHCHECK"])
+def test_ensure_provider_configured_uses_user_copy_in_hosted_byok_mode(monkeypatch, flag_env):
+    monkeypatch.delenv("POLAR_LICENSE_REQUIRED", raising=False)
+    monkeypatch.delenv("SKIP_STARTUP_HEALTHCHECK", raising=False)
+    monkeypatch.setenv(flag_env, "1")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setattr(agent_config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(agent_config, "LLM_BASE_URL", "")
+    with pytest.raises(EnvironmentError) as exc_info:
+        llm_gateway.ensure_provider_configured()
+    msg = str(exc_info.value)
+    assert "Settings" in msg
+    assert ".env" not in msg
+    assert "GROQ_API_KEY" not in msg

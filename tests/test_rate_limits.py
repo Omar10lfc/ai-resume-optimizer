@@ -291,4 +291,156 @@ def test_proactive_token_limiter_waits_on_retry_after_and_caps_concurrency_under
     assert in_flight["peak"] == 1, f"Expected concurrency capped at 1 under TPM budget, got {in_flight['peak']}"
 
 
+# ---------------------------------------------------------------------------
+# HTTP sliding-window IP rate limiter (Task L-3)
+# ---------------------------------------------------------------------------
 
+import pytest
+from fastapi import Request
+from fastapi.testclient import TestClient
+
+from server import app as server_app
+from server import runners
+from server.polar_license import LicenseValidationResult
+
+
+def test_sliding_window_limiter_threshold_expiry_and_bounded_eviction():
+    limiter = server_app._SlidingWindowRateLimiter(max_keys=2)
+
+    # Threshold and retry_after
+    allowed1, retry1 = limiter.allow("health:1.1.1.1", limit=2, window_seconds=60.0, now=100.0)
+    allowed2, retry2 = limiter.allow("health:1.1.1.1", limit=2, window_seconds=60.0, now=110.0)
+    allowed3, retry3 = limiter.allow("health:1.1.1.1", limit=2, window_seconds=60.0, now=115.0)
+    assert (allowed1, retry1) == (True, 0)
+    assert (allowed2, retry2) == (True, 0)
+    assert allowed3 is False
+    assert retry3 == 45
+
+    # Window expiry frees the oldest slot
+    allowed4, retry4 = limiter.allow("health:1.1.1.1", limit=2, window_seconds=60.0, now=160.1)
+    assert (allowed4, retry4) == (True, 0)
+
+    # Touching k2 and inserting k3 evicts LRU key (k1)
+    limiter.allow("health:2.2.2.2", limit=1, window_seconds=60.0, now=161.0)
+    limiter.allow("health:3.3.3.3", limit=1, window_seconds=60.0, now=162.0)
+    assert len(limiter._hits) == 2
+    assert "health:1.1.1.1" not in limiter._hits
+    allowed_reborn, _ = limiter.allow("health:1.1.1.1", limit=2, window_seconds=60.0, now=163.0)
+    assert allowed_reborn is True
+
+
+def test_client_ip_trusts_xff_rightmost_hops_only_when_configured(monkeypatch: pytest.MonkeyPatch):
+    def _req(xff: str, client_host: str = "10.0.0.9") -> Request:
+        headers = [(b"x-forwarded-for", xff.encode("ascii"))] if xff else []
+        return Request(
+            {
+                "type": "http",
+                "query_string": b"",
+                "headers": headers,
+                "client": (client_host, 12345),
+            }
+        )
+
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
+    monkeypatch.delenv("K_SERVICE", raising=False)
+
+    # Local bind: ignore XFF.
+    monkeypatch.setenv("APP_BIND_HOST", "127.0.0.1")
+    assert server_app._client_ip(_req("203.0.113.5, 10.0.0.1", "127.0.0.1")) == "127.0.0.1"
+
+    # Bare non-local bind without TRUSTED_PROXY_HOPS / K_SERVICE: still ignore XFF.
+    monkeypatch.setenv("APP_BIND_HOST", "0.0.0.0")
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    assert server_app._client_ip(_req("1.2.3.4, 203.0.113.9", "10.0.0.9")) == "10.0.0.9"
+
+    # Cloud Run (K_SERVICE set, default 1 hop): rightmost hop wins over spoofed prefix.
+    monkeypatch.setenv("K_SERVICE", "canto-api")
+    assert server_app._client_ip(_req("1.2.3.4, 203.0.113.9", "1.2.3.4")) == "203.0.113.9"
+
+    # Explicit TRUSTED_PROXY_HOPS=2 selects 2nd hop from the right.
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    assert server_app._client_ip(_req("1.2.3.4, 203.0.113.9, 10.0.0.1", "10.0.0.9")) == "203.0.113.9"
+
+    # Invalid / negative / zero TRUSTED_PROXY_HOPS disables XFF trust even on Cloud Run.
+    for bad in ("0", "-1", "abc"):
+        monkeypatch.setenv("TRUSTED_PROXY_HOPS", bad)
+        assert server_app._client_ip(_req("1.2.3.4, 203.0.113.9", "10.0.0.9")) == "10.0.0.9"
+
+    # Varying spoofed leftmost prefix must NOT bypass the per-IP rate limit.
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
+    monkeypatch.setenv("K_SERVICE", "canto-api")
+    monkeypatch.setenv("RATE_LIMIT_HEALTH_PER_MIN", "1")
+    client = TestClient(server_app.create_app())
+    r1 = client.get("/api/v1/health", headers={"X-Forwarded-For": "1.1.1.1, 203.0.113.9"})
+    r2 = client.get("/api/v1/health", headers={"X-Forwarded-For": "8.8.8.8, 203.0.113.9"})
+    assert r1.status_code == 200
+    assert r2.status_code == 429
+    assert r2.json()["error"]["code"] == "RATE_LIMITED"
+
+
+def test_rate_limits_enforced_across_all_guarded_endpoints(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("RATE_LIMIT_HEALTH_PER_MIN", "2")
+    monkeypatch.setenv("RATE_LIMIT_LICENSE_PER_MIN", "1")
+    monkeypatch.setenv("RATE_LIMIT_CLASSIFY_PER_MIN", "1")
+    monkeypatch.setenv("RATE_LIMIT_STEP1_PER_MIN", "1")
+    monkeypatch.setenv("RATE_LIMIT_STEP2_PER_MIN", "1")
+    monkeypatch.setattr(
+        server_app,
+        "validate_polar_license_key",
+        lambda *_a, **_kw: LicenseValidationResult(valid=False, status="invalid", message="invalid"),
+    )
+    monkeypatch.setattr(
+        runners,
+        "stream_step1",
+        lambda *_a, **_kw: iter([{"type": "done", "session": "00000000-0000-4000-8000-000000000001"}]),
+    )
+    monkeypatch.setattr(
+        runners,
+        "stream_step2",
+        lambda *_a, **_kw: iter([{"type": "result", "session": "00000000-0000-4000-8000-000000000001"}]),
+    )
+
+    client = TestClient(server_app.create_app())
+
+    # health: 2 ok, 3rd -> 429
+    assert client.get("/api/v1/health").status_code == 200
+    assert client.get("/api/v1/health").status_code == 200
+    r_health = client.get("/api/v1/health")
+    assert r_health.status_code == 429
+    assert r_health.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(r_health.headers["retry-after"]) >= 1
+
+    # license/validate: 1 ok, 2nd -> 429
+    assert client.post("/api/v1/license/validate", json={"license_key": "K1"}).status_code == 200
+    r_lic = client.post("/api/v1/license/validate", json={"license_key": "K2"})
+    assert r_lic.status_code == 429
+    assert r_lic.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(r_lic.headers["retry-after"]) >= 1
+
+    # review/classify: 1 ok, 2nd -> 429
+    assert client.post("/api/v1/review/classify", json={"free_text": "Python", "chip_labels": []}).status_code == 200
+    r_cls = client.post("/api/v1/review/classify", json={"free_text": "Python", "chip_labels": []})
+    assert r_cls.status_code == 429
+    assert r_cls.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(r_cls.headers["retry-after"]) >= 1
+
+    # step1: 1 ok, 2nd -> 429
+    form = {"job_description": "Python FastAPI engineer", "resume_text": "Jane Roe\nPython FastAPI"}
+    assert client.post("/api/v1/step1", data=form).status_code == 200
+    r_s1 = client.post("/api/v1/step1", data=form)
+    assert r_s1.status_code == 429
+    assert r_s1.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(r_s1.headers["retry-after"]) >= 1
+
+    # step2: 1 ok, 2nd -> 429
+    assert client.post("/api/v1/step2", data=form).status_code == 200
+    r_s2 = client.post("/api/v1/step2", data=form)
+    assert r_s2.status_code == 429
+    assert r_s2.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(r_s2.headers["retry-after"]) >= 1
+
+    # Invalid / non-positive override falls back to positive default (does not disable limit)
+    monkeypatch.setenv("RATE_LIMIT_HEALTH_PER_MIN", "0")
+    assert server_app._rate_limit_from_env("RATE_LIMIT_HEALTH_PER_MIN", 60) == 60
+    monkeypatch.setenv("RATE_LIMIT_HEALTH_PER_MIN", "abc")
+    assert server_app._rate_limit_from_env("RATE_LIMIT_HEALTH_PER_MIN", 60) == 60

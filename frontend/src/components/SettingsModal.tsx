@@ -13,6 +13,7 @@ import {
   ArrowClockwise,
   Check,
   Globe,
+  Info,
   Key,
   PlugsConnected,
   Shield,
@@ -1235,13 +1236,18 @@ const SettingsDialog: FC<{
             )}
             {testResult && (
               <div
-                className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${testResult.ok
-                  ? "bg-ok-tint border-ok/30 text-ok"
-                  : "bg-danger-tint border-danger/30 text-danger"
-                  }`}
+                className={`flex items-start gap-2 p-2.5 rounded-md2 border text-xs ${
+                  testResult.ok === true
+                    ? "bg-ok-tint border-ok/30 text-ok"
+                    : testResult.ok === null
+                      ? "bg-inset border-line text-ink-2"
+                      : "bg-danger-tint border-danger/30 text-danger"
+                }`}
               >
-                {testResult.ok ? (
+                {testResult.ok === true ? (
                   <Check weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : testResult.ok === null ? (
+                  <Info weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5 text-ink-3" aria-hidden="true" />
                 ) : (
                   <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                 )}

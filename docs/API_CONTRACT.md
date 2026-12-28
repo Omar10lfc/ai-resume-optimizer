@@ -20,14 +20,16 @@ Runtime schema routes (`/openapi.json`, `/docs`, `/redoc`) are intentionally dis
 | `X-Canto-Client-Id` | Request | Optional anonymous client identifier (`<= 128` chars) used with a SHA-256 digest to count free Step 2 trial runs (`POLAR_FREE_TRIAL_RUNS`, default `2`). |
 | `Idempotency-Key` | Request | Optional unique per-intent key (`1..255` non-whitespace chars) on `POST /api/v1/step1` and `POST /api/v1/step2`. |
 | `Idempotency-Replayed` | Response (CORS exposed) | Set to `true` when an SSE response is replayed from a completed idempotent run without re-invoking the pipeline. |
-| `Retry-After` | Response (CORS exposed) | Present in seconds on `409 IDEMPOTENCY_KEY_IN_FLIGHT` (`5`) and `429 REGENERATE_RATE_LIMITED` (remaining cooldown seconds). |
+| `Retry-After` | Response (CORS exposed) | Present in seconds on `409 IDEMPOTENCY_KEY_IN_FLIGHT` (`5`), `429 RATE_LIMITED` (sliding-window reset seconds), and `429 REGENERATE_RATE_LIMITED` (remaining cooldown seconds). |
 | `Content-Disposition` | Response (CORS exposed) | Safe ASCII `attachment; filename="..."` carrying recruiter-ready `First-Last-Role-Company` download names (fallback `Resume` / `Cover-Letter`). |
+
+CORS admits `http://localhost:3000`, `http://127.0.0.1:3000`, the `EXTENSION_ORIGINS` regex (default `^chrome-extension://[a-p]{32}$`), and any valid explicit `http://` or `https://` origin configured in `ALLOWED_ORIGINS` (comma-separated, trailing `/` stripped). Wildcards (`*`) and entries containing paths, queries, fragments, credentials, or whitespace are rejected with a warning.
 
 ---
 
 ## Unified Error Envelope
 
-Every non-2xx JSON error (`400`, `401`, `404`, `409`, `413`, `422`, `429`, `500`) uses one structure (`APIErrorEnvelope` in `server/schemas.py`), preserving `detail` for FastAPI compatibility alongside structured `error`:
+Every non-2xx JSON error (`400`, `401`, `402`, `403`, `404`, `409`, `413`, `422`, `429`, `500`, `503`) uses one structure (`APIErrorEnvelope` in `server/schemas.py`), preserving `detail` for FastAPI compatibility alongside structured `error`:
 
 ```json
 {
@@ -48,6 +50,7 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 |---|---|---|
 | `UNAUTHORIZED` | HTTP `401` | Missing or invalid Basic Auth credentials |
 | `MISSING_JOB_DESCRIPTION` | HTTP `400` | `job_description` missing/blank |
+| `API_KEY_REQUIRED` | HTTP `400` | Request omitted a client BYOK key on a server without a configured server LLM key |
 | `INVALID_LLM_PROVIDER` | HTTP `400` | `X-LLM-Provider` is not in the supported provider allowlist |
 | `LLM_BASE_URL_BLOCKED` | HTTP `400` | Custom `X-LLM-Base-Url` supplied for a cloud provider, non-loopback/privileged URL rejected, or local provider used on a hosted server |
 | `MISSING_RESUME` | HTTP `400` | Neither `resume_file` nor non-empty `resume_text` provided |
@@ -72,6 +75,7 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 | `UNKNOWN_ARTIFACT_KIND` | HTTP `404` | Unsupported artifact kind |
 | `ARTIFACT_NOT_AVAILABLE` | HTTP `404` | Artifact file missing or path traversal rejected |
 | `ARTIFACT_REGEN_UNAVAILABLE` | HTTP `404` | Stored run has no exportable text for the requested artifact |
+| `RATE_LIMITED` | HTTP `429` | Per-IP sliding-window limit exceeded (`Retry-After` set; defaults: health `60/min`, license validate `20/min`, classify `60/min`, step1 `20/min`, step2 `15/min`, overridable via `RATE_LIMIT_*_PER_MIN`; client IP reads the rightmost trusted `X-Forwarded-For` hop via `TRUSTED_PROXY_HOPS`, defaulting to `1` when `K_SERVICE` is set, else `0`) |
 | `REGENERATE_RATE_LIMITED` | HTTP `429` | Per-application 60s regeneration cooldown active (`Retry-After` set) |
 | `QUEUE_FULL` | SSE `error` | Pipeline queue (`max 5` waiters) full |
 | `URL_IMPORT_BLOCKED` | SSE `error` | Non-HTTPS URL, disabled URL import, or host off `ALLOWED_JOB_URL_DOMAINS` |
@@ -85,11 +89,11 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 
 | Method & Path | Idempotent / Retry Safe | Request | Response (`200`) |
 |---|---|---|---|
-| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` or `X-LLM-*` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds }, license?: { required, trial_runs_limit, checkout_url, organization_id, environment }, llm?: { default_provider, local_providers_enabled, supported_providers }, storage?: { profile_enabled, mode: "local_sqlite" \| "stateless" } }` |
+| `GET /api/v1/health` | Yes (`GET`) | Optional `X-Groq-Api-Key` or `X-LLM-*` | `HealthResponse`: `{ ok, message, url_import: { enabled, allowed_domains }, limits: { resume_chars, job_chars, notes_chars, pipeline_timeout_seconds }, license?: { required, trial_runs_limit, checkout_url, organization_id, environment }, llm?: { default_provider, local_providers_enabled, supported_providers }, storage?: { profile_enabled, mode: "local_sqlite" \| "stateless" } }` (hosted BYOK-only servers return `ok: null` with `"BYOK server ready. Add your model API key in Settings to run."` when no key header is passed) |
 | `GET /api/v1/license/status` | Yes (`GET`) | Optional `X-Canto-License-Key`, `X-Canto-Client-Id` | `LicenseStatusResponse`: `{ required, environment, organization_id, unlocked, status, message, display_key, expires_at, trial_runs_used, trial_runs_limit, trial_runs_remaining, checkout_url }` |
 | `POST /api/v1/license/validate` | Yes (stateless validate) | `LicenseValidateRequest`: `{ license_key: string (1..256 trimmed) }` | `LicenseStatusResponse` (validates directly against Polar even when `POLAR_LICENSE_REQUIRED=false`; no local billing DB or webhooks required) |
 | `POST /api/v1/review/classify` | Yes (pure function) | `ClassifyNotesRequest`: `{ free_text, chip_labels, overrides }` (`chip_labels <= 200`, each `<= 300` chars; `overrides` keys are non-negative integers, values `"experience" \| "gap"`) | `ClassifyNotesResponse`: `{ lines: ClassifiedNoteLineModel[] }` |
-| `POST /api/v1/step1` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, optional `session` (UUID), optional `triage_prefs` (JSON, `<= 8192` chars: `{ authorized_countries?: string[] (<= 30, each <= 60 chars), needs_sponsorship?: bool, remote_preference?: "any" \| "remote_only" \| "hybrid_ok" \| "onsite_ok", company_blacklist?: string[] (<= 50, each <= 80 chars) }`; non-default values join the idempotency hash); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `error` (`{ type, code, message }`), `done` (`{ type: "done", session, missing_skills, gap_items, gap_triage (includes importance: "critical" \| "high" \| "meaningful" \| "preferred" & evidence_tier: "stated" \| "structural" \| "inferred"), triage_flags: [{ kind: "no_sponsorship" \| "geo_mismatch" \| "blacklist_match", label, quote, detail }], posting_integrity, ... }`) |
+| `POST /api/v1/step1` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, optional `session` (UUID), optional `triage_prefs` (JSON, `<= 8192` chars: `{ authorized_countries?: string[] (<= 30, each <= 60 chars), needs_sponsorship?: bool, remote_preference?: "any" \| "remote_only" \| "hybrid_ok" \| "onsite_ok", company_blacklist?: string[] (<= 50, each <= 80 chars) }`; non-default values join the idempotency hash); optional `X-Canto-License-Key` (forwarded when present; pre-checks server-key access/license/trial without consuming trial quota, releasing `Idempotency-Key` if rejected with `400 API_KEY_REQUIRED`, `402 LICENSE_REQUIRED`, `403 LICENSE_INVALID`, or `503 LICENSE_VERIFICATION_UNAVAILABLE`); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `error` (`{ type, code, message }`), `done` (`{ type: "done", session, missing_skills, gap_items, gap_triage (includes importance: "critical" \| "high" \| "meaningful" \| "preferred" & evidence_tier: "stated" \| "structural" \| "inferred"), triage_flags: [{ kind: "no_sponsorship" \| "geo_mismatch" \| "blacklist_match", label, quote, detail }], posting_integrity, ... }`) |
 | `POST /api/v1/step2` | Safe with `Idempotency-Key` | `multipart/form-data`: `job_description`, optional `resume_text` / `resume_file`, `notes`, `review_decisions` (JSON), `session`, `resume_theme`, `paper_size` (`"" \| "letter" \| "a4"`, default `"letter"`), `latex_template` (`"" \| "jake" \| "r3sume-modern" \| "r3sume-classic"`, default `"jake"`; non-default values join the idempotency hash), `target_pages` (`0..2`), `include_diff` (`""` or `"original"`, accepted via query `?include_diff=original` or form field), optional `vault_item_ids` (JSON int array, `<= 50` items, `<= 4096` chars, each `1..9223372036854775807`), optional `application_id` (`1..9223372036854775807`), and optional `company_values` (`<= 1500` chars; non-empty values join the idempotency hash); header `Idempotency-Key` | SSE (`text/event-stream`): `status`, `warning`, `session`, `error` (`{ type, code, message }`), `result` (`{ type: "result", session, application_id, score, optimized_resume, cover_letter, paper_size, latex_template, posting_integrity, prose_guard_hits, craft_hints, bullet_talking_points, vault_sources, ... }`) |
 | `GET /api/v1/runs/{session}` | Yes (`GET`) | Path `session` (UUID) | `RunStatusResponse`: durable run status & step-1/result snapshot (`runs.sqlite3`) |
 | `GET /api/v1/artifacts/{session}/{kind}?file=...` | Yes (`GET`) | Path `session` (UUID), `kind`, query `file` (basename) | Binary `FileResponse` (`application/pdf`, `.docx`, `.tex`, `.html`) |
