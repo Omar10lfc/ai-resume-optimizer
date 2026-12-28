@@ -24,8 +24,6 @@ chrome.runtime.onInstalled.addListener(() => {
       });
     }
   });
-
-  console.log("[Background] Canto extension installed.");
 });
 
 // Fallback: if setPanelBehavior failed to stick (or a future Chrome change),

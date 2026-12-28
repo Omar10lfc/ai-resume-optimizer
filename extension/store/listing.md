@@ -20,7 +20,7 @@ Canto is a Chrome side panel that reads the job posting on your screen and helps
 What you can do
 - Capture job postings in one click from LinkedIn, Greenhouse, Lever, Indeed, Workday, and Ashby, or paste a link or description from any other site.
 - Check requirement fit before writing: see what the role asks for, review gaps honestly, and confirm real experience or add context notes.
-- Craft your application: export a tailored one-page PDF, DOCX, and editable LaTeX resume, generate a short cover letter, and inspect the authorship provenance view to see what changed and why.
+- Craft your application: export a tailored one-page PDF, DOCX, and editable LaTeX resume, generate a short cover letter, and inspect the Authorship Sheet to see what changed and why.
 - Track your Journey: save application chapters across stages, spot recurring field gaps across roles, re-download past PDFs, and open an interview pocket card with tailored talking points and STAR stories.
 - Reuse your Vault: save Proof Vault stories once and pull matching examples into future applications.
 - Draft application form answers: click **"Scan form questions"** on Greenhouse, Lever, Ashby, Workday, or LinkedIn forms to spot knockout questions (years, degree, visa, salary floor) and copy draft-only answers grounded in your active chapter and Proof Vault. Canto never auto-fills or submits forms.
@@ -28,9 +28,9 @@ What you can do
 Privacy and control
 - Your saved resume draft, notes, captured posting, and settings stay stored locally in your browser.
 - Data is sent only to the backend URL you configure (localhost by default, or a hosted server you choose). There are no ads, no analytics, and no data sale.
-- Hold Settings -> "Forget local data" to clear your saved resume, notes, captured posting, active session, and onboarding flag while keeping connection settings.
-- Use Settings -> "Delete all server data" (or "Delete local Journey & Vault data" in stateless hosted mode; confirm with DELETE ALL) to remove saved chapters, runs, checkpoints, artifacts, and Proof Vault stories from your backend or browser storage.
-- In stateless hosted mode (`PROFILE_DB_PATH=off`), Journey chapters and Proof Vault stories stay in browser storage (`cantoLocalWorkspaceV1`) with JSON export/import backup in Settings.
+- Open Settings and choose "Forget local data" to clear your saved resume, notes, captured posting, active session, and onboarding flag while keeping connection settings.
+- Open Settings and choose "Delete all server data" (or "Delete local Journey & Vault data" in stateless hosted mode; confirm with DELETE ALL) to remove saved chapters, runs, checkpoints, artifacts, and Proof Vault stories from your backend or browser storage.
+- In stateless hosted mode, Journey chapters and Proof Vault stories stay in browser storage with JSON export/import backup in Settings.
 - Cloud host access is opt-in: Chrome asks for permission only when you save a remote server URL. The extension installs without blanket web access.
 
 Before installing

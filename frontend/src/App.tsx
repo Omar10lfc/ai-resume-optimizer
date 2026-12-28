@@ -1443,7 +1443,7 @@ export function App() {
       {/* Footer */}
       <footer className="w-full border-t border-line py-4 px-3 sm:px-6 text-xs text-ink-3 font-sans">
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>Canto · Local app · model provider processes data</span>
+          <span>{storageMode === "stateless" ? "Canto · Hosted workspace · model provider processes data" : "Canto · Local app · model provider processes data"}</span>
           <button
             type="button"
             onClick={openPrivacy}
@@ -1465,7 +1465,7 @@ export function App() {
       )}
       {onboardingOpen && (
         <Suspense fallback={null}>
-          <Onboarding open onDone={() => setOnboardingOpen(false)} />
+          <Onboarding open storageMode={storageMode} onDone={() => setOnboardingOpen(false)} />
         </Suspense>
       )}
       {isSettingsOpen && (

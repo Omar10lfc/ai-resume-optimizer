@@ -129,7 +129,7 @@ def test_extension_sources_and_docs_rebranded():
     background_ts = (ROOT / "extension" / "src" / "background.ts").read_text(
         encoding="utf-8"
     )
-    assert "[Background] Canto extension installed." in background_ts
+    assert "console.log(" not in background_ts
     assert "Job Application Optimizer" not in background_ts
 
     readme = (ROOT / "extension" / "README.md").read_text(encoding="utf-8")
@@ -434,6 +434,20 @@ def test_store_listing_and_screenshot_parity():
     assert "\u2014" not in listing
     assert " \u2013 " not in listing
     assert scan_prohibited_terms(listing) == []
+    assert "Authorship Sheet" in listing
+    for forbidden in (
+        "authorship provenance view",
+        "PROFILE_DB_PATH",
+        "cantoLocalWorkspaceV1",
+        "->",
+    ):
+        assert forbidden not in listing, f"listing.md contains {forbidden!r}"
+
+    timeline = (ROOT / "frontend" / "src" / "components" / "StepTimeline.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "\u2013" not in timeline
+    assert "\u2014" not in timeline
 
     shot1 = ROOT / "extension" / "store" / "screenshot-1.png"
     shot2 = ROOT / "extension" / "store" / "screenshot-2.png"

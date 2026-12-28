@@ -27,6 +27,15 @@ def test_privacy_copy_is_factual():
     assert "model provider" in onboarding
     assert "Generated text is reviewable AI output" in onboarding
     assert "Local app · model provider processes data" in app
+    assert "Canto · Local app · model provider processes data" in app
+    assert "Canto · Hosted workspace · model provider processes data" in app
+    assert "<Onboarding open storageMode={storageMode}" in app
+    assert "local app's databases" in onboarding
+    assert "this browser's storage" in onboarding
+    assert "configured backend" in onboarding
+    assert "\u2014" not in onboarding
+    assert " \u2013 " not in onboarding
+    assert scan_prohibited_terms(onboarding) == []
     assert "Privacy & terms" in app
     # Web privacy & terms page: reachable, names the provider, states the
     # unredacted sending of names/emails/phone numbers, has limitations.
