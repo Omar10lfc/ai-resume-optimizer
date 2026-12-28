@@ -591,8 +591,9 @@ def split_header_and_dates(heading_line: str) -> tuple[str, str, str, str]:
                     # Institution on Row 1 (left), Degree on Row 2 (left), Location on Row 1 (right)
                     return (clean_field(p0), clean_field(p1), clean_field(p2), dates)
             else:
-                # Role | Company | Location
-                return (clean_field(p0), clean_field(p1), clean_field(p2), dates)
+                # Role | Company | Location (or Project | Tech | Link1 | Link2 ...)
+                p2_combined = " | ".join(parts[2:]) if len(parts) > 3 else p2
+                return (clean_field(p0), clean_field(p1), clean_field(p2_combined), dates)
         elif len(parts) == 2:
             p0, p1 = parts[0], parts[1]
             inst_kw = ('university', 'college', 'school', 'institute', 'academy')

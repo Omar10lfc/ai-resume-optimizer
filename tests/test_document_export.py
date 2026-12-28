@@ -930,3 +930,50 @@ def test_docx_render_round_trips_through_load_resume_docx(tmp_path):
     assert "Python, FastAPI, FAISS\tJan 2024 - Mar 2024" in extracted
     assert "University of Washington\tSeattle, WA" in extracted
     assert "B.S. Computer Science\tMay 2020" in extracted
+
+
+def test_five_field_project_header_preserves_both_links_across_renderers(tmp_path):
+    from docx import Document
+    from agent.docx_render import export_resume_docx_python
+    from agent.html_render import render_resume_html
+    from agent.latex_render import render_resume_tex
+
+    md = (
+        "# Nadia Haddad\nnadia@example.com\n\n"
+        "## Projects\n"
+        "**RoutePulse Telemetry** | Python, FastAPI, PostgreSQL | "
+        "[GitHub](https://github.com/nadiahaddad/routepulse) | "
+        "[Docs](https://en.wikipedia.org/wiki/Python_(programming_language)) | "
+        "May 2024 - Aug 2024\n"
+        "- Built telemetry ingestion pipelines with sub-second alerting.\n"
+    )
+    data = parse_markdown_resume(md)
+    github_url = "https://github.com/nadiahaddad/routepulse"
+    docs_url = "https://en.wikipedia.org/wiki/Python_(programming_language)"
+
+    # DOCX
+    doc = Document(export_resume_docx_python(data, tmp_path, "routepulse.docx"))
+    docx_text = "\n".join(p.text for p in doc.paragraphs)
+    docx_urls = _docx_hyperlink_urls(doc)
+    assert "RoutePulse Telemetry" in docx_text
+    assert "Python, FastAPI, PostgreSQL" in docx_text
+    assert "May 2024 - Aug 2024" in docx_text
+    assert github_url in docx_urls
+    assert docs_url in docx_urls
+
+    # LaTeX
+    tex = render_resume_tex(data)
+    assert "RoutePulse Telemetry" in tex
+    assert "Python, FastAPI, PostgreSQL" in tex
+    assert "May 2024 - Aug 2024" in tex
+    assert f"\\href{{{github_url}}}{{\\underline{{GitHub}}}}" in tex
+    tex_docs_url = docs_url.replace("_", "\\%5F")
+    assert f"\\href{{{tex_docs_url}}}{{\\underline{{Docs}}}}" in tex
+
+    # HTML
+    html = render_resume_html(data)
+    assert "RoutePulse Telemetry" in html
+    assert "Python, FastAPI, PostgreSQL" in html
+    assert "May 2024 - Aug 2024" in html
+    assert f'href="{github_url}"' in html
+    assert f'href="{docs_url}"' in html
