@@ -186,8 +186,13 @@ def _client_ip(request: Request) -> str:
     spoofed leftmost prefixes cannot bypass per-IP rate limits."""
     hops_trusted = _trusted_proxy_hops()
     if hops_trusted > 0:
-        xff = request.headers.get("X-Forwarded-For", "")
-        entries = [part.strip() for part in xff.split(",") if part.strip()]
+        xff_values = request.headers.getlist("x-forwarded-for")
+        entries = [
+            part.strip()
+            for header_val in xff_values
+            for part in header_val.split(",")
+            if part.strip()
+        ]
         if len(entries) >= hops_trusted:
             return entries[-hops_trusted][:64]
     host = request.client.host if request.client else ""

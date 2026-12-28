@@ -634,6 +634,7 @@ def test_pre_stream_setup_failure_and_unstarted_disconnect_release_idempotency_a
         "method": "POST",
         "path": "/api/v1/step1",
         "headers": [(b"idempotency-key", b"unstarted-1")],
+        "app": isolated_env["app"],
     }
     req = StarletteRequest(scope)
     step1_route = next(r.endpoint for r in isolated_env["app"].routes if getattr(r, "path", "") == "/api/v1/step1")
@@ -672,6 +673,7 @@ def test_finalize_unstarted_stream_after_complete_preserves_succeeded(isolated_e
             "method": "POST",
             "path": "/api/v1/step1",
             "headers": [(b"idempotency-key", b"race-1")],
+            "app": isolated_env["app"],
         }
     )
     step1_route = next(

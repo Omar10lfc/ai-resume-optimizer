@@ -320,7 +320,7 @@ def test_sliding_window_limiter_threshold_expiry_and_bounded_eviction():
     allowed4, retry4 = limiter.allow("health:1.1.1.1", limit=2, window_seconds=60.0, now=160.1)
     assert (allowed4, retry4) == (True, 0)
 
-    # Touching k2 and inserting k3 evicts LRU key (k1)
+    # Inserting k2 and k3 evicts LRU key (k1)
     limiter.allow("health:2.2.2.2", limit=1, window_seconds=60.0, now=161.0)
     limiter.allow("health:3.3.3.3", limit=1, window_seconds=60.0, now=162.0)
     assert len(limiter._hits) == 2
@@ -360,6 +360,24 @@ def test_client_ip_trusts_xff_rightmost_hops_only_when_configured(monkeypatch: p
     # Explicit TRUSTED_PROXY_HOPS=2 selects 2nd hop from the right.
     monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
     assert server_app._client_ip(_req("1.2.3.4, 203.0.113.9, 10.0.0.1", "10.0.0.9")) == "203.0.113.9"
+
+    # Separate X-Forwarded-For headers resolve identically to comma-joined entries.
+    multi_req = Request(
+        {
+            "type": "http",
+            "query_string": b"",
+            "headers": [
+                (b"x-forwarded-for", b"1.2.3.4"),
+                (b"x-forwarded-for", b"203.0.113.9"),
+            ],
+            "client": ("10.0.0.9", 12345),
+        }
+    )
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
+    monkeypatch.setenv("K_SERVICE", "canto-api")
+    assert server_app._client_ip(multi_req) == "203.0.113.9"
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    assert server_app._client_ip(multi_req) == "1.2.3.4"
 
     # Invalid / negative / zero TRUSTED_PROXY_HOPS disables XFF trust even on Cloud Run.
     for bad in ("0", "-1", "abc"):
