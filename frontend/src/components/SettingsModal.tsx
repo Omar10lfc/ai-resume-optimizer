@@ -1050,7 +1050,7 @@ const SettingsDialog: FC<{
                   aria-describedby="settings-company-blacklist-hint"
                   value={blacklistInput}
                   onChange={(e) => setBlacklistInput(e.target.value)}
-                  placeholder="e.g. Acme Corp, Globex"
+                  placeholder="e.g. Northline Freight, Redpine Systems"
                   className="input input-sm"
                 />
                 <p id="settings-company-blacklist-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">

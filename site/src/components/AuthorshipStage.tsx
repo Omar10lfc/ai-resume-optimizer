@@ -23,7 +23,7 @@ export function AuthorshipStage() {
         <p className="text-[0.875rem] text-ink-3">
           {view === "sheet"
             ? `${SAMPLE_CANDIDATE.summaryLine} (sample data, click any bullet)`
-            : "Real Chrome side panel workspace captured beside a job posting"}
+            : "Canto Craft workspace showing a clipped job posting beside your baseline resume"}
         </p>
 
         <div

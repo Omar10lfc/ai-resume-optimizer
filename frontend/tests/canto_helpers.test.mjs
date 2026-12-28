@@ -3768,3 +3768,40 @@ test("Phase 2 polish: Settings clears stale probe, Journey wraps narrow filter t
     await vite.close();
   }
 });
+
+test("Task L-4 demo fixtures and UI copy exclude cliché placeholders and en-dash date ranges", () => {
+  const breakFixturesSrc = fs.readFileSync(
+    new URL("../src/dev/breakFixtures.ts", import.meta.url),
+    "utf8",
+  );
+  const worstIdx = breakFixturesSrc.indexOf("const WORST_ORIGINAL_RESUME");
+  assert.ok(worstIdx > 0, "Expected WORST_ORIGINAL_RESUME marker in breakFixtures.ts");
+  const demoSection = breakFixturesSrc.slice(0, worstIdx);
+
+  for (const forbidden of [
+    "Acme Cloud",
+    "Jordan Patel",
+    "example.com",
+    "45k",
+    "99.95%",
+    "2022\u2013Present",
+  ]) {
+    assert.equal(
+      demoSection.includes(forbidden),
+      false,
+      `DEMO fixtures must not contain ${JSON.stringify(forbidden)}`,
+    );
+  }
+
+  const settingsSrc = fs.readFileSync(
+    new URL("../src/components/SettingsModal.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.equal(settingsSrc.includes("Acme Corp, Globex"), false);
+
+  const authorshipStageSrc = fs.readFileSync(
+    new URL("../../site/src/components/AuthorshipStage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.equal(authorshipStageSrc.includes("captured beside a job posting"), false);
+});

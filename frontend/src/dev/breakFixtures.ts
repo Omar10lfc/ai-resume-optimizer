@@ -82,78 +82,78 @@ function repeatWords(count: number): string {
   return out.join(" ");
 }
 
-const DEMO_ORIGINAL_RESUME = `# Jordan Patel
-jordan.patel@example.com · San Francisco, CA
+const DEMO_ORIGINAL_RESUME = `# Nadia Haddad
+nadia@haddad.dev · Toronto, ON
 
 ## Experience
-### Senior Software Engineer | Acme Cloud (2022–Present)
-- Built React 19 and TypeScript dashboards serving 45k monthly active users with 99.95% availability.
-- Reduced API p95 latency from 420ms to 165ms by introducing Redis caching and PostgreSQL composite indexes.
-- Collaborated with Product and Design to streamline onboarding and cut drop-off by 18%.
+### Senior Backend Engineer | Redpine Systems (2022 - Present)
+- Improved dispatch webhook API speed, reducing p95 latency from 420ms to 165ms with Redis caching and PostgreSQL composite indexes.
+- Built retry handling with dead-letter alerts across 14 carrier integrations to stop duplicate shipment notices.
+- Moved 9 nightly billing scripts onto a Python worker queue with zero dropped invoices during cutover.
 
 ## Skills
-TypeScript, React, Python, FastAPI, PostgreSQL, Docker`;
+Python, FastAPI, PostgreSQL, Redis, Docker, TypeScript`;
 
-const DEMO_OPTIMIZED_RESUME = `# Jordan Patel
-jordan.patel@example.com · San Francisco, CA
+const DEMO_OPTIMIZED_RESUME = `# Nadia Haddad
+nadia@haddad.dev · Toronto, ON
 
 ## Experience
-### Senior Software Engineer | Acme Cloud (2022–Present)
-- Built React 19 and TypeScript customer dashboards serving 45k monthly active users with 99.95% availability and WCAG AA keyboard navigation.
-- Cut FastAPI and PostgreSQL p95 endpoint latency from 420ms to 165ms using Redis read-through caching and targeted composite indexes.
-- Partnered with Product and Design to streamline self-serve onboarding, reducing drop-off by 18%.
+### Senior Backend Engineer | Redpine Systems (2022 - Present)
+- Cut dispatch webhook p95 latency from 420ms to 165ms using PostgreSQL composite indexes and Redis read-through caching.
+- Added idempotent webhook retries with dead-letter alerts across 14 carrier integrations, ending duplicate shipment notices.
+- Moved 9 nightly billing scripts onto one monitored Python worker queue with zero dropped invoices during cutover.
 
 ## Skills
-TypeScript, React, Python, FastAPI, PostgreSQL, Docker, Observability`;
+Python, FastAPI, PostgreSQL, Redis, Docker, TypeScript, Structured Logging`;
 
 const DEMO_RESULT: OptimizationResult = {
   session: "demo-session-8a4c1b2e9f01",
   optimized_resume: DEMO_OPTIMIZED_RESUME,
   cover_letter:
-    "Dear Hiring Team,\n\nI am excited to apply for the Staff Frontend & Backend Engineer role at Acme Cloud. Over the past four years I have scaled TypeScript/React workflows and cut FastAPI/PostgreSQL p95 latency from 420ms to 165ms.\n\nBest regards,\nJordan Patel",
+    "Dear Hiring Team,\n\nI am excited to apply for the Senior Backend Engineer role at Northline Freight. At Redpine Systems I cut dispatch webhook p95 latency from 420ms to 165ms, added idempotent retries across 14 carrier integrations, and moved 9 nightly billing scripts onto one monitored Python worker queue with zero dropped invoices.\n\nBest regards,\nNadia Haddad",
   interview_questions: [
     "## Top 7 Likely Interview Questions",
-    "1. Walk through how you profiled the 420ms to 165ms API latency reduction. (Looking for SQL plan diagnosis and cache invalidation trade-offs.)",
-    "2. How do you ensure accessible focus management across complex modal dialogs? (Looking for WCAG keyboard trapping and focus return.)",
+    "1. Walk through how you profiled the 420ms to 165ms dispatch webhook latency reduction. (Looking for SQL plan diagnosis and cache invalidation trade-offs.)",
+    "2. How did you design idempotency keys and dead-letter alerts across 14 carrier integrations? (Looking for duplicate-event handling and retry safety.)",
     "3. How have you structured observability where OpenTelemetry was not yet deployed? (Tests gap honesty and transferability.)",
-    "4. Tell me about a time a Product and Engineering collaboration changed onboarding conversion. (Looking for measurable ownership.)",
+    "4. Tell me about cutting over the 9 nightly billing scripts with zero dropped invoices. (Looking for shadow-mode verification and rollback plans.)",
     "5. How would you roll out Kubernetes health checks for an existing Docker service? (Tests practical migration thinking.)",
     "6. What trade-offs did you make when designing PostgreSQL composite indexes? (Tests write-amplification awareness.)",
-    "7. How do you keep 99.95% availability during database schema changes? (Tests rollout safety.)",
+    "7. How do you test worker retry policies so carrier outages do not trigger alert fatigue? (Tests operational judgment.)",
     "",
     "## Preparation Tips",
-    "- Lead with the 420ms to 165ms p95 drop and connect it directly to checkout reliability.",
+    "- Lead with the 420ms to 165ms p95 drop and connect it directly to peak dispatch reliability.",
     "- Name Docker experience plainly when asked about Kubernetes and focus on container rollout habits.",
-    "- Bring concrete numbers for the 45k monthly active users dashboard and 18% onboarding gain.",
+    "- Bring concrete details for the 14 carrier integrations and the 9 nightly billing scripts cutover.",
     "",
     "## STAR Story Bank",
-    "**Story: FastAPI Redis latency drop** - Use for: Backend performance and database tuning",
-    "- S: API endpoints hit 420ms p95 during peak customer traffic on Acme Cloud.",
+    "**Story: Dispatch webhook latency drop** - Use for: Backend performance and database tuning",
+    "- S: Dispatch webhooks hit 420ms p95 during peak freight traffic at Redpine Systems.",
     "- T: Cut tail latency without risking stale reads or schema downtime.",
     "- A: Profiled query plans, added composite PostgreSQL indexes, and introduced Redis read-through caching.",
-    "- R: Reduced API p95 latency from 420ms to 165ms across core customer routes.",
+    "- R: Cut dispatch webhook p95 latency from 420ms to 165ms.",
     "",
-    "**Story: Accessible React onboarding flow** - Use for: Frontend architecture and cross-functional delivery",
-    "- S: New customer onboarding had high drop-off and inconsistent keyboard navigation.",
-    "- T: Ship a clearer React 19 and TypeScript flow while holding 99.95% dashboard availability.",
-    "- A: Partnered with Product and Design to simplify onboarding steps and enforce WCAG AA keyboard focus.",
-    "- R: Cut onboarding drop-off by 18% across 45k monthly active users.",
+    "**Story: Idempotent carrier webhook retries** - Use for: Reliability and incident recovery",
+    "- S: Retried webhooks during a carrier outage sent duplicate shipment notices across 14 carrier integrations.",
+    "- T: Eliminate duplicate notices and surface failed deliveries quickly.",
+    "- A: Added per-event idempotency keys, exponential backoff, and dead-letter alerts across all 14 integrations.",
+    "- R: Ended duplicate shipment notices across 14 carrier integrations.",
     "",
     '## "Tell Me About Yourself" Pitch',
-    "I am a full-stack engineer focused on reliable TypeScript and React interfaces paired with low-latency Python and PostgreSQL backends. At Acme Cloud I built React 19 customer dashboards for 45k monthly active users and cut FastAPI p95 latency from 420ms to 165ms using Redis caching and composite indexes. I want to bring that mix of accessible frontend craft and measurable backend performance to your platform team.",
+    "I am a backend engineer focused on dependable Python, FastAPI, and PostgreSQL dispatch services. At Redpine Systems I cut dispatch webhook p95 latency from 420ms to 165ms using composite PostgreSQL indexes and Redis read-through caching, added idempotent retries across 14 carrier integrations, and moved 9 nightly billing scripts onto one monitored worker queue with zero dropped invoices. I want to bring that reliability focus to Northline Freight.",
     "",
     "## Questions to Ask the Interviewer",
-    "1. What reliability or latency target matters most for this team in the first 90 days?",
-    "2. Where does frontend and backend handoff slow engineers down today?",
+    "1. What dispatch latency or reliability target matters most for this team in the first 90 days?",
+    "2. How are carrier integration outages surfaced and replayed today?",
     "3. How does the team evaluate observability improvements after shipping?",
     "",
     "## Bullet Talking Points",
-    "- **Cut FastAPI and PostgreSQL p95 endpoint latency from 420ms to 165ms:** We traced the slowest SQL plans first, added targeted composite indexes, and layered Redis read-through caching so p95 latency dropped from 420ms to 165ms.",
-    "- **Built React 19 and TypeScript customer dashboards serving 45k monthly active users:** I owned the dashboard architecture and keyboard accessibility checks, holding 99.95% availability across 45k monthly active users.",
-    "- **Partnered with Product and Design to streamline self-serve onboarding:** We mapped where new accounts stalled, trimmed redundant form steps, and cut drop-off by 18%.",
+    "- **Cut dispatch webhook p95 latency from 420ms to 165ms:** We traced the slowest SQL plans first, added targeted PostgreSQL composite indexes, and layered Redis read-through caching so p95 latency dropped from 420ms to 165ms.",
+    "- **Added idempotent webhook retries with dead-letter alerts across 14 carrier integrations:** After retried carrier events sent duplicate notices, I shipped event-level idempotency keys and dead-letter alerts across all 14 carrier integrations.",
+    "- **Moved 9 nightly billing scripts onto one monitored Python worker queue:** Consolidating 9 cron jobs into one worker queue gave us clear retries and logs with zero dropped invoices during cutover.",
   ].join("\n"),
   ats_result: "Matched 14 / 17 target keywords (82%).\nMissing: OpenTelemetry, Kubernetes, Helm.",
-  feedback: "Strong measurable impact in API latency and conversion metrics. Add telemetry details only if accurate.",
+  feedback: "Strong measurable impact in webhook latency, retry reliability, and billing cutover. Add telemetry details only if accurate.",
   ats_percentage: 82,
   llm_quality_score: 92,
   score: 86,
@@ -162,22 +162,22 @@ const DEMO_RESULT: OptimizationResult = {
   artifacts: [
     {
       kind: "resume-pdf",
-      filename: "Jordan_Patel_Resume.pdf",
+      filename: "Nadia-Haddad-Senior-Backend-Engineer-Northline-Freight.pdf",
       url: "/api/v1/artifacts/demo-session/resume.pdf",
     },
     {
       kind: "cover-pdf",
-      filename: "Jordan_Patel_Cover_Letter.pdf",
+      filename: "Nadia-Haddad-Senior-Backend-Engineer-Northline-Freight-Cover-Letter.pdf",
       url: "/api/v1/artifacts/demo-session/cover.pdf",
     },
     {
       kind: "resume-docx",
-      filename: "Jordan_Patel_Resume.docx",
+      filename: "Nadia-Haddad-Senior-Backend-Engineer-Northline-Freight.docx",
       url: "/api/v1/artifacts/demo-session/resume.docx",
     },
     {
       kind: "resume-html",
-      filename: "Jordan_Patel_Resume.html",
+      filename: "Nadia-Haddad-Senior-Backend-Engineer-Northline-Freight.html",
       url: "/api/v1/artifacts/demo-session/resume.html",
     },
   ],
@@ -186,25 +186,25 @@ const DEMO_RESULT: OptimizationResult = {
   vault_sources: [
     {
       id: 1,
-      title: "FastAPI Redis latency drop",
+      title: "Dispatch webhook latency drop",
       skills: ["Redis", "FastAPI", "PostgreSQL"],
     },
   ],
   bullet_talking_points: [
     {
-      bullet_excerpt: "Cut FastAPI and PostgreSQL p95 endpoint latency from 420ms to 165ms",
+      bullet_excerpt: "Cut dispatch webhook p95 latency from 420ms to 165ms",
       talking_point:
-        "We traced the slowest SQL plans first, added targeted composite indexes, and layered Redis read-through caching so p95 latency dropped from 420ms to 165ms.",
+        "We traced the slowest SQL plans first, added targeted PostgreSQL composite indexes, and layered Redis read-through caching so p95 latency dropped from 420ms to 165ms.",
     },
     {
-      bullet_excerpt: "Built React 19 and TypeScript customer dashboards serving 45k monthly active users",
+      bullet_excerpt: "Added idempotent webhook retries with dead-letter alerts across 14 carrier integrations",
       talking_point:
-        "I owned the dashboard architecture and keyboard accessibility checks, holding 99.95% availability across 45k monthly active users.",
+        "After retried carrier events sent duplicate notices, I shipped event-level idempotency keys and dead-letter alerts across all 14 carrier integrations.",
     },
     {
-      bullet_excerpt: "Partnered with Product and Design to streamline self-serve onboarding",
+      bullet_excerpt: "Moved 9 nightly billing scripts onto one monitored Python worker queue",
       talking_point:
-        "We mapped where new accounts stalled, trimmed redundant form steps, and cut drop-off by 18%.",
+        "Consolidating 9 cron jobs into one worker queue gave us clear retries and logs with zero dropped invoices during cutover.",
     },
   ],
   unfilled_gaps: ["OpenTelemetry", "Kubernetes"],
@@ -214,18 +214,18 @@ const DEMO_RESULT: OptimizationResult = {
   ],
   requirement_matches: [
     {
-      requirement: "5+ years building production React and TypeScript applications",
+      requirement: "5+ years building production Python and FastAPI backend services",
       status: "covered",
-      evidence: ["Built React 19 and TypeScript customer dashboards"],
+      evidence: ["Cut dispatch webhook p95 latency from 420ms to 165ms"],
       missing: [],
-      reason: "Directly evidenced by Acme Cloud frontend work.",
+      reason: "Directly evidenced by Redpine Systems backend work.",
     },
     {
       requirement: "Production observability with OpenTelemetry",
       status: "partial",
-      evidence: ["99.95% availability"],
+      evidence: ["monitored Python worker queue"],
       missing: ["OpenTelemetry"],
-      reason: "Availability targets shown, but OpenTelemetry tooling is absent.",
+      reason: "Worker monitoring is shown, but OpenTelemetry tracing is absent.",
     },
     {
       requirement: "Multi-region Kubernetes orchestration",
@@ -237,7 +237,7 @@ const DEMO_RESULT: OptimizationResult = {
   ],
   bullet_impact: [
     {
-      bullet: "Cut FastAPI and PostgreSQL p95 endpoint latency from 420ms to 165ms using Redis read-through caching and targeted composite indexes.",
+      bullet: "Cut dispatch webhook p95 latency from 420ms to 165ms using PostgreSQL composite indexes and Redis read-through caching.",
       section: "Experience",
       grade: "high",
       verb: "Cut",
@@ -245,44 +245,44 @@ const DEMO_RESULT: OptimizationResult = {
       reason: "Action verb + clear baseline and post-change latency metrics.",
     },
     {
-      bullet: "Partnered with Product and Design to streamline self-serve onboarding, reducing drop-off by 18%.",
+      bullet: "Added idempotent webhook retries with dead-letter alerts across 14 carrier integrations, ending duplicate shipment notices.",
       section: "Experience",
-      grade: "medium",
-      verb: "Partnered",
-      metrics: ["18%"],
-      reason: "Has measurable outcome; verb is collaborative rather than direct ownership.",
+      grade: "high",
+      verb: "Added",
+      metrics: ["14 carrier integrations"],
+      reason: "Concrete reliability mechanism with explicit integration scope and outcome.",
     },
   ],
   bullet_sources: [
     {
-      bullet: "Built React 19 and TypeScript customer dashboards serving 45k monthly active users with 99.95% availability and WCAG AA keyboard navigation.",
+      bullet: "Cut dispatch webhook p95 latency from 420ms to 165ms using PostgreSQL composite indexes and Redis read-through caching.",
       section: "Experience",
       status: "reworded",
-      source: "Built React 19 and TypeScript dashboards serving 45k monthly active users with 99.95% availability.",
-      similarity: 0.84,
-      metrics: ["45k", "99.95%"],
-      dropped: [],
-      reason: "Preserves all numerical outcomes while tightening terminology.",
-    },
-    {
-      bullet: "Cut FastAPI and PostgreSQL p95 endpoint latency from 420ms to 165ms using Redis read-through caching and targeted composite indexes.",
-      section: "Experience",
-      status: "reworded",
-      source: "Reduced API p95 latency from 420ms to 165ms by introducing Redis caching and PostgreSQL composite indexes.",
-      similarity: 0.82,
+      source: "Improved dispatch webhook API speed, reducing p95 latency from 420ms to 165ms with Redis caching and PostgreSQL composite indexes.",
+      similarity: 0.85,
       metrics: ["420ms", "165ms"],
       dropped: [],
-      reason: "Names FastAPI, PostgreSQL, and Redis directly.",
+      reason: "Preserves latency figures while tightening the lead verb.",
     },
     {
-      bullet: "Partnered with Product and Design to streamline self-serve onboarding, reducing drop-off by 18%.",
+      bullet: "Added idempotent webhook retries with dead-letter alerts across 14 carrier integrations, ending duplicate shipment notices.",
+      section: "Experience",
+      status: "reworded",
+      source: "Built retry handling with dead-letter alerts across 14 carrier integrations to stop duplicate shipment notices.",
+      similarity: 0.84,
+      metrics: ["14 carrier integrations"],
+      dropped: [],
+      reason: "Clarifies idempotency without changing integration count or outcome.",
+    },
+    {
+      bullet: "Moved 9 nightly billing scripts onto one monitored Python worker queue with zero dropped invoices during cutover.",
       section: "Experience",
       status: "unchanged",
-      source: "Collaborated with Product and Design to streamline onboarding and cut drop-off by 18%.",
-      similarity: 0.88,
-      metrics: ["18%"],
+      source: "Moved 9 nightly billing scripts onto a Python worker queue with zero dropped invoices during cutover.",
+      similarity: 0.92,
+      metrics: ["9 nightly billing scripts", "zero dropped invoices"],
       dropped: [],
-      reason: "Exact outcome retained.",
+      reason: "Exact script count and cutover outcome retained.",
     },
   ],
   task_usage: {
@@ -301,9 +301,9 @@ const DEMO_RESULT: OptimizationResult = {
 const DEMO_VAULT_ITEMS: ProofItem[] = [
   {
     id: 1,
-    title: "FastAPI Redis latency drop",
+    title: "Dispatch webhook latency drop",
     story:
-      "Profiled slow SQL plans in PostgreSQL, added composite indexes, and introduced Redis read-through caching to cut API p95 latency from 420ms to 165ms.",
+      "Profiled slow SQL plans in PostgreSQL, added composite indexes, and introduced Redis read-through caching to cut dispatch webhook p95 latency from 420ms to 165ms.",
     skills: ["FastAPI", "Redis", "PostgreSQL"],
     source_app_id: 1,
     created_at: 1764900000,
@@ -311,10 +311,10 @@ const DEMO_VAULT_ITEMS: ProofItem[] = [
   },
   {
     id: 2,
-    title: "Accessible onboarding redesign",
+    title: "Idempotent carrier webhook retries",
     story:
-      "Built React 19 and TypeScript customer onboarding flows with WCAG AA keyboard navigation, cutting drop-off by 18% across 45k monthly active users.",
-    skills: ["React", "TypeScript", "WCAG AA"],
+      "Added per-event idempotency keys, exponential backoff, and dead-letter alerts across 14 carrier integrations, ending duplicate shipment notices during outages.",
+    skills: ["Python", "Redis", "Webhooks"],
     source_app_id: 1,
     created_at: 1764800000,
     updated_at: 1764950000,
@@ -351,11 +351,11 @@ const DEMO_FIXTURE: BreakFixture = {
   failedNode: null,
   jobMode: "text",
   jobText:
-    "Staff Frontend & Backend Engineer at Acme Cloud\n\nBuild reliable TypeScript/React interfaces and Python/FastAPI APIs with OpenTelemetry tracing and Kubernetes deployments.",
-  jobUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+    "Senior Backend Engineer at Northline Freight\n\nBuild reliable Python/FastAPI dispatch APIs and PostgreSQL pipelines with OpenTelemetry tracing and Kubernetes deployments.",
+  jobUrl: "https://boards.greenhouse.io/northlinefreight/jobs/482190",
   jobMeta: {
-    title: "Staff Frontend & Backend Engineer",
-    company: "Acme Cloud",
+    title: "Senior Backend Engineer",
+    company: "Northline Freight",
   },
   resumeMode: "paste",
   resumeText: DEMO_ORIGINAL_RESUME,
@@ -394,7 +394,7 @@ const DEMO_FIXTURE: BreakFixture = {
   applications: [
     {
       id: 1,
-      title: "Staff Frontend & Backend Engineer at Acme Cloud",
+      title: "Senior Backend Engineer at Northline Freight",
       status: "tailored",
       note: "Preparing for technical screen next Tuesday",
       applied_at: null,
@@ -432,7 +432,7 @@ const DEMO_FIXTURE: BreakFixture = {
   applicationDetails: {
     1: {
       id: 1,
-      title: "Staff Frontend & Backend Engineer at Acme Cloud",
+      title: "Senior Backend Engineer at Northline Freight",
       status: "tailored",
       note: "Preparing for technical screen next Tuesday",
       applied_at: null,
@@ -442,7 +442,7 @@ const DEMO_FIXTURE: BreakFixture = {
       best_score: 86,
       last_run_at: 1765003600,
       job_text:
-        "Staff Frontend & Backend Engineer at Acme Cloud\n\nBuild reliable TypeScript/React interfaces and Python/FastAPI APIs with OpenTelemetry tracing and Kubernetes deployments.",
+        "Senior Backend Engineer at Northline Freight\n\nBuild reliable Python/FastAPI dispatch APIs and PostgreSQL pipelines with OpenTelemetry tracing and Kubernetes deployments.",
       resume_text: DEMO_ORIGINAL_RESUME,
       runs: [
         {
@@ -499,7 +499,7 @@ const DEMO_FIXTURE: BreakFixture = {
               "I build dependable Python and PostgreSQL services and keep API tail latencies predictable under load.",
               "",
               "## Bullet Talking Points",
-              "- **Cut FastAPI p95 latency from 420ms to 165ms:** Profiled slow SQL queries and layered Redis caching.",
+              "- **Cut dispatch webhook p95 latency from 420ms to 165ms:** Profiled slow SQL queries and layered Redis caching.",
             ].join("\n"),
           },
         },
@@ -542,7 +542,7 @@ const DEMO_FIXTURE: BreakFixture = {
         skill: "OpenTelemetry",
         role_count: 3,
         example_roles: [
-          "Staff Frontend & Backend Engineer at Acme Cloud",
+          "Senior Backend Engineer at Northline Freight",
           "Principal Reliability Engineer at Lattice Cloud",
         ],
         covered_in_vault: false,
@@ -551,7 +551,7 @@ const DEMO_FIXTURE: BreakFixture = {
         skill: "Kubernetes",
         role_count: 2,
         example_roles: [
-          "Staff Frontend & Backend Engineer at Acme Cloud",
+          "Senior Backend Engineer at Northline Freight",
           "Senior Platform Engineer at Northwind",
         ],
         covered_in_vault: false,
@@ -566,7 +566,7 @@ const DEMO_FIXTURE: BreakFixture = {
         skill: "PostgreSQL",
         role_count: 2,
         example_roles: [
-          "Staff Frontend & Backend Engineer at Acme Cloud",
+          "Senior Backend Engineer at Northline Freight",
           "Principal Reliability Engineer at Lattice Cloud",
         ],
         covered_in_vault: true,
