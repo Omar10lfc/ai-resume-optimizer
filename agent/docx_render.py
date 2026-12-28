@@ -40,8 +40,10 @@ _BARE_URL_RE = re.compile(r"https?://\S+")
 _LIST_MARKER_RE = re.compile(r"^\s*[-*•]\s+")
 _DOMAIN_RE = re.compile(r"\.(?:io|dev|ai|app|me|tech|com|org|co|net)(?:/|$)", re.I)
 _PLAIN_LABEL_RE = re.compile(r"^(.*?):\s*(.*)$")
-_EMAIL_RE = re.compile(r"^[^@\s/]+@[^@\s/]+\.[^@\s/]+$")
-_HOST_PORT_RE = re.compile(r"^[a-z0-9.-]+:\d{1,5}(?:/|$)", re.I)
+_EMAIL_RE = re.compile(r"^[^@\s/:]+@[^@\s/:]+\.[^@\s/:]+$")
+_HOST_PORT_RE = re.compile(
+    r"^(?:localhost|(?:[a-z0-9-]+\.)+[a-z0-9-]+):\d{1,5}(?:/|$)", re.I
+)
 _NON_ALLOWED_SCHEME_RE = re.compile(
     r"^(?:javascript|data|file|vbscript|blob|about|tel|sms):", re.I
 )

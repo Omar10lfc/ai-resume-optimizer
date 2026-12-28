@@ -1431,3 +1431,22 @@ def test_edge_pdf_hung_without_stable_pdf_kills_tree_and_keeps_timeout_fallback(
     assert len(killed_pids) == 2
 
 
+@pytest.mark.parametrize("header_line", [
+    "RAG Engine | Python, FastAPI, FAISS | [GitHub](https://github.com/janedoe/rag) | Jan 2024 - Mar 2024",
+    "RAG Engine | [GitHub](https://github.com/janedoe/rag) | Python, FastAPI, FAISS | Jan 2024 - Mar 2024",
+])
+def test_project_four_field_headers_preserve_tech_link_and_date(header_line):
+    """Both 4-field project orderings (tech before link and link before tech)
+    must keep the tech stack, hyperlink, and date in render_resume_html."""
+    md = (
+        "# Jane Doe\njane@example.com\n\n"
+        "## Projects\n"
+        f"{header_line}\n"
+        "- Built hybrid retrieval over 500k docs.\n"
+    )
+    page = render_resume_html(parse_markdown_resume(md))
+    assert "Python, FastAPI, FAISS" in page
+    assert '<a href="https://github.com/janedoe/rag">GitHub</a>' in page
+    assert "Jan 2024 - Mar 2024" in page
+
+

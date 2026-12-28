@@ -297,10 +297,16 @@ def _entry_head_rows(entry: Entry, title_lower: str) -> list[tuple[str, str]]:
             raw_title=entry.header, other_fields=other_fields,
             bullet_links=entry.links)
         md_re = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
-        clean_tech = md_re.sub("", tech_raw or "")
-        clean_tech = re.sub(r"https?://\S+", "", clean_tech)
-        clean_tech = re.sub(r"^\s*[\|—–\-:]\s*", "", clean_tech).strip()
-        clean_tech = re.sub(r"\s*[\|—–\-:]\s*$", "", clean_tech).strip()
+
+        def _strip_tech_links(raw: str) -> str:
+            cleaned = md_re.sub("", raw or "")
+            cleaned = re.sub(r"https?://\S+", "", cleaned)
+            cleaned = re.sub(r"^\s*[\|—–\-:]\s*", "", cleaned).strip()
+            return re.sub(r"\s*[\|—–\-:]\s*$", "", cleaned).strip()
+
+        clean_tech = _strip_tech_links(tech_raw)
+        if not clean_tech and entry.sub and entry.sub != tech_raw and entry.sub != date_field:
+            clean_tech = _strip_tech_links(entry.sub)
         left = _inline(clean_title)
         if _links:
             link_html = "".join(

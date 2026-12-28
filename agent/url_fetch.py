@@ -459,11 +459,28 @@ def _load_resume_pdf(file_path: str) -> str:
 MAX_RESUME_FILE_BYTES = MAX_PDF_BYTES
 
 
+def _extract_docx_elem_text(elem, t_tag: str, tab_tag: str, br_tag: str, cr_tag: str) -> str:
+    """Extract text from a Word XML run/hyperlink preserving tabs and line breaks."""
+    out: list[str] = []
+    for node in elem.iter():
+        if node.tag == t_tag:
+            if node.text:
+                out.append(node.text)
+        elif node.tag == tab_tag:
+            out.append("\t")
+        elif node.tag in (br_tag, cr_tag):
+            out.append("\n")
+    return "".join(out)
+
+
 def _extract_docx_paragraph_text(p) -> str:
     """Extract paragraph text while converting hyperlink runs to markdown [Text](URL)."""
     try:
         from docx.oxml.ns import qn
         t_tag = qn('w:t')
+        tab_tag = qn('w:tab')
+        br_tag = qn('w:br')
+        cr_tag = qn('w:cr')
         parts = []
         for child in p._p:
             tag = child.tag.split('}')[-1]
@@ -475,13 +492,13 @@ def _extract_docx_paragraph_text(p) -> str:
                         url = p.part.rels[r_id].target_ref
                 except Exception:
                     pass
-                txt = "".join(t.text for t in child.iter(t_tag) if t.text).strip()
+                txt = _extract_docx_elem_text(child, t_tag, tab_tag, br_tag, cr_tag).strip()
                 if txt and url and not txt.startswith(('http://', 'https://', 'mailto:')):
                     parts.append(f"[{txt}]({url})")
                 elif txt:
                     parts.append(txt)
             elif tag == 'r':
-                txt = "".join(t.text for t in child.iter(t_tag) if t.text)
+                txt = _extract_docx_elem_text(child, t_tag, tab_tag, br_tag, cr_tag)
                 if txt:
                     parts.append(txt)
         if parts:

@@ -3885,6 +3885,54 @@ def test_load_resume_docx_table_cell_hyperlinks_preserved(tmp_path):
     assert "Skills | Docker | [GitHub](https://github.com/jane/streamer)" in text
 
 
+def test_load_resume_docx_preserves_tabs_and_line_breaks(tmp_path):
+    """Word tab stops (<w:tab/>) and soft line breaks (<w:br/>, <w:cr/>) must
+    survive extraction in both body paragraphs and table cells instead of
+    gluing adjacent columns or lines together."""
+    from docx import Document
+    from docx.oxml import OxmlElement
+
+    path = tmp_path / "tabs_and_breaks.docx"
+    doc = Document()
+
+    # Body paragraph: run with <w:tab/>, hyperlink, then <w:br/> + <w:cr/>
+    p = doc.add_paragraph()
+    r1 = p.add_run("Senior Engineer")
+    r1._r.append(OxmlElement("w:tab"))
+    r1._r.append(OxmlElement("w:t"))
+    r1._r[-1].text = "Jan 2022 - Present"
+    p.add_run(" ")
+    _add_hyperlink(p, "Portfolio", "https://jane.dev")
+    r2 = p.add_run()
+    r2._r.append(OxmlElement("w:br"))
+    t2 = OxmlElement("w:t")
+    t2.text = "Line two"
+    r2._r.append(t2)
+    r2._r.append(OxmlElement("w:cr"))
+    t3 = OxmlElement("w:t")
+    t3.text = "Line three"
+    r2._r.append(t3)
+
+    # Table cell: <w:tab/> between left/right text and <w:br/> between lines
+    table = doc.add_table(rows=1, cols=2)
+    cp = table.rows[0].cells[0].paragraphs[0]
+    cr = cp.add_run("Acme Corp")
+    cr._r.append(OxmlElement("w:tab"))
+    ct = OxmlElement("w:t")
+    ct.text = "Remote"
+    cr._r.append(ct)
+    cr._r.append(OxmlElement("w:br"))
+    ct2 = OxmlElement("w:t")
+    ct2.text = "Backend Team"
+    cr._r.append(ct2)
+    table.rows[0].cells[1].text = "2024"
+
+    doc.save(str(path))
+    text = agent._load_resume_docx(str(path))
+    assert "Senior Engineer\tJan 2022 - Present [Portfolio](https://jane.dev)\nLine two\nLine three" in text
+    assert "Acme Corp\tRemote\nBackend Team | 2024" in text
+
+
 def test_join_visitor_fragments_gap_aware():
     """Audit P1: pypdf visitor fragments joined with ''.join() glued words
     together. Separator decisions must come from run geometry."""

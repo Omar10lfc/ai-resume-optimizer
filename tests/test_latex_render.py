@@ -2417,6 +2417,25 @@ def test_pdflatex_cross_process_lock_skipped_on_posix_unless_forced(monkeypatch)
     assert opened == []
 
 
+@pytest.mark.parametrize("header_line", [
+    "RAG Engine | Python, FastAPI, FAISS | [GitHub](https://github.com/janedoe/rag) | Jan 2024 - Mar 2024",
+    "RAG Engine | [GitHub](https://github.com/janedoe/rag) | Python, FastAPI, FAISS | Jan 2024 - Mar 2024",
+])
+def test_project_four_field_headers_preserve_tech_link_and_date(header_line):
+    """Both 4-field project orderings (tech before link and link before tech)
+    must keep the tech stack, hyperlink, and date in render_resume_tex."""
+    md = (
+        "# Jane Doe\njane@example.com\n\n"
+        "## Projects\n"
+        f"{header_line}\n"
+        "- Built hybrid retrieval over 500k docs.\n"
+    )
+    tex = render_resume_tex(parse_markdown_resume(md))
+    assert "Python, FastAPI, FAISS" in tex
+    assert r"\href{https://github.com/janedoe/rag}{\underline{GitHub}}" in tex
+    assert "Jan 2024 - Mar 2024" in tex
+
+
 
 
 

@@ -301,6 +301,14 @@ def _render_contact(contact: Contact, *, template: str = "jake") -> str:
     return "\n".join(lines)
 
 
+def _strip_project_tech_links(raw: str) -> str:
+    """Strip markdown links, bare URLs, and outer separators from a project tech field."""
+    clean = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', '', raw or '')
+    clean = re.sub(r'https?://\S+', '', clean)
+    clean = re.sub(r'^\s*[\|—–\-:]\s*', '', clean).strip()
+    return re.sub(r'\s*[\|—–\-:]\s*$', '', clean).strip()
+
+
 def _render_section(section: Section, compact: bool = False) -> str:
     """Render one section into LaTeX using the template macros."""
     parts = []
@@ -359,12 +367,11 @@ def _render_section(section: Section, compact: bool = False) -> str:
                         bullet_links=e.links,
                     )
 
-                    # Remove any links from tech stack
-                    md_re = re.compile(r'\[([^\]]+)\]\(([^)]+)\)')
-                    clean_tech = md_re.sub('', tech_stack_raw)
-                    clean_tech = re.sub(r'https?://\S+', '', clean_tech)
-                    clean_tech = re.sub(r'^\s*[\|—–\-:]\s*', '', clean_tech).strip()
-                    clean_tech = re.sub(r'\s*[\|—–\-:]\s*$', '', clean_tech).strip()
+                    # Remove any links from tech stack; on 4-field headers ordered
+                    # "Title | Tech | [Link] | Date", tech sits in sub_left.
+                    clean_tech = _strip_project_tech_links(tech_stack_raw)
+                    if not clean_tech and sub_left and sub_left != tech_stack_raw and sub_left != date_field:
+                        clean_tech = _strip_project_tech_links(sub_left)
                     tech_text = _render_text_with_links(clean_tech)
 
                     # Render clickable links with \href and \underline

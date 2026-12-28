@@ -746,6 +746,8 @@ def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
                 "[Evil](javascript:alert(1)) | [Tab](java\tscript:alert(1)) | "
                 "[Nl](https://evil.example/\nfoo) | [Cr](https://evil.example/\rfoo) | "
                 "[Proto](//evil.example) | [Custom](custom:123) | "
+                "[BadMail](mailto:user:123@evil.com) | [Localhost](localhost:3000/api) | "
+                "[HostPort](example.com:8080/health) | "
                 "[EmptyMail](mailto:) | [EmptyHttp](https://) | "
                 "[Data](data:text/html,hi) | [File](file:///etc/passwd)"
             ),
@@ -804,9 +806,13 @@ def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
     assert "https://en.wikipedia.org/wiki/Python_(programming_language)" in urls
     assert "https://en.wikipedia.org/wiki/C_(programming_language)" in urls
     assert not any(
-        u.lower().startswith(("javascript:", "java", "data:", "file:", "custom:", "//"))
+        u.lower().startswith(("javascript:", "java", "data:", "file:", "//"))
         for u in urls
     )
+    assert not any("custom:123" in u.lower() for u in urls)
+    assert "mailto:user:123@evil.com" not in urls
+    assert "https://localhost:3000/api" in urls
+    assert "https://example.com:8080/health" in urls
     assert "mailto:" not in urls
     assert "https://" not in urls
 
@@ -835,10 +841,9 @@ def test_docx_render_sanitizes_control_chars_and_rejects_unsafe_urls(tmp_path):
         if p._p.pPr is not None:
             ppr_idx = [ppr_order[c.tag] for c in p._p.pPr if c.tag in ppr_order]
             assert ppr_idx == sorted(ppr_idx), f"Invalid CT_PPr order: {[c.tag for c in p._p.pPr]}"
-        for h in p._p.iter(qn("w:hyperlink")):
-            for r_pr in h.iter(qn("w:rPr")):
-                rpr_idx = [rpr_order[c.tag] for c in r_pr if c.tag in rpr_order]
-                assert rpr_idx == sorted(rpr_idx), f"Invalid CT_RPr order: {[c.tag for c in r_pr]}"
+        for r_pr in p._p.iter(qn("w:rPr")):
+            rpr_idx = [rpr_order[c.tag] for c in r_pr if c.tag in rpr_order]
+            assert rpr_idx == sorted(rpr_idx), f"Invalid CT_RPr order: {[c.tag for c in r_pr]}"
 
     # Path traversal filename must be rejected
     assert export_resume_docx_python(data, tmp_path, "../escape.docx") is None
@@ -862,3 +867,7 @@ def test_docx_render_round_trips_through_load_resume_docx(tmp_path):
     assert "mailto:jane@example.com" in extracted
     assert "https://example.com/triton" in extracted
     assert "https://github.com/janedoe/rag" in extracted
+    assert "(Seattle, WA)\tJan 2022 - Present" in extracted
+    assert "Python, FastAPI, FAISS\tJan 2024 - Mar 2024" in extracted
+    assert "University of Washington\tSeattle, WA" in extracted
+    assert "B.S. Computer Science\tMay 2020" in extracted
