@@ -1,6 +1,7 @@
 """LangSmith tracing with client-side PII redaction + score feedback."""
 import os
 import re as _re
+import threading
 
 _EMAIL_RE = _re.compile(r'\b[\w.+-]+@[\w-]+\.[\w.-]+\b')
 _PHONE_RE = _re.compile(r'(?<![\w.-])(?:\+?\d[\d\s().-]{7,}\d)(?![\w.-])')
@@ -23,8 +24,9 @@ REVIEW_FAILED_FEEDBACK_KEY = "review_failed"
 #     re-exporting runs made before name masking existed.
 # Full names mask before standalone tokens (>= 4 chars) to limit collateral;
 # over-masking is acceptable for trace/debug data.
+_NAME_MASK_LOCK = threading.Lock()
 _KNOWN_NAMES: list[str] = []
-_NAME_MASKS: list = None
+_NAME_MASKS: list | None = None
 _NAME_TOKEN_MIN_CHARS = 4
 _NAME_MAX_CHARS = 60
 
@@ -84,39 +86,43 @@ def register_known_name(name: str) -> bool:
     Returns True if accepted; junk (paths, headings, empty strings) is
     silently ignored so callers never need to pre-validate. Idempotent.
     """
+    global _NAME_MASKS
     clean = " ".join((name or "").split())
     if not (2 <= len(clean) <= _NAME_MAX_CHARS) \
             or not any(c.isalpha() for c in clean):
         return False
-    if clean not in _KNOWN_NAMES:
-        _KNOWN_NAMES.append(clean)
-        _reset_name_masks()
+    with _NAME_MASK_LOCK:
+        if clean not in _KNOWN_NAMES:
+            _KNOWN_NAMES.append(clean)
+            _NAME_MASKS = None
     return True
 
 
 def _reset_name_masks() -> None:
     """Forces the mask cache to rebuild (after a new name or an env change)."""
     global _NAME_MASKS
-    _NAME_MASKS = None
+    with _NAME_MASK_LOCK:
+        _NAME_MASKS = None
 
 
 def _name_masks() -> list:
     """Compiled name masks, longest-first (full names before tokens). Built
     lazily so REDACT_NAMES set after import (e.g. by _load_dotenv) counts."""
     global _NAME_MASKS
-    if _NAME_MASKS is None:
-        env_names = [n.strip() for n in os.environ.get("REDACT_NAMES", "").split(",") if n.strip()]
-        names = list(dict.fromkeys(_KNOWN_NAMES + env_names))
-        masks = []
-        for name in names:
-            escaped = _re.escape(name).replace(r"\ ", r"\s+")
-            masks.append(_re.compile(r"\b" + escaped + r"\b", _re.IGNORECASE))
-        tokens = sorted({tok.lower() for name in names for tok in name.split()
-                         if len(tok) >= _NAME_TOKEN_MIN_CHARS}, key=len, reverse=True)
-        for token in tokens:
-            masks.append(_re.compile(r"\b" + _re.escape(token) + r"\b", _re.IGNORECASE))
-        _NAME_MASKS = masks
-    return _NAME_MASKS
+    with _NAME_MASK_LOCK:
+        if _NAME_MASKS is None:
+            env_names = [n.strip() for n in os.environ.get("REDACT_NAMES", "").split(",") if n.strip()]
+            names = list(dict.fromkeys(_KNOWN_NAMES + env_names))
+            masks = []
+            for name in names:
+                escaped = _re.escape(name).replace(r"\ ", r"\s+")
+                masks.append(_re.compile(r"\b" + escaped + r"\b", _re.IGNORECASE))
+            tokens = sorted({tok.lower() for name in names for tok in name.split()
+                             if len(tok) >= _NAME_TOKEN_MIN_CHARS}, key=len, reverse=True)
+            for token in tokens:
+                masks.append(_re.compile(r"\b" + _re.escape(token) + r"\b", _re.IGNORECASE))
+            _NAME_MASKS = masks
+        return _NAME_MASKS
 
 
 def _redact_pii(obj):

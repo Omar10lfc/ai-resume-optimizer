@@ -1174,6 +1174,193 @@ def test_run_waits_for_free_slot_when_pipeline_busy(client, fake_llms):
     assert events[-1][0] == "done"  # completed after the slot freed
 
 
+def test_max_concurrent_runs_env_parsing_and_clamping(monkeypatch):
+    monkeypatch.delenv("MAX_CONCURRENT_RUNS", raising=False)
+    assert server_app._max_concurrent_runs_from_env() == 1
+    for bad in ("0", "-1", "abc", ""):
+        monkeypatch.setenv("MAX_CONCURRENT_RUNS", bad)
+        assert server_app._max_concurrent_runs_from_env() == 1, bad
+    monkeypatch.setenv("MAX_CONCURRENT_RUNS", "4")
+    assert server_app._max_concurrent_runs_from_env() == 4
+    monkeypatch.setenv("MAX_CONCURRENT_RUNS", "99")
+    assert server_app._max_concurrent_runs_from_env() == 16
+
+
+def test_max_concurrent_runs_two_isolates_byok_and_queues_third(client, fake_llms, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("MAX_CONCURRENT_RUNS", "2")
+    monkeypatch.setattr(server_app, "_QUEUE_MAX", 5)
+
+    barrier = threading.Barrier(2, timeout=5.0)
+    both_active = threading.Event()
+    release_gate = threading.Event()
+    state_lock = threading.Lock()
+    active_count = {"n": 0}
+    seen_keys: dict[str, str] = {}
+
+    class _ConcurrentFakeGraph:
+        def stream(self, state, config=None, stream_mode="updates", subgraphs=False):
+            tid = config["configurable"]["thread_id"]
+            with state_lock:
+                active_count["n"] += 1
+                is_first_wave = active_count["n"] <= 2 and not both_active.is_set()
+            yield {"loader": {"resume_text": RESUME_TEXT}}
+            if is_first_wave:
+                barrier.wait()
+                both_active.set()
+                release_gate.wait(timeout=5.0)
+            key_after_yield = active_groq_key() or ""
+            with state_lock:
+                seen_keys[tid] = key_after_yield
+            yield {"scanner": {"missing_skills": key_after_yield}}
+
+        def get_state(self, config):
+            tid = config["configurable"]["thread_id"]
+            with state_lock:
+                key_val = seen_keys.get(tid, "")
+            return SimpleNamespace(values={"missing_skills": key_val, "job_posting_findings": []})
+
+    monkeypatch.setattr(runners, "agent_app", _ConcurrentFakeGraph())
+
+    responses: dict[str, list[tuple[str, dict]]] = {}
+    errors: list[BaseException] = []
+
+    def _post_step1(label: str, api_key: str) -> None:
+        try:
+            tc = TestClient(server_app.app)
+            r = tc.post(
+                "/api/v1/step1",
+                data={"job_description": JD, "resume_text": RESUME_TEXT},
+                headers={"X-Groq-Api-Key": api_key},
+            )
+            assert r.status_code == 200
+            responses[label] = parse_sse(r.text)
+        except BaseException as exc:
+            errors.append(exc)
+
+    ta = threading.Thread(target=_post_step1, args=("A", "gsk-conc-key-A"))
+    tb = threading.Thread(target=_post_step1, args=("B", "gsk-conc-key-B"))
+    tc = threading.Thread(target=_post_step1, args=("C", "gsk-conc-key-C"))
+    started: list[threading.Thread] = []
+    try:
+        ta.start()
+        started.append(ta)
+        tb.start()
+        started.append(tb)
+        assert both_active.wait(timeout=5.0), "Two concurrent runs did not enter together!"
+
+        tc.start()
+        started.append(tc)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with server_app._QUEUE_LOCK:
+                if server_app._QUEUE_LEN >= 1:
+                    break
+            time.sleep(0.01)
+        assert server_app._QUEUE_LEN >= 1, "Third request never queued behind the two active slots!"
+    finally:
+        release_gate.set()
+        for t in started:
+            t.join(timeout=10)
+
+    assert errors == [], errors
+    for label, expected_key in (("A", "gsk-conc-key-A"), ("B", "gsk-conc-key-B"), ("C", "gsk-conc-key-C")):
+        evs = responses[label]
+        assert evs[-1][0] == "done", (label, evs)
+        assert evs[-1][1]["missing_skills"] == expected_key
+    assert any(s.startswith("Waiting for a free pipeline slot") for s in _statuses(responses["C"]))
+    assert server_app._QUEUE_LEN == 0
+    assert server_app._RUN_LOCK._active == 0
+    assert not server_app._RUN_LOCK.locked()
+
+
+def test_max_concurrent_runs_two_with_queue_one_rejects_fourth(client, fake_llms, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("MAX_CONCURRENT_RUNS", "2")
+    monkeypatch.setattr(server_app, "_QUEUE_MAX", 1)
+
+    active_cond = threading.Condition()
+    active_count = {"n": 0}
+    release_gate = threading.Event()
+
+    class _HoldingGraph:
+        def stream(self, state, config=None, stream_mode="updates", subgraphs=False):
+            with active_cond:
+                active_count["n"] += 1
+                active_cond.notify_all()
+            yield {"loader": {"resume_text": RESUME_TEXT}}
+            release_gate.wait(timeout=5.0)
+            yield {"scanner": {"missing_skills": active_groq_key() or ""}}
+
+        def get_state(self, config):
+            return SimpleNamespace(values={"missing_skills": "", "job_posting_findings": []})
+
+    monkeypatch.setattr(runners, "agent_app", _HoldingGraph())
+
+    responses: dict[str, list[tuple[str, dict]]] = {}
+    errors: list[BaseException] = []
+
+    def _run_req(label: str, key: str) -> None:
+        try:
+            tc = TestClient(server_app.app)
+            r = tc.post(
+                "/api/v1/step1",
+                data={"job_description": JD, "resume_text": RESUME_TEXT},
+                headers={"X-Groq-Api-Key": key},
+            )
+            responses[label] = parse_sse(r.text)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_run_req, args=("1", "gsk-q-1"))
+    t2 = threading.Thread(target=_run_req, args=("2", "gsk-q-2"))
+    t3 = threading.Thread(target=_run_req, args=("3", "gsk-q-3"))
+    started: list[threading.Thread] = []
+    try:
+        t1.start()
+        started.append(t1)
+        t2.start()
+        started.append(t2)
+        with active_cond:
+            assert active_cond.wait_for(lambda: active_count["n"] == 2, timeout=5.0)
+
+        t3.start()
+        started.append(t3)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with server_app._QUEUE_LOCK:
+                if server_app._QUEUE_LEN == 1:
+                    break
+            time.sleep(0.01)
+        assert server_app._QUEUE_LEN == 1
+
+        r4 = TestClient(server_app.app).post(
+            "/api/v1/step1",
+            data={"job_description": JD, "resume_text": RESUME_TEXT},
+            headers={"X-Groq-Api-Key": "gsk-q-4"},
+        )
+        ev4 = parse_sse(r4.text)
+        assert len(ev4) == 1
+        assert ev4[0][0] == "error"
+        assert ev4[0][1]["code"] == "QUEUE_FULL"
+    finally:
+        release_gate.set()
+        for t in started:
+            t.join(timeout=10)
+
+    assert errors == [], errors
+    for lbl in ("1", "2", "3"):
+        assert responses[lbl][-1][0] == "done", (lbl, responses[lbl])
+    assert any(s.startswith("Waiting for a free pipeline slot") for s in _statuses(responses["3"]))
+    assert server_app._QUEUE_LEN == 0
+    assert server_app._RUN_LOCK._active == 0
+    assert not server_app._RUN_LOCK.locked()
+
+
 # ==========================================
 # Artifact downloads
 # ==========================================
@@ -1301,7 +1488,11 @@ def test_groq_key_override_rebinds_and_restores():
         assert gw.get_model("strict").invoke([]) == "invoked"
         assert len(recorded) == 3
         assert all(key == BYO_KEY for _, key in recorded)
-        assert any(k[0] == BYO_KEY and k[3] == "strict" for k in adapter._cache)
+        assert not any(BYO_KEY in str(k) for k in adapter._cache)
+        assert any(
+            k[0] == agent.llm_gateway._hash_api_key(BYO_KEY) and k[3] == "strict"
+            for k in adapter._cache
+        )
 
         # Subsequent lookups reuse the cached strict chain without rebuilding
         assert gw.get_model("strict").invoke([]) == "invoked"

@@ -1,23 +1,20 @@
-"""FastAPI backend replacing the Gradio UI (frontend is the Vite + React SPA).
+"""FastAPI backend serving the Vite + React SPA and Chrome side panel extension.
 
-Ports the Gradio app's startup block and runtime guarantees 1:1:
+Runtime guarantees:
 
 - lifespan: ``init_output_dirs()`` + ``start_background_cleanup()`` + the
-  optional Groq startup health check (``SKIP_STARTUP_HEALTHCHECK=1`` opts out).
-- Pipeline serialization: one pipeline at a time (concurrency would
-  double-spend Groq quota) with a queue capped at 5 waiters - the exact
-  semantics of the old ``demo.queue(max_size=5, default_concurrency_limit=1)``.
-  Wait is streamed to the client as a status event, mirroring Gradio's queue.
+  optional provider startup health check (``SKIP_STARTUP_HEALTHCHECK=1`` opts out).
+- Bounded pipeline concurrency: up to ``MAX_CONCURRENT_RUNS`` concurrent runs
+  (default ``1``, clamped to ``1..16``) with a waiter queue capped at
+  ``_QUEUE_MAX = 5``. Queue waits are streamed to clients as status events.
 - Optional basic auth for public deployments (``APP_AUTH_USERNAME`` /
-  ``APP_AUTH_PASSWORD``, both required to enable) - replaces
-  ``GRADIO_AUTH_USERNAME``/``GRADIO_AUTH_PASSWORD``, which previously gated
-  the app so anyone reaching it could not spend the quota.
+  ``APP_AUTH_PASSWORD``, both required to enable) to gate access and protect
+  shared provider quota.
 
 Transport notes:
-- Step 1 / Step 2 accept the same multipart inputs as the Gradio version
-  (job description + resume file OR pasted text) and respond with a
-  ``text/event-stream`` whose events are exactly the runner dict events
-  (status / warning / error / done / result).
+- Step 1 / Step 2 accept multipart inputs (job description + resume file OR
+  pasted text) and respond with a ``text/event-stream`` carrying runner dict
+  events (status / warning / error / done / result).
 - Artifact downloads validate the session id (UUID), restrict the file to
   a gated allowlist, and resolve strictly inside OUTPUT_ROOT.
 """
@@ -114,13 +111,71 @@ from server.schemas import (
 from server.workspace_store import default_workspace_store
 
 # ---------------------------------------------------------------------------
-# Pipeline queue: Gradio-equivalent serialization (also the quota protector)
+# Pipeline queue: bounded concurrency (MAX_CONCURRENT_RUNS) and waiter cap
 # ---------------------------------------------------------------------------
 
-_QUEUE_MAX = 5          # max waiters, mirrors demo.queue(max_size=5)
+_MAX_CONCURRENT_RUNS_CAP = 16
+_QUEUE_MAX = 5          # max waiters queued for a free pipeline slot
 _QUEUE_LEN = 0          # current waiters holding a queue slot
 _QUEUE_LOCK = threading.Lock()
-_RUN_LOCK = threading.Lock()   # one pipeline at a time
+
+
+def _max_concurrent_runs_from_env() -> int:
+    raw = os.environ.get("MAX_CONCURRENT_RUNS", "").strip()
+    if not raw:
+        return 1
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return 1
+    if parsed <= 0:
+        return 1
+    return min(parsed, _MAX_CONCURRENT_RUNS_CAP)
+
+
+class _PipelineSlotPool:
+    """Bounded, Lock-compatible pool of concurrent pipeline execution slots."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._active = 0
+
+    @property
+    def capacity(self) -> int:
+        return _max_concurrent_runs_from_env()
+
+    def locked(self) -> bool:
+        with self._cond:
+            return self._active >= self.capacity
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        with self._cond:
+            if not blocking:
+                if self._active < self.capacity:
+                    self._active += 1
+                    return True
+                return False
+            deadline = None if timeout is None or timeout < 0 else (time.monotonic() + timeout)
+            while self._active >= self.capacity:
+                if deadline is None:
+                    self._cond.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    self._cond.wait(timeout=remaining)
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            if self._active <= 0:
+                raise RuntimeError("release unlocked pipeline slot")
+            self._active -= 1
+            self._cond.notify()
+
+
+_RUN_LOCK = _PipelineSlotPool()
 
 
 # Item 8: per-app rate guard for the regenerate endpoint (app_id -> last attempt).
@@ -690,25 +745,33 @@ def _wrapped_pipeline(
 ):
     """Queues one pipeline run, updates optional idempotency record, and cleans temp uploads.
 
-    Queue semantics mirror the retired Gradio queue: max 5 waiters, runs
-    strictly one at a time. Client-visible wait happens as regular status
-    events. On disconnect mid-stream the generator is closed: the finally
-    blocks release the run lock, transition unresolved idempotency keys to
-    ``unknown``, and delete temp files.
+    Bounded queue semantics: max ``_QUEUE_MAX`` waiters and bounded concurrent
+    pipeline slots (``MAX_CONCURRENT_RUNS``). Client-visible waits stream as
+    regular status events. On disconnect mid-stream the generator is closed:
+    the finally blocks release the slot, transition unresolved idempotency
+    keys to ``unknown``, and delete temp files.
     """
     global _QUEUE_LEN
     queued = False
+    acquired = False
+    full = False
+    ahead = 0
     terminal_recorded = False
     terminal_notified = False
     store = default_workspace_store() if idempotency_key else None
     try:
+        # Lock order invariant: always acquire _QUEUE_LOCK before _RUN_LOCK._cond.
+        # _RUN_LOCK.acquire(blocking=False) enters and releases _cond immediately.
         with _QUEUE_LOCK:
             if _QUEUE_LEN >= _QUEUE_MAX:
                 full = True
             else:
-                _QUEUE_LEN += 1
-                queued = True
-                full = False
+                if _QUEUE_LEN == 0:
+                    acquired = _RUN_LOCK.acquire(blocking=False)
+                if not acquired:
+                    _QUEUE_LEN += 1
+                    queued = True
+                    ahead = _QUEUE_LEN - 1
         if full:
             msg = f"Pipeline queue is full ({_QUEUE_MAX} waiting). Try again shortly."
             if idempotency_key and store is not None:
@@ -721,35 +784,34 @@ def _wrapped_pipeline(
             })
             return
 
-        if _RUN_LOCK.locked():
-            with _QUEUE_LOCK:
-                waiting = _QUEUE_LEN
-            ahead = waiting - 1
+        if not acquired:
             wait_msg = ("Waiting for a free pipeline slot..." if ahead == 0
                         else f"Waiting for a free pipeline slot ({ahead} ahead of you)...")
             yield _sse_line("status", {"type": "status", "message": wait_msg})
+            acquired = _RUN_LOCK.acquire()
+            with _QUEUE_LOCK:
+                _QUEUE_LEN = max(0, _QUEUE_LEN - 1)
+            queued = False
 
-        _RUN_LOCK.acquire()
-        try:
-            for event in gen:
-                etype = event.get("type")
-                if idempotency_key and store is not None and not terminal_recorded:
-                    if terminal_event and etype == terminal_event:
-                        store.complete_idempotency_key(idempotency_key, event)
-                        terminal_recorded = True
-                    elif etype == "error":
-                        store.fail_idempotency_key(
-                            idempotency_key,
-                            str(event.get("message") or "Pipeline error"),
-                        )
-                        terminal_recorded = True
-                if terminal_event and etype == terminal_event and on_terminal is not None and not terminal_notified:
-                    on_terminal()
-                    terminal_notified = True
-                yield _sse_line(etype, event)
-        finally:
-            _RUN_LOCK.release()
+        for event in gen:
+            etype = event.get("type")
+            if idempotency_key and store is not None and not terminal_recorded:
+                if terminal_event and etype == terminal_event:
+                    store.complete_idempotency_key(idempotency_key, event)
+                    terminal_recorded = True
+                elif etype == "error":
+                    store.fail_idempotency_key(
+                        idempotency_key,
+                        str(event.get("message") or "Pipeline error"),
+                    )
+                    terminal_recorded = True
+            if terminal_event and etype == terminal_event and on_terminal is not None and not terminal_notified:
+                on_terminal()
+                terminal_notified = True
+            yield _sse_line(etype, event)
     finally:
+        if acquired:
+            _RUN_LOCK.release()
         if stream_state is not None:
             with stream_state["lock"]:
                 stream_state["cleaned"] = True
@@ -855,7 +917,7 @@ def _save_upload(upload: UploadFile) -> str:
 
 def _validate_step_common(job_description: str, resume_text: str,
                           resume_file: UploadFile | None) -> tuple[str, str | None]:
-    """Validation ported from the Gradio step handlers (HTTP 400s / 413s)."""
+    """Validate common multipart inputs for Step 1 and Step 2 (HTTP 400s / 413s)."""
     if not job_description or not job_description.strip():
         raise APIHTTPException(
             HTTP_400_BAD_REQUEST,

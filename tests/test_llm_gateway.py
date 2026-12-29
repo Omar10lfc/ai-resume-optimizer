@@ -169,7 +169,9 @@ def test_fake_provider_adapter_override_and_isolation():
     assert adapter.get_model("strict") is m1
 
 
-def test_live_provider_adapter_byo_key_replaces_stale_entries():
+def test_live_provider_adapter_byo_key_lru_and_hashed_keys():
+    from agent.llm_gateway import _hash_api_key
+
     built: list[tuple[str, str | None]] = []
 
     class _FakeBuiltModel:
@@ -185,7 +187,7 @@ def test_live_provider_adapter_byo_key_replaces_stale_entries():
         built.append((model, api_key))
         return _FakeBuiltModel(model, api_key)
 
-    adapter = LiveProviderAdapter(model_factory=fake_factory)
+    adapter = LiveProviderAdapter(model_factory=fake_factory, max_cache_entries=2)
     gw = LLMGateway(adapter=adapter)
 
     with gw.key_override("gsk_key_one"):
@@ -198,7 +200,21 @@ def test_live_provider_adapter_byo_key_replaces_stale_entries():
     with gw.key_override("gsk_key_two"):
         m2 = gw.get_model("strict")
         assert m2 is not m1
-        assert not any(k[0] == "gsk_key_one" for k in adapter._cache)
+        assert all("gsk_key_one" not in str(k) and "gsk_key_two" not in str(k) for k in adapter._cache)
+        assert any(k[0] == _hash_api_key("gsk_key_one") for k in adapter._cache)
+        assert any(k[0] == _hash_api_key("gsk_key_two") for k in adapter._cache)
+
+    with gw.key_override("gsk_key_three"):
+        gw.get_model("strict")
+        assert len(adapter._cache) <= 2
+        assert all(
+            raw not in str(k)
+            for k in adapter._cache
+            for raw in ("gsk_key_one", "gsk_key_two", "gsk_key_three")
+        )
+        assert not any(k[0] == _hash_api_key("gsk_key_one") for k in adapter._cache)
+        assert any(k[0] == _hash_api_key("gsk_key_two") for k in adapter._cache)
+        assert any(k[0] == _hash_api_key("gsk_key_three") for k in adapter._cache)
     assert gw.active_api_key() is None
 
 
@@ -218,3 +234,73 @@ def test_check_models_status_injectable_http_get():
         http_get=lambda _u, _h, _t: (401, None),
     )
     assert ok_401 is False and "HTTP 401" in msg_401
+
+
+def test_live_provider_adapter_concurrent_lru_cache_and_hashed_keys():
+    import hashlib
+    import threading
+
+    built: list[tuple[str, str | None]] = []
+    built_lock = threading.Lock()
+
+    class _FakeBuiltModel:
+        def __init__(self, model: str, api_key: str | None):
+            self.model_name = model
+            self.api_key = api_key
+
+        def with_fallbacks(self, _fallbacks, exceptions_to_handle=()):
+            return self
+
+    def fake_factory(*, provider, model, temperature, reasoning_effort=None,
+                     api_key=None, timeout_seconds=None, max_retries=None, base_url=None):
+        with built_lock:
+            built.append((model, api_key))
+        return _FakeBuiltModel(model, api_key)
+
+    adapter = LiveProviderAdapter(model_factory=fake_factory, max_cache_entries=2)
+    gw = LLMGateway(adapter=adapter)
+    barrier = threading.Barrier(2, timeout=5.0)
+    models_seen: dict[str, list] = {"gsk_key_one": [], "gsk_key_two": []}
+    errors: list[BaseException] = []
+
+    def _worker(key: str) -> None:
+        try:
+            with gw.key_override(key):
+                for _ in range(3):
+                    barrier.wait()
+                    models_seen[key].append(gw.get_model("strict"))
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_worker, args=("gsk_key_one",))
+    t2 = threading.Thread(target=_worker, args=("gsk_key_two",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert errors == [], errors
+    # Each key builds its 3-tier strict chain once and reuses it across rounds.
+    assert len([b for b in built if b[1] == "gsk_key_one"]) == 3
+    assert len([b for b in built if b[1] == "gsk_key_two"]) == 3
+    assert len({id(m) for m in models_seen["gsk_key_one"]}) == 1
+    assert len({id(m) for m in models_seen["gsk_key_two"]}) == 1
+    assert models_seen["gsk_key_one"][0] is not models_seen["gsk_key_two"][0]
+
+    # Raw API keys never appear in cache keys.
+    h1 = hashlib.sha256(b"gsk_key_one").hexdigest()
+    h2 = hashlib.sha256(b"gsk_key_two").hexdigest()
+    h3 = hashlib.sha256(b"gsk_key_three").hexdigest()
+    assert all("gsk_key_one" not in str(k) and "gsk_key_two" not in str(k) for k in adapter._cache)
+    assert any(k[0] == h1 for k in adapter._cache)
+    assert any(k[0] == h2 for k in adapter._cache)
+
+    # Touch key_one so key_two is LRU; inserting key_three evicts key_two.
+    with gw.key_override("gsk_key_one"):
+        gw.get_model("strict")
+    with gw.key_override("gsk_key_three"):
+        gw.get_model("strict")
+    assert len(adapter._cache) <= 2
+    assert any(k[0] == h1 for k in adapter._cache)
+    assert any(k[0] == h3 for k in adapter._cache)
+    assert not any(k[0] == h2 for k in adapter._cache)

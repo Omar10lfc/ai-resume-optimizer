@@ -71,7 +71,7 @@ flowchart TB
     end
 
     subgraph API["API Boundary"]
-        Server["server/ (FastAPI SSE, 21 routes)"]
+        Server["server/ (FastAPI SSE API)"]
         Polar["Polar License API (optional)"]
     end
 
@@ -107,12 +107,12 @@ flowchart TB
 
 ### Component breakdown
 
-- **`agent/` (45 tracked Python files, including 9 node modules in `agent/nodes/`):** Runs the LangGraph workflow (`agent/graphs.py`), handles provider dispatch and schema-repair retries (`agent/llm_gateway.py`, `agent/config.py`), enforces deterministic ATS, integrity, prose, and tool-claim checks, exports and verifies documents (`agent/document_export.py` and renderers), and supplies LangSmith trace redaction and evals (`agent/tracing.py`, `agent/evals.py`). Separating deterministic checks from LLM nodes keeps fabricated claims and broken PDFs out of shipped files.
-- **`server/` (5 modules plus `__init__.py`):** Exposes 21 HTTP and SSE endpoints in `server/app.py` (plus the static SPA mount at `/`) with typed contracts in `server/schemas.py`, pipeline generators in `server/runners.py`, SQLite workspace persistence in `server/workspace_store.py`, and optional license verification in `server/polar_license.py`. This layer enforces fail-closed CORS, rate limiting, request caps, queue bounds, and storage-mode guards before any job reaches the graph.
+- **`agent/` (including `agent/nodes/`):** Runs the LangGraph workflow (`agent/graphs.py`), handles provider dispatch and schema-repair retries (`agent/llm_gateway.py`, `agent/config.py`), enforces deterministic ATS, integrity, prose, and tool-claim checks, exports and verifies documents (`agent/document_export.py` and renderers), and supplies LangSmith trace redaction and evals (`agent/tracing.py`, `agent/evals.py`). Separating deterministic checks from LLM nodes keeps fabricated claims and broken PDFs out of shipped files.
+- **`server/`:** Exposes HTTP and SSE endpoints in `server/app.py` (plus the static SPA mount at `/`) with typed contracts in `server/schemas.py`, pipeline generators in `server/runners.py`, SQLite workspace persistence in `server/workspace_store.py`, and optional license verification in `server/polar_license.py`. This layer enforces fail-closed CORS, rate limiting, request caps, queue bounds, and storage-mode guards before any job reaches the graph.
 - **`frontend/` (React 19 + Vite + TypeScript + Tailwind CSS v4):** Powers both the web app and the Chrome side panel from one codebase, using Botanical Daylight and Deep Slate-Pine design tokens, two self-hosted variable Latin fonts (`Newsreader` and `Plus Jakarta Sans`), and `frontend/src/lib/localWorkspaceStore.ts` for stateless browser persistence. Sharing one UI eliminates drift between web and extension features.
 - **`extension/` (Chrome MV3):** Contains the extension manifest, background service worker, click-only job and form content scripts, and store icons. Keeping permissions scoped to explicit user clicks lets users capture postings from supported boards without granting broad background access.
 - **`site/` (Astro 7 + React Islands):** Serves the marketing site and legal pages (privacy, terms, refunds) built for Cloudflare Pages with CSP and security headers in `site/public/_headers`. Separating static public pages from the app server keeps landing pages fast and isolated from user workspace traffic.
-- **Infrastructure and Ops:** Includes `Dockerfile`, `docker-compose.yml`, `.gcloudignore`, 9 utility scripts in `scripts/` (packaging, backup/restore, trace export/analysis, eval building, icon generation, baseline generation), 50 `test_*.py` suites in `tests/` (52 Python files counting `tests/conftest.py` and `tests/fake_groq_server.py`), 4 Node test files in `frontend/tests/`, and `.github/workflows/ci.yml`.
+- **Infrastructure and Ops:** Includes `Dockerfile`, `docker-compose.yml`, `.gcloudignore`, utility scripts in `scripts/` (packaging, backup/restore, trace export/analysis, eval building, icon generation, baseline generation), Python test suites in `tests/` (including `tests/conftest.py` and `tests/fake_groq_server.py`), Node test files in `frontend/tests/`, and `.github/workflows/ci.yml`.
 
 ## Quick start
 
@@ -204,6 +204,7 @@ Copy `.env.example` to `.env` for the complete list with comments. The main runt
 | `ALLOW_LOCAL_LLM_PROVIDERS` | auto | Allows per-request loopback Ollama/LM Studio endpoints (`true`/`false`); defaults to `true` only on local binds. |
 | `APP_BIND_HOST` | `127.0.0.1` | Host checked for local-vs-public bind safety warnings and SSRF defaults. |
 | `ALLOWED_ORIGINS` | empty | Comma-separated allowlist of explicit `http://` or `https://` CORS origins (wildcards rejected). |
+| `MAX_CONCURRENT_RUNS` | `1` | Maximum concurrent Step 1/Step 2 pipeline runs (clamped `1..16`). Keep `1` on local or shared-key hosts to protect TPM quota; raise (for example `4`) on pure-BYOK hosted servers. |
 | `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Number of proxy hops counted from the right of `X-Forwarded-For` for per-IP rate limiting. |
 | `SKIP_STARTUP_HEALTHCHECK` | unset | Set to `1` to skip the startup provider check and enable hosted BYOK Settings copy. |
 | `POLAR_LICENSE_REQUIRED` | `false` | Set to `true` on hosted deployments to require a Polar license key after free trial runs. |

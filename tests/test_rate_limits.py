@@ -164,19 +164,23 @@ def test_interview_prep_uses_separate_model_from_cover_letter_and_honors_byok():
 
 
 def test_rate_limit_tracker_survives_cross_context_generator_yields():
-    """Regression: Starlette's iterate_in_threadpool runs each next(gen) inside
-    a fresh contextvars.Context; exiting RateLimitTracker in a different Context
-    than __enter__ must never raise ValueError."""
+    """Verify both context-bound streaming tracking and safe bare exit:
+    (a) a _bind_context-wrapped generator keeps record_rate_limit_429 scoped to
+        its tracker across fresh copy_context().run(next, ...) calls;
+    (b) a bare unwrapped generator exiting RateLimitTracker in a different
+        Context never raises ValueError and does not leak the tracker globally."""
     import contextvars
-    from agent.llm_gateway import RateLimitTracker, record_rate_limit_429
+    from agent.llm_gateway import RateLimitTracker, default_gateway, record_rate_limit_429
+    from server.runners import _bind_context
 
-    def stream_gen():
+    @_bind_context
+    def bound_stream():
         with RateLimitTracker() as rl:
             yield "chunk-1"
             record_rate_limit_429(1)
             yield rl.totals()
 
-    gen = stream_gen()
+    gen = bound_stream()
     first = contextvars.copy_context().run(next, gen)
     second = contextvars.copy_context().run(next, gen)
     assert first == "chunk-1"
@@ -185,6 +189,21 @@ def test_rate_limit_tracker_survives_cross_context_generator_yields():
         contextvars.copy_context().run(next, gen)
     except StopIteration:
         pass
+    assert default_gateway().current_rl_tracker() is None
+
+    def bare_stream():
+        with RateLimitTracker() as rl:
+            yield "chunk-1"
+            yield rl.totals()
+
+    bare = bare_stream()
+    assert contextvars.copy_context().run(next, bare) == "chunk-1"
+    assert contextvars.copy_context().run(next, bare)["rate_limit_429_count"] == 0
+    try:
+        contextvars.copy_context().run(next, bare)
+    except StopIteration:
+        pass
+    assert default_gateway().current_rl_tracker() is None
 
 
 def test_proactive_token_limiter_waits_on_retry_after_and_caps_concurrency_under_tpm():
@@ -462,3 +481,190 @@ def test_rate_limits_enforced_across_all_guarded_endpoints(monkeypatch: pytest.M
     assert server_app._rate_limit_from_env("RATE_LIMIT_HEALTH_PER_MIN", 60) == 60
     monkeypatch.setenv("RATE_LIMIT_HEALTH_PER_MIN", "abc")
     assert server_app._rate_limit_from_env("RATE_LIMIT_HEALTH_PER_MIN", 60) == 60
+
+
+def test_concurrent_rate_limit_trackers_do_not_cross_attribute():
+    import threading
+    from agent.llm_gateway import FakeProviderAdapter, LLMGateway, RateLimitTracker
+
+    gw = LLMGateway(adapter=FakeProviderAdapter())
+    barrier = threading.Barrier(2, timeout=5.0)
+    results: dict[str, dict] = {}
+    errors: list[BaseException] = []
+
+    def _run_a() -> None:
+        try:
+            with RateLimitTracker(gateway=gw) as rl:
+                barrier.wait()
+                gw._record_429(2)
+                gw._record_backoff(0.5)
+                barrier.wait()
+                results["A"] = rl.totals()
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _run_b() -> None:
+        try:
+            with RateLimitTracker(gateway=gw) as rl:
+                barrier.wait()
+                gw._record_429(1)
+                barrier.wait()
+                results["B"] = rl.totals()
+        except BaseException as exc:
+            errors.append(exc)
+
+    ta = threading.Thread(target=_run_a)
+    tb = threading.Thread(target=_run_b)
+    ta.start()
+    tb.start()
+    ta.join(timeout=10)
+    tb.join(timeout=10)
+
+    assert errors == [], errors
+    assert results["A"] == {"rate_limit_429_count": 2, "retry_backoff_seconds": 0.5}
+    assert results["B"] == {"rate_limit_429_count": 1, "retry_backoff_seconds": 0.0}
+
+
+def test_proactive_token_limiter_isolates_buckets_by_hashed_api_key():
+    from agent.llm_gateway import ProactiveTokenLimiter, instrument_rate_limit_hooks
+
+    fake_now = {"t": 100.0}
+    slept: list[float] = []
+
+    def fake_time() -> float:
+        return fake_now["t"]
+
+    def fake_sleep(dt: float) -> None:
+        if dt > 0:
+            slept.append(round(dt, 3))
+            fake_now["t"] += dt
+
+    limiter = ProactiveTokenLimiter(tpm_budget=7000, time_fn=fake_time, sleep_fn=fake_sleep)
+    a_calls = {"n": 0}
+
+    def handler_a(request: httpx.Request) -> httpx.Response:
+        a_calls["n"] += 1
+        if a_calls["n"] == 1:
+            return httpx.Response(
+                429,
+                headers={"retry-after": "5", "content-type": "application/json"},
+                json={"error": {"message": "Rate limit reached", "type": "tokens"}},
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=json.dumps({
+                "id": "chatcmpl-a",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "openai/gpt-oss-20b",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok-a"},
+                    "finish_reason": "stop",
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            }).encode("utf-8"),
+        )
+
+    def handler_b(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=json.dumps({
+                "id": "chatcmpl-b",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "openai/gpt-oss-20b",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok-b"},
+                    "finish_reason": "stop",
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            }).encode("utf-8"),
+        )
+
+    key_a = "gsk_real_user_A_secret_12345"
+    key_b = "gsk_real_user_B_secret_67890"
+    model_a = ChatGroq(
+        model="openai/gpt-oss-20b",
+        groq_api_key=key_a,
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_a)),
+    )
+    model_b = ChatGroq(
+        model="openai/gpt-oss-20b",
+        groq_api_key=key_b,
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_b)),
+    )
+    instrument_rate_limit_hooks(model_a, token_limiter=limiter)
+    instrument_rate_limit_hooks(model_b, token_limiter=limiter)
+
+    # User A hits a 429 with Retry-After: 5.
+    with pytest.raises(Exception):
+        model_a.invoke([HumanMessage(content="ping a")])
+
+    # User B must succeed immediately with zero sleep.
+    out_b = model_b.invoke([HumanMessage(content="ping b")])
+    assert out_b.content == "ok-b"
+    assert slept == []
+
+    # User A's subsequent call waits for its own Retry-After cooldown.
+    out_a = model_a.invoke([HumanMessage(content="ping a retry")])
+    assert out_a.content == "ok-a"
+    assert sum(slept) >= 4.99
+
+    # Raw API keys never appear in limiter bucket keys.
+    assert all(key_a not in k and key_b not in k for k in limiter._buckets)
+
+
+def test_proactive_token_limiter_prunes_stale_reservations_and_skips_unknown_release():
+    from agent.llm_gateway import ProactiveTokenLimiter
+
+    fake_now = {"t": 100.0}
+
+    def fake_time() -> float:
+        return fake_now["t"]
+
+    def fake_sleep(dt: float) -> None:
+        if dt > 0:
+            fake_now["t"] += dt
+
+    limiter = ProactiveTokenLimiter(
+        tpm_budget=7000,
+        time_fn=fake_time,
+        sleep_fn=fake_sleep,
+        stale_reservation_seconds=10.0,
+        max_buckets=2,
+    )
+    # 1. Acquire a reservation that is never released (goes stale at t=110).
+    limiter.acquire("stale-model", 100)
+    # 2. Acquire an active bucket and place it on Retry-After cooldown until t=135.
+    fake_now["t"] = 105.0
+    active_res = limiter.acquire("active-model", 100)
+    limiter.release(
+        "active-model",
+        active_res,
+        status_code=429,
+        headers={"retry-after": "30"},
+        actual_tokens=0,
+    )
+
+    # 3. Advance past stale_reservation_seconds. Releasing an unknown/evicted
+    # key with 200 and no rate-limit headers must not allocate or evict peers.
+    fake_now["t"] = 112.0
+    limiter.release("unknown-model", 999, status_code=200, headers={}, actual_tokens=10)
+    assert "unknown-model" not in limiter._buckets
+    assert "active-model" in limiter._buckets
+    assert len(limiter._buckets) == 2
+
+    # 4. Acquiring a new bucket prunes the expired reservation and evicts
+    # stale-model while preserving active-model and its cooldown state.
+    new_res = limiter.acquire("new-model", 100)
+    limiter.release("new-model", new_res, status_code=200, headers={}, actual_tokens=100)
+    assert len(limiter._buckets) == 2
+    assert "stale-model" not in limiter._buckets
+    assert "active-model" in limiter._buckets
+    assert limiter._buckets["active-model"].cooldown_until == 135.0

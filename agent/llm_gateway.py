@@ -18,9 +18,11 @@ in-process gateway over a narrow ``ProviderAdapter`` seam:
 """
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass
+import hashlib
 import importlib
 import json
 import logging
@@ -481,14 +483,15 @@ def _retryable_exceptions(provider: str) -> tuple:
     return res
 
 
-def _is_real_api_key_for_limiter(chat_model) -> bool:
-    """Enable TPM limiter on real Groq keys or PROACTIVE_TPM_LIMITER=1, zero sleep on non-Groq or gsk_test_*."""
-    if os.environ.get("PROACTIVE_TPM_LIMITER", "").strip().lower() in {"1", "true", "yes", "on"}:
-        return True
-    if type(chat_model).__name__ != "ChatGroq":
-        return False
-    if getattr(chat_model, "groq_api_base", None):
-        return False
+def _hash_api_key(key: str | None) -> str:
+    """Return a SHA-256 hex digest for cache/bucket scoping without storing raw keys."""
+    if not key:
+        return ""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def _extract_model_api_key(chat_model) -> str:
+    """Extract the configured API key string from a chat model (falling back to GROQ_API_KEY)."""
     key = ""
     for attr in ("groq_api_key", "openai_api_key", "anthropic_api_key", "api_key"):
         val = getattr(chat_model, attr, None)
@@ -498,7 +501,18 @@ def _is_real_api_key_for_limiter(chat_model) -> bool:
                 break
     if not key:
         key = os.environ.get("GROQ_API_KEY", "")
-    k = key.strip()
+    return key.strip()
+
+
+def _is_real_api_key_for_limiter(chat_model) -> bool:
+    """Enable TPM limiter on real Groq keys or PROACTIVE_TPM_LIMITER=1, zero sleep on non-Groq or gsk_test_*."""
+    if os.environ.get("PROACTIVE_TPM_LIMITER", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    if type(chat_model).__name__ != "ChatGroq":
+        return False
+    if getattr(chat_model, "groq_api_base", None):
+        return False
+    k = _extract_model_api_key(chat_model)
     if not k or k.startswith("gsk_test") or k.lower() in {"dummy", "test", "fake"}:
         return False
     return True
@@ -570,6 +584,7 @@ def instrument_rate_limit_hooks(chat_model, *, token_limiter=None, gateway=None)
                 or getattr(chat_model, "model", None)
                 or "default"
             )
+            key_scope = _hash_api_key(_extract_model_api_key(chat_model))[:16]
 
             class _RateLimitedTransport(_httpx.BaseTransport):
                 _tpm_wrapped = True
@@ -592,11 +607,12 @@ def instrument_rate_limit_hooks(chat_model, *, token_limiter=None, gateway=None)
                                 effort = str(payload.get("reasoning_effort") or "").strip().lower()
                         except Exception:
                             pass
+                    bucket_key = f"{key_scope}:{model_id}" if key_scope else model_id
                     base_budget = int(getattr(self._limiter, "tpm_budget", 7000) or 7000)
                     is_heavy_reasoning = ("120b" in model_id.lower() or "qwen3" in model_id.lower()) and effort != "low"
                     comp_reserve = min(1200 if is_heavy_reasoning else 450, max(350, base_budget // 4))
                     est_tokens = max(250, len(raw_bytes) // 4 + comp_reserve)
-                    res_id = self._limiter.acquire(model_id, est_tokens)
+                    res_id = self._limiter.acquire(bucket_key, est_tokens)
                     released = False
                     try:
                         resp = self._inner.handle_request(request)
@@ -612,7 +628,7 @@ def instrument_rate_limit_hooks(chat_model, *, token_limiter=None, gateway=None)
                             except Exception:
                                 actual_tok = None
                         self._limiter.release(
-                            model_id,
+                            bucket_key,
                             res_id,
                             status_code=resp.status_code,
                             headers=resp.headers,
@@ -623,7 +639,7 @@ def instrument_rate_limit_hooks(chat_model, *, token_limiter=None, gateway=None)
                     finally:
                         if not released:
                             self._limiter.release(
-                                model_id, res_id, status_code=599, headers={}, actual_tokens=0
+                                bucket_key, res_id, status_code=599, headers={}, actual_tokens=0
                             )
 
                 def close(self) -> None:
@@ -1316,6 +1332,7 @@ class ProactiveTokenLimiter:
         sleep_fn=None,
         window_seconds: float = 60.0,
         stale_reservation_seconds: float = 130.0,
+        max_buckets: int = 256,
     ) -> None:
         self.tpm_budget = max(250, int(tpm_budget))
         self._explicit_budget = bool(explicit_budget)
@@ -1324,16 +1341,30 @@ class ProactiveTokenLimiter:
         self._custom_clock = (time_fn is not None) or (sleep_fn is not None)
         self._window_seconds = float(window_seconds)
         self._stale_seconds = float(stale_reservation_seconds)
+        self._max_buckets = max(1, int(max_buckets))
         self._cond = threading.Condition()
-        self._buckets: dict[str, _ModelTokenBucket] = {}
+        self._buckets: OrderedDict[str, _ModelTokenBucket] = OrderedDict()
         self._next_res_id = 0
 
-    def _bucket(self, model: str) -> _ModelTokenBucket:
+    def _bucket(self, model: str, now: float | None = None) -> _ModelTokenBucket:
         key = (model or "default").strip().lower() or "default"
         b = self._buckets.get(key)
-        if b is None:
-            b = _ModelTokenBucket()
-            self._buckets[key] = b
+        if b is not None:
+            self._buckets.move_to_end(key)
+            return b
+        ts = self._time() if now is None else now
+        while len(self._buckets) >= self._max_buckets:
+            evict_key = None
+            for k, existing in self._buckets.items():
+                self._prune(existing, ts)
+                if not existing.in_flight:
+                    evict_key = k
+                    break
+            if evict_key is None:
+                break
+            self._buckets.pop(evict_key, None)
+        b = _ModelTokenBucket()
+        self._buckets[key] = b
         return b
 
     def _effective_budget(self, b: _ModelTokenBucket) -> int:
@@ -1432,10 +1463,22 @@ class ProactiveTokenLimiter:
         headers=None,
         actual_tokens: int | None = None,
     ) -> None:
+        key = (model or "default").strip().lower() or "default"
         hdrs = {str(k).lower(): str(v) for k, v in (headers.items() if headers else ())}
+        has_rl_headers = (
+            "x-ratelimit-limit-tokens" in hdrs
+            or "x-ratelimit-remaining-tokens" in hdrs
+        )
         with self._cond:
             now = self._time()
-            b = self._bucket(model)
+            b = self._buckets.get(key)
+            if b is None:
+                if status_code != 429 and not has_rl_headers:
+                    self._cond.notify_all()
+                    return
+                b = self._bucket(model, now=now)
+            else:
+                self._buckets.move_to_end(key)
             _, est = b.in_flight.pop(reservation_id, (now, 0)) if reservation_id is not None else (now, 0)
 
             lim_raw = hdrs.get("x-ratelimit-limit-tokens")
@@ -1534,15 +1577,16 @@ class LiveProviderAdapter:
         model_factory: Optional[Callable[..., Any]] = None,
         http_get: Optional[Callable[[str, dict[str, str], float], Any]] = None,
         token_limiter=None,
+        max_cache_entries: int = 64,
     ) -> None:
         self._provider = provider
         self._base_url = base_url
         self._model_factory = model_factory
         self._http_get = http_get
         self._token_limiter = token_limiter
+        self._max_cache_entries = max(1, int(max_cache_entries))
         self._lock = threading.Lock()
-        self._cache: dict[tuple, Any] = {}
-        self._last_byo_key: str | None = None
+        self._cache: OrderedDict[tuple, Any] = OrderedDict()
 
     def _active_provider(self) -> str:
         return _cfg.LLM_PROVIDER if self._provider is None else self._provider
@@ -1827,7 +1871,7 @@ class LiveProviderAdapter:
         if eff_model:
             extra = (*extra, eff_model)
         extra = (*extra, models_tuple)
-        return (eff_key or "", provider, base, profile, *extra)
+        return (_hash_api_key(eff_key), provider, base, profile, *extra)
 
     def get_model(
         self,
@@ -1839,20 +1883,21 @@ class LiveProviderAdapter:
         if profile == "polisher" and not (_cfg.POLISHER_REASONING_EFFORT or "").strip():
             profile = "creative"
         cache_key = self._cache_key(profile, api_key, override=override)
-        eff_key = cache_key[0] or None
         with self._lock:
-            if eff_key and self._last_byo_key and eff_key != self._last_byo_key:
-                # Replace prior client's BYO entries under serialized execution.
-                stale = [k for k in self._cache if k[0] == self._last_byo_key]
-                for k in stale:
-                    self._cache.pop(k, None)
-            if eff_key:
-                self._last_byo_key = eff_key
             cached = self._cache.get(cache_key)
-            if cached is None:
-                cached = self._build_profile(profile, api_key=api_key, override=override)
-                self._cache[cache_key] = cached
-            return cached
+            if cached is not None:
+                self._cache.move_to_end(cache_key)
+                return cached
+        built = self._build_profile(profile, api_key=api_key, override=override)
+        with self._lock:
+            existing = self._cache.get(cache_key)
+            if existing is not None:
+                self._cache.move_to_end(cache_key)
+                return existing
+            self._cache[cache_key] = built
+            while len(self._cache) > self._max_cache_entries:
+                self._cache.popitem(last=False)
+            return built
 
     def get_fallback_model(
         self,
@@ -2068,60 +2113,62 @@ class LLMGateway:
 
     def __init__(self, adapter: Optional[ProviderAdapter] = None) -> None:
         self._adapter: ProviderAdapter = adapter or LiveProviderAdapter()
-        self._active_api_key: str | None = None
-        self._active_override: ProviderOverride | None = None
-        self._rl_lock = threading.Lock()
-        self._rl_trackers: list[RateLimitTracker] = []
+        self._active_api_key_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+            f"llm_gateway_api_key_{id(self)}", default=None
+        )
+        self._active_override_var: contextvars.ContextVar[ProviderOverride | None] = contextvars.ContextVar(
+            f"llm_gateway_override_{id(self)}", default=None
+        )
+        self._rl_trackers_var: contextvars.ContextVar[tuple[RateLimitTracker, ...]] = contextvars.ContextVar(
+            f"llm_gateway_rl_trackers_{id(self)}", default=()
+        )
 
     @property
     def adapter(self) -> ProviderAdapter:
         return self._adapter
 
     def active_api_key(self) -> str | None:
-        if self._active_override is not None and self._active_override.api_key is not None:
-            return self._active_override.api_key
-        return self._active_api_key
+        ov = self._active_override_var.get()
+        if ov is not None and ov.api_key is not None:
+            return ov.api_key
+        return self._active_api_key_var.get()
 
     def active_override(self) -> ProviderOverride | None:
-        return self._active_override
+        return self._active_override_var.get()
 
     @contextmanager
     def key_override(self, api_key: str | None) -> Iterator[None]:
-        prev_key = self._active_api_key
-        prev_ov = self._active_override
-        self._active_api_key = api_key
-        self._active_override = None
+        key_tok = self._active_api_key_var.set(api_key)
+        ov_tok = self._active_override_var.set(None)
         try:
             yield
         finally:
-            self._active_api_key = prev_key
-            self._active_override = prev_ov
+            self._active_override_var.reset(ov_tok)
+            self._active_api_key_var.reset(key_tok)
 
     @contextmanager
     def provider_override(self, override: ProviderOverride | None) -> Iterator[None]:
-        prev_key = self._active_api_key
-        prev_ov = self._active_override
-        self._active_override = override
-        self._active_api_key = override.api_key if override is not None else None
+        ov_tok = self._active_override_var.set(override)
+        key_tok = self._active_api_key_var.set(override.api_key if override is not None else None)
         try:
             yield
         finally:
-            self._active_override = prev_ov
-            self._active_api_key = prev_key
+            self._active_api_key_var.reset(key_tok)
+            self._active_override_var.reset(ov_tok)
 
     def _push_rl_tracker(self, tracker: RateLimitTracker) -> None:
-        with self._rl_lock:
-            if tracker not in self._rl_trackers:
-                self._rl_trackers.append(tracker)
+        cur = self._rl_trackers_var.get()
+        if tracker not in cur:
+            self._rl_trackers_var.set((*cur, tracker))
 
     def _pop_rl_tracker(self, tracker: RateLimitTracker) -> None:
-        with self._rl_lock:
-            if tracker in self._rl_trackers:
-                self._rl_trackers.remove(tracker)
+        cur = self._rl_trackers_var.get()
+        if tracker in cur:
+            self._rl_trackers_var.set(tuple(t for t in cur if t is not tracker))
 
     def current_rl_tracker(self) -> Optional[RateLimitTracker]:
-        with self._rl_lock:
-            return self._rl_trackers[-1] if self._rl_trackers else None
+        cur = self._rl_trackers_var.get()
+        return cur[-1] if cur else None
 
     def _record_429(self, count: int = 1) -> None:
         tracker = self.current_rl_tracker()
@@ -2153,7 +2200,7 @@ class LLMGateway:
         return self._adapter.get_model(
             profile,
             api_key=self.active_api_key(),
-            override=self._active_override,
+            override=self.active_override(),
         )
 
     def invoke_text(self, profile: str, messages: list, *, label: str = "") -> TextCallResult:
@@ -2188,7 +2235,7 @@ class LLMGateway:
             self._adapter.get_fallback_model(
                 fallback_profile,
                 api_key=self.active_api_key(),
-                override=self._active_override,
+                override=self.active_override(),
             )
             if fallback_profile
             else None

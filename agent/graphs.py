@@ -1,5 +1,7 @@
 """LangGraph construction: should_continue routing, shared graph wiring, and compiled graphs."""
 
+from contextlib import nullcontext
+
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 
@@ -128,8 +130,11 @@ def delete_checkpoint_threads(sessions: list[str]) -> int:
     checkpointer = agent_app.checkpointer
     delete_thread = getattr(checkpointer, "delete_thread", None)
     conn = getattr(checkpointer, "conn", None)
+    lock = getattr(checkpointer, "lock", None) or nullcontext()
     n = 0
     if delete_thread is not None:
+        # SqliteSaver.delete_thread acquires its non-reentrant self.lock
+        # internally, so do not hold lock around the call.
         for session in sessions:
             delete_thread(session)
             n += 1
@@ -137,17 +142,19 @@ def delete_checkpoint_threads(sessions: list[str]) -> int:
         # Fallback when delete_thread is unavailable: raw SQL through the
         # checkpointer's connection (langgraph tables: checkpoints, writes).
         ph = ", ".join("?" * len(sessions))
-        with conn:
-            cur = conn.execute(
-                f"DELETE FROM checkpoints WHERE thread_id IN ({ph})",
-                tuple(sessions))
-            n += cur.rowcount
-            cur = conn.execute(
-                f"DELETE FROM writes WHERE thread_id IN ({ph})",
-                tuple(sessions))
-            n += cur.rowcount
+        with lock:
+            with conn:
+                cur = conn.execute(
+                    f"DELETE FROM checkpoints WHERE thread_id IN ({ph})",
+                    tuple(sessions))
+                n += cur.rowcount
+                cur = conn.execute(
+                    f"DELETE FROM writes WHERE thread_id IN ({ph})",
+                    tuple(sessions))
+                n += cur.rowcount
     if conn is not None:
-        checkpoint_wal(conn)
+        with lock:
+            checkpoint_wal(conn)
     return n
 
 
@@ -157,8 +164,10 @@ def delete_all_checkpoint_threads() -> int:
     conn = getattr(checkpointer, "conn", None)
     if conn is None:
         return 0
-    with conn:
-        n = conn.execute("DELETE FROM checkpoints").rowcount
-        n += conn.execute("DELETE FROM writes").rowcount
-    checkpoint_wal(conn)
+    lock = getattr(checkpointer, "lock", None) or nullcontext()
+    with lock:
+        with conn:
+            n = conn.execute("DELETE FROM checkpoints").rowcount
+            n += conn.execute("DELETE FROM writes").rowcount
+        checkpoint_wal(conn)
     return n

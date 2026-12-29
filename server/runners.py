@@ -1,8 +1,7 @@
-"""Two-step pipeline runners ported from the legacy Gradio app (app.py).
+"""Two-step pipeline runners driving the interactive LangGraph workflow.
 
-Framework-agnostic sync generators that drive the interactive LangGraph
-graph (``agent_app``) with identical semantics to the Gradio handlers, so
-the FastAPI SSE layer and the React frontend share the same flow:
+Framework-agnostic sync generators over ``agent_app`` shared by the FastAPI
+SSE layer and the React frontend:
 
 - Step 1 runs loader -> scanner, then the graph INTERRUPTS before the
   Improver (first-class human-in-the-loop checkpoint). The scanner's
@@ -28,6 +27,7 @@ snapshot (shipped ATS 56.2 while the shipped resume recomputed to
 62725081.
 """
 
+import contextvars
 import functools
 import inspect
 import time
@@ -218,7 +218,7 @@ def _check_pipeline_deadline(deadline: float) -> bool:
 
 
 def resolve_resume_source(resume_path: str | None, resume_text: str | None):
-    """File takes priority over pasted text (same policy as the Gradio app)."""
+    """Return the uploaded file path when present, else stripped pasted text."""
     if resume_path:
         return resume_path
     if resume_text and resume_text.strip():
@@ -821,5 +821,33 @@ def _preflight_url_import(runner):
     return wrapper
 
 
-stream_step1 = _preflight_url_import(_recorded(_stream_step1))
-stream_step2 = _preflight_url_import(_recorded(_stream_step2))
+def _bind_context(runner):
+    """Run every step and close() of a sync generator inside one Context.
+
+    Starlette's ``iterate_in_threadpool`` runs each ``next(gen)`` inside a
+    fresh ``contextvars.copy_context()``. Binding one ``Context`` keeps
+    ``provider_override`` and ``RateLimitTracker`` ContextVars intact across
+    every yield and prevents cross-context resets on disconnect.
+    """
+    @functools.wraps(runner)
+    def wrapper(*args, **kwargs):
+        ctx = contextvars.copy_context()
+        gen = ctx.run(runner, *args, **kwargs)
+
+        def _iter():
+            try:
+                while True:
+                    try:
+                        item = ctx.run(next, gen)
+                    except StopIteration:
+                        return
+                    yield item
+            finally:
+                ctx.run(gen.close)
+
+        return _iter()
+    return wrapper
+
+
+stream_step1 = _bind_context(_preflight_url_import(_recorded(_stream_step1)))
+stream_step2 = _bind_context(_preflight_url_import(_recorded(_stream_step2)))
