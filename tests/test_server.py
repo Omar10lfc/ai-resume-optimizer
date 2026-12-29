@@ -3087,3 +3087,200 @@ def test_live_uvicorn_tcp_disconnect_closes_generator_and_releases_slot(
                         break
                     server_app._RUN_LOCK.release()
         assert not srv_thread.is_alive(), "uvicorn server thread did not exit"
+
+
+def test_asgi_24_pre_iteration_oserror_runs_cleanup_once(runs_db, tmp_path):
+    """ASGI 2.4 raises ClientDisconnect and skips self.background on OSError
+    during http.response.start; _ClosingStreamingResponse must still finalize."""
+    import contextlib
+    import sqlite3
+    import anyio
+    from starlette.requests import ClientDisconnect
+
+    idem_key = f"idem-asgi24-pre-{uuid.uuid4()}"
+    store = default_workspace_store()
+    claim = store.claim_idempotency_key(idem_key, "step1", "hash-pre")
+    assert claim.status == "acquired"
+
+    temp_file = tmp_path / "upload.pdf"
+    temp_file.write_bytes(b"%PDF-1.4\nMinimal test upload\n")
+    release_calls = 0
+
+    def _on_release() -> None:
+        nonlocal release_calls
+        release_calls += 1
+
+    gen_started = False
+
+    @runners._bind_context
+    def _gen():
+        nonlocal gen_started
+        gen_started = True
+        yield {"type": "status", "message": "never sent"}
+
+    resp = server_app._pipeline_streaming_response(
+        _gen(),
+        [str(temp_file)],
+        idempotency_key=idem_key,
+        terminal_event="done",
+        on_release=_on_release,
+    )
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}}
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        if message["type"] == "http.response.start":
+            raise OSError("broken pipe")
+
+    async def _run():
+        with pytest.raises(ClientDisconnect):
+            await resp(scope, _receive, _send)
+
+        # Assert cleanup happened from _ClosingStreamingResponse itself (before background()).
+        with contextlib.closing(sqlite3.connect(str(runs_db))) as conn:
+            row = conn.execute(
+                "SELECT state FROM idempotency_keys WHERE key = ?",
+                (idem_key,),
+            ).fetchone()
+        assert gen_started is False
+        assert release_calls == 1
+        assert not temp_file.exists()
+        assert row is not None and row[0] == "unknown"
+        with server_app._RUN_LOCK._cond:
+            assert server_app._RUN_LOCK._active == 0
+        with server_app._QUEUE_LOCK:
+            assert server_app._QUEUE_LEN == 0
+
+        # Subsequent background() call must be an idempotent no-op.
+        assert resp.background is not None
+        await resp.background()
+
+    anyio.run(_run)
+
+    with contextlib.closing(sqlite3.connect(str(runs_db))) as conn:
+        row = conn.execute(
+            "SELECT state FROM idempotency_keys WHERE key = ?",
+            (idem_key,),
+        ).fetchone()
+    assert release_calls == 1
+    assert row is not None and row[0] == "unknown"
+
+
+def test_asgi_24_midstream_oserror_closes_generator_and_resets_context(
+    runs_db, tmp_path
+):
+    """ASGI 2.4 mid-stream OSError must close the generator inside its bound
+    Context, release the pipeline slot, and run cleanup exactly once."""
+    import contextlib
+    import contextvars
+    import sqlite3
+    import anyio
+    from starlette.requests import ClientDisconnect
+    from agent.llm_gateway import (
+        ProviderOverride,
+        RateLimitTracker,
+        active_provider_override,
+        default_gateway,
+        provider_override,
+    )
+
+    idem_key = f"idem-asgi24-mid-{uuid.uuid4()}"
+    store = default_workspace_store()
+    claim = store.claim_idempotency_key(idem_key, "step1", "hash-mid")
+    assert claim.status == "acquired"
+
+    temp_file = tmp_path / "upload.pdf"
+    temp_file.write_bytes(b"%PDF-1.4\nMinimal test upload\n")
+    release_calls = 0
+
+    def _on_release() -> None:
+        nonlocal release_calls
+        release_calls += 1
+
+    closed_event = threading.Event()
+    teardown_errors: list[BaseException] = []
+    bound_key_seen: list[str | None] = []
+    key_after: list[str | None] = []
+    active_ctx_holder: list[contextvars.Context] = []
+
+    @runners._bind_context
+    def _gen():
+        ov = ProviderOverride(api_key="gsk_asgi24_mid_drop")
+        try:
+            with provider_override(ov), RateLimitTracker():
+                bound_key_seen.append(active_groq_key())
+                yield {"type": "status", "message": "chunk-1"}
+                yield {"type": "status", "message": "chunk-2"}
+        except GeneratorExit:
+            raise
+        except BaseException as exc:
+            teardown_errors.append(exc)
+            raise
+        finally:
+            key_after.append(active_groq_key())
+            active_ctx_holder.append(contextvars.copy_context())
+            closed_event.set()
+
+    resp = server_app._pipeline_streaming_response(
+        _gen(),
+        [str(temp_file)],
+        idempotency_key=idem_key,
+        terminal_event="done",
+        on_release=_on_release,
+    )
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}}
+    body_sends = 0
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        nonlocal body_sends
+        if message["type"] == "http.response.body":
+            body_sends += 1
+            if body_sends == 2:
+                raise OSError("connection reset")
+
+    async def _run():
+        with pytest.raises(ClientDisconnect):
+            await resp(scope, _receive, _send)
+
+        # Assert cleanup happened from _ClosingStreamingResponse itself (before background()).
+        with contextlib.closing(sqlite3.connect(str(runs_db))) as conn:
+            row = conn.execute(
+                "SELECT state FROM idempotency_keys WHERE key = ?",
+                (idem_key,),
+            ).fetchone()
+        assert closed_event.is_set()
+        assert teardown_errors == []
+        assert bound_key_seen == ["gsk_asgi24_mid_drop"]
+        assert key_after == [None]
+        assert len(active_ctx_holder) == 1
+        assert active_ctx_holder[0].run(active_groq_key) is None
+        assert active_ctx_holder[0].run(active_provider_override) is None
+        assert active_ctx_holder[0].run(default_gateway().current_rl_tracker) is None
+        assert release_calls == 1
+        assert not temp_file.exists()
+        assert row is not None and row[0] == "unknown"
+        with server_app._RUN_LOCK._cond:
+            assert server_app._RUN_LOCK._active == 0
+        with server_app._QUEUE_LOCK:
+            assert server_app._QUEUE_LEN == 0
+
+        # Subsequent background() call must be an idempotent no-op.
+        assert resp.background is not None
+        await resp.background()
+
+    anyio.run(_run)
+
+    with contextlib.closing(sqlite3.connect(str(runs_db))) as conn:
+        row = conn.execute(
+            "SELECT state FROM idempotency_keys WHERE key = ?",
+            (idem_key,),
+        ).fetchone()
+    assert release_calls == 1
+    assert len(active_ctx_holder) == 1
+    assert teardown_errors == []
+    assert row is not None and row[0] == "unknown"

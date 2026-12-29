@@ -63,7 +63,7 @@ Every generated claim passes deterministic checks before export. You review miss
 ### System overview
 
 ```mermaid
-flowchart TB
+flowchart LR
     subgraph Clients["Clients"]
         Site["site/ (Astro 7 + React Islands)"]
         Web["frontend/ (React 19 + Vite SPA)"]
@@ -85,10 +85,10 @@ flowchart TB
     LLM["External model endpoints<br/>Groq / Gemini / OpenAI / Anthropic / OpenRouter / Local"]
 
     Site --> Web
-    Web --> Server
-    Ext --> Server
     Web --> LocalWeb
     Ext --> LocalWeb
+    Web --> Server
+    Ext --> Server
     Server --> Engine
     Server --> Polar
     Server --> SQLite
