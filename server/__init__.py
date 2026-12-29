@@ -1,1 +1,1 @@
-"""FastAPI backend that replaces the Gradio UI (frontend now Next.js + BFF)."""
+"""FastAPI backend serving the Canto React + Vite frontend and Chrome extension."""

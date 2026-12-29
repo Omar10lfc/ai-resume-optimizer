@@ -1,32 +1,29 @@
-# React + TypeScript + Vite
+# Canto Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19, TypeScript, Vite, and Tailwind CSS v4 app shared by the web UI and the Chrome MV3 side panel extension.
 
-Currently, two official plugins are available:
+## Scripts
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Run these commands from `frontend/`:
 
-## React Compiler
+| Command | Script / action |
+| :--- | :--- |
+| `npm run dev` | Start the Vite dev server (`vite`). |
+| `npm run lint` | Run Oxlint across the frontend (`oxlint`). |
+| `npm run build` | Typecheck project references and build the web bundle (`tsc -b && vite build`). |
+| `npm run preview` | Preview the built web bundle (`vite preview`). |
+| `npm run typecheck:extension` | Typecheck the extension sources (`tsc -p tsconfig.extension.json`). |
+| `npm run build:extension` | Build the Chrome extension bundle into `../extension/dist` (`node build_extension.mjs`). |
+| `npm run test` | Run all Node tests (`node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs`). |
+| `npm run test:extension` | Run the extension scraper tests (`node --experimental-strip-types --test tests/extension_scraper.test.mjs`). |
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Additional checks and packaging
 
-## Expanding the Oxlint configuration
+- CI (`.github/workflows/ci.yml`) runs `npm run lint`, `npm run build`, `npm run typecheck:extension`, `npm run test`, `npm audit --omit=dev --audit-level=high`, and `npm run build:extension` from `frontend/`, followed by a font check verifying `dist/assets` and `extension/dist/assets` each contain 2 Latin `.woff2` files.
+- `npx tsc -b --noEmit` (run from `frontend/`): standalone typecheck across the TypeScript project references without emitting build artifacts.
+- `python scripts/package_extension.py` (run from repo root): validate `extension/dist` and write a deterministic Chrome Web Store zip into `dist/`.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+## Notes
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+- Bundled typography stays Latin-only (`@fontsource-variable/newsreader` and `@fontsource-variable/plus-jakarta-sans`).
+- See the root [README.md](../README.md) for backend setup, environment variables, and extension packaging details.

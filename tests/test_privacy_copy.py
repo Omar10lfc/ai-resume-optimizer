@@ -23,7 +23,7 @@ def test_privacy_copy_is_factual():
         assert gone not in app, gone
     # New factual copy is present.
     assert "Your data stays local" not in onboarding
-    assert "Saved locally; sent to your model provider" in onboarding
+    assert "Saved locally, sent to your model provider" in onboarding
     assert "model provider" in onboarding
     assert "Generated text is reviewable AI output" in onboarding
     assert "Local app · model provider processes data" in app

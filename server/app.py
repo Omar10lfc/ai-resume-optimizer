@@ -658,7 +658,7 @@ def require_auth(
             status_code=401,
             detail="Unauthorized",
             code="UNAUTHORIZED",
-            headers={"WWW-Authenticate": "Basic realm=resume-optimizer"},
+            headers={"WWW-Authenticate": "Basic realm=canto"},
         )
     user, password = AUTH_CREDENTIALS
     user_ok = secrets.compare_digest(credentials.username.encode("utf-8"),
@@ -670,7 +670,7 @@ def require_auth(
             status_code=401,
             detail="Unauthorized",
             code="UNAUTHORIZED",
-            headers={"WWW-Authenticate": "Basic realm=resume-optimizer"},
+            headers={"WWW-Authenticate": "Basic realm=canto"},
         )
 
 
@@ -1065,7 +1065,7 @@ def create_app() -> FastAPI:
         print("[Auth] No APP_AUTH_USERNAME/APP_AUTH_PASSWORD set - app is unauthenticated (fine for localhost).")
     # docs/schema routes disabled: FastAPI's built-in docs do NOT inherit
     # app-level auth dependencies, so they would expose the API schema
-    # unauthenticated. The Next.js BFF owns the public contract instead.
+    # unauthenticated. server/schemas.py owns the typed API contract instead.
     app = FastAPI(title="Canto API",
                   version="2.0.0",
                   docs_url=None,

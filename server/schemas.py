@@ -1,4 +1,4 @@
-"""Typed HTTP/SSE API contracts for the Job Application Optimizer server boundary.
+"""Typed HTTP/SSE API contracts for the Canto server boundary.
 
 Imports only stdlib and ``pydantic`` so boundary validation and response serialization
 stay independent of LangGraph/FastAPI internals.

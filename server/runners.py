@@ -2,7 +2,7 @@
 
 Framework-agnostic sync generators that drive the interactive LangGraph
 graph (``agent_app``) with identical semantics to the Gradio handlers, so
-the FastAPI SSE layer and the Next.js frontend share the same flow:
+the FastAPI SSE layer and the React frontend share the same flow:
 
 - Step 1 runs loader -> scanner, then the graph INTERRUPTS before the
   Improver (first-class human-in-the-loop checkpoint). The scanner's

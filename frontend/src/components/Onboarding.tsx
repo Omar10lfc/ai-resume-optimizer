@@ -32,7 +32,7 @@ function getOnboardingSteps(storageMode: BackendStorageMode): ReadonlyArray<Onbo
     },
     {
       icon: ShieldCheck,
-      title: "Saved locally; sent to your model provider",
+      title: "Saved locally, sent to your model provider",
       body:
         storageMode === "stateless"
           ? "Your resume and job postings are processed by your configured backend and sent to your model provider for tailoring. Copies stay in this browser's storage (resume draft, Journey chapters, and Proof Vault stories) with JSON backup in Settings. You can delete everything from Settings."
