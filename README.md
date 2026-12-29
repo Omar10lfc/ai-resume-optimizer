@@ -65,15 +65,15 @@ Every generated claim passes deterministic checks before export. You review miss
 ```mermaid
 flowchart TB
     subgraph Clients["Clients"]
+        Site["site/ (Astro 7 + React Islands)"]
         Web["frontend/ (React 19 + Vite SPA)"]
         Ext["extension/ (Chrome MV3 Side Panel)"]
-        Site["site/ (Astro 7 + React Islands)"]
     end
 
-    subgraph API["API Boundary"]
-        Server["server/ (FastAPI SSE API)"]
-        Polar["Polar License API (optional)"]
-    end
+    Server["server/ (FastAPI SSE API)"]
+    LocalWeb["Browser workspace storage (stateless)<br/>IndexedDB / chrome.storage.local"]
+    Polar["Polar License API (optional)"]
+    SQLite["Server storage (local)<br/>SQLite (profile, runs, checkpoints)"]
 
     subgraph Engine["AI and Deterministic Engine"]
         Graph["agent/graphs.py + agent/nodes/ (LangGraph)"]
@@ -82,27 +82,20 @@ flowchart TB
         Gateway["llm_gateway.py (BYOK + 3-tier ladder)"]
     end
 
-    subgraph Providers["External Model Endpoints"]
-        LLM["Groq / Gemini / OpenAI / Anthropic / OpenRouter / Local"]
-    end
+    LLM["External model endpoints<br/>Groq / Gemini / OpenAI / Anthropic / OpenRouter / Local"]
 
-    subgraph Storage["Storage Modes"]
-        SQLite["Local SQLite (profile, runs, checkpoints)"]
-        LocalWeb["Browser IndexedDB / chrome.storage.local"]
-    end
-
+    Site --> Web
     Web --> Server
     Ext --> Server
     Web --> LocalWeb
     Ext --> LocalWeb
-    Server --> Graph
+    Server --> Engine
     Server --> Polar
     Server --> SQLite
     Graph --> Guards
     Graph --> Export
     Graph --> Gateway
     Gateway --> LLM
-    Site --> Web
 ```
 
 ### Component breakdown

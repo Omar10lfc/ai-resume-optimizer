@@ -32,9 +32,10 @@ import traceback
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable, Iterator
 from uuid import UUID, uuid4
 
+import anyio
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Path as FastAPIPath, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -172,7 +173,7 @@ class _PipelineSlotPool:
             if self._active <= 0:
                 raise RuntimeError("release unlocked pipeline slot")
             self._active -= 1
-            self._cond.notify()
+            self._cond.notify_all()
 
 
 _RUN_LOCK = _PipelineSlotPool()
@@ -810,22 +811,79 @@ def _wrapped_pipeline(
                 terminal_notified = True
             yield _sse_line(etype, event)
     finally:
-        if acquired:
-            _RUN_LOCK.release()
-        if stream_state is not None:
-            with stream_state["lock"]:
-                stream_state["cleaned"] = True
-        if on_release is not None and not terminal_notified:
-            on_release()
-        if idempotency_key and store is not None and not terminal_recorded:
-            store.mark_idempotency_unknown(
-                idempotency_key,
-                "Request stream ended before completion.",
-            )
-        if queued:
-            with _QUEUE_LOCK:
-                _QUEUE_LEN = max(0, _QUEUE_LEN - 1)
-        _cleanup_paths(temp_paths)
+        try:
+            close_gen = getattr(gen, "close", None)
+            if callable(close_gen):
+                close_gen()
+        finally:
+            if acquired:
+                _RUN_LOCK.release()
+            if stream_state is not None:
+                with stream_state["lock"]:
+                    stream_state["cleaned"] = True
+                    stream_state["wrapped_cleaned"] = True
+            if on_release is not None and not terminal_notified:
+                on_release()
+            if idempotency_key and store is not None and not terminal_recorded:
+                store.mark_idempotency_unknown(
+                    idempotency_key,
+                    "Request stream ended before completion.",
+                )
+            if queued:
+                with _QUEUE_LOCK:
+                    _QUEUE_LEN = max(0, _QUEUE_LEN - 1)
+            _cleanup_paths(temp_paths)
+
+
+class _StreamExhausted(Exception):
+    pass
+
+
+def _next_or_stop(it: Iterator[str]) -> str:
+    try:
+        return next(it)
+    except StopIteration:
+        raise _StreamExhausted from None
+
+
+async def _async_pipeline_stream(sync_gen: Iterator[str]) -> AsyncIterator[str]:
+    it = iter(sync_gen)
+    try:
+        while True:
+            try:
+                chunk = await anyio.to_thread.run_sync(_next_or_stop, it)
+            except _StreamExhausted:
+                return
+            yield chunk
+    finally:
+        close = getattr(it, "close", None)
+        if callable(close):
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(close)
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    def __init__(
+        self,
+        *args: Any,
+        on_finally: Callable[[], None] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_finally = on_finally
+
+    async def stream_response(self, send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    aclose = getattr(self.body_iterator, "aclose", None)
+                    if callable(aclose):
+                        await aclose()
+                finally:
+                    if self._on_finally is not None:
+                        await anyio.to_thread.run_sync(self._on_finally)
 
 
 def _pipeline_streaming_response(
@@ -838,35 +896,65 @@ def _pipeline_streaming_response(
     on_release: Callable[[], None] | None = None,
 ) -> StreamingResponse:
     stream_lock = threading.Lock()
-    stream_state: dict[str, Any] = {"cleaned": False, "lock": stream_lock}
+    stream_state: dict[str, Any] = {
+        "cleaned": False,
+        "wrapped_cleaned": False,
+        "lock": stream_lock,
+    }
+    wrapped = _wrapped_pipeline(
+        gen,
+        temp_paths,
+        idempotency_key=idempotency_key,
+        terminal_event=terminal_event,
+        stream_state=stream_state,
+        on_terminal=on_terminal,
+        on_release=on_release,
+    )
 
     def _finalize_unstarted_stream() -> None:
         with stream_lock:
             if stream_state["cleaned"]:
                 return
             stream_state["cleaned"] = True
-        if on_release is not None:
-            on_release()
-        if idempotency_key:
-            default_workspace_store().mark_idempotency_unknown(
-                idempotency_key,
-                "Request stream disconnected before completion.",
-            )
-        _cleanup_paths(temp_paths)
+        close_error: BaseException | None = None
+        try:
+            close_wrapped = getattr(wrapped, "close", None)
+            if callable(close_wrapped):
+                try:
+                    close_wrapped()
+                except BaseException as exc:
+                    close_error = exc
+            with stream_lock:
+                wrapped_cleaned = bool(stream_state.get("wrapped_cleaned"))
+            if not wrapped_cleaned:
+                close_gen = getattr(gen, "close", None)
+                if callable(close_gen):
+                    try:
+                        close_gen()
+                    except BaseException as exc:
+                        if close_error is None:
+                            close_error = exc
+        finally:
+            with stream_lock:
+                wrapped_cleaned = bool(stream_state.get("wrapped_cleaned"))
+            if not wrapped_cleaned:
+                if on_release is not None:
+                    on_release()
+                if idempotency_key:
+                    default_workspace_store().mark_idempotency_unknown(
+                        idempotency_key,
+                        "Request stream disconnected before completion.",
+                    )
+                _cleanup_paths(temp_paths)
+        if close_error is not None:
+            raise close_error
 
-    return StreamingResponse(
-        _wrapped_pipeline(
-            gen,
-            temp_paths,
-            idempotency_key=idempotency_key,
-            terminal_event=terminal_event,
-            stream_state=stream_state,
-            on_terminal=on_terminal,
-            on_release=on_release,
-        ),
+    return _ClosingStreamingResponse(
+        _async_pipeline_stream(wrapped),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
         background=BackgroundTask(_finalize_unstarted_stream),
+        on_finally=_finalize_unstarted_stream,
     )
 
 

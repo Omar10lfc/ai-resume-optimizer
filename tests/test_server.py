@@ -1,8 +1,8 @@
-"""Tests for the FastAPI server layer (server/) - the Gradio replacement.
+"""Tests for the FastAPI server layer (server/).
 
 Covers input validation (400/413), the SSE streaming contract of both pipeline
 steps against the REAL graphs wired with fake LLMs (no network, no API cost),
-pipeline queue/serialization semantics (Gradio queue port), artifact download
+pipeline queue/concurrency semantics, artifact download
 guards, app-wide basic auth, and health reporting.
 
 Run with: venv\\Scripts\\python.exe -m pytest tests/test_server.py -v
@@ -1145,7 +1145,7 @@ def test_step2_result_payload_carries_requirement_table(client, fake_llms):
 
 
 # ==========================================
-# Queue semantics (Gradio queue port)
+# Queue and concurrency semantics
 # ==========================================
 
 def test_queue_full_emits_error_event_not_http(client, fake_llms, monkeypatch):
@@ -1359,6 +1359,76 @@ def test_max_concurrent_runs_two_with_queue_one_rejects_fourth(client, fake_llms
     assert server_app._QUEUE_LEN == 0
     assert server_app._RUN_LOCK._active == 0
     assert not server_app._RUN_LOCK.locked()
+
+
+def test_pipeline_slot_pool_wakes_all_waiters_on_capacity_increase(monkeypatch):
+    monkeypatch.setenv("MAX_CONCURRENT_RUNS", "1")
+    assert server_app._RUN_LOCK.acquire(blocking=False)
+
+    entered_lock = threading.Lock()
+    entered = 0
+    all_entered = threading.Event()
+    barrier = threading.Barrier(2, timeout=3.0)
+    passed_lock = threading.Lock()
+    barrier_passed = 0
+    errors: list[BaseException] = []
+
+    def _waiter() -> None:
+        nonlocal entered, barrier_passed
+        acquired_slot = False
+        try:
+            with entered_lock:
+                entered += 1
+                if entered == 2:
+                    all_entered.set()
+            acquired_slot = server_app._RUN_LOCK.acquire()
+            assert acquired_slot, "waiter failed to acquire slot"
+            barrier.wait()
+            with passed_lock:
+                barrier_passed += 1
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            if acquired_slot:
+                server_app._RUN_LOCK.release()
+
+    t1 = threading.Thread(target=_waiter)
+    t2 = threading.Thread(target=_waiter)
+    released_initial = False
+    try:
+        t1.start()
+        t2.start()
+        assert all_entered.wait(timeout=3.0)
+        wait_deadline = time.monotonic() + 3.0
+        while time.monotonic() < wait_deadline:
+            with server_app._RUN_LOCK._cond:
+                waiters = getattr(server_app._RUN_LOCK._cond, "_waiters", None)
+                if waiters is None or len(waiters) >= 2:
+                    break
+            time.sleep(0.01)
+        time.sleep(0.05)
+
+        monkeypatch.setenv("MAX_CONCURRENT_RUNS", "3")
+        server_app._RUN_LOCK.release()
+        released_initial = True
+
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+    finally:
+        barrier.abort()
+        with server_app._RUN_LOCK._cond:
+            should_release = not released_initial and server_app._RUN_LOCK._active > 0
+        if should_release:
+            server_app._RUN_LOCK.release()
+        for t in (t1, t2):
+            if t.ident is not None:
+                t.join(timeout=5.0)
+
+    assert not t1.is_alive() and not t2.is_alive()
+    assert errors == [], errors
+    assert barrier_passed == 2
+    with server_app._RUN_LOCK._cond:
+        assert server_app._RUN_LOCK._active == 0
 
 
 # ==========================================
@@ -2856,5 +2926,164 @@ def test_ats_potential_counts_non_declined_non_optional_missing_as_reachable():
     assert res_all_reachable["ats_potential"] == 100
 
 
+def test_live_uvicorn_tcp_disconnect_closes_generator_and_releases_slot(
+    runs_db, tmp_path, monkeypatch
+):
+    import contextlib
+    import contextvars
+    import socket
+    import sqlite3
+    import uvicorn
+    from agent.llm_gateway import ProviderOverride, RateLimitTracker, provider_override
 
+    monkeypatch.setattr(agent.config, "OUTPUT_ROOT", tmp_path / "output")
+    monkeypatch.setattr(agent.config, "OUTPUT_UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setenv("MAX_CONCURRENT_RUNS", "1")
+    monkeypatch.setattr(server_app, "_QUEUE_MAX", 5)
 
+    cleaned_paths: list[str] = []
+    orig_cleanup = server_app._cleanup_paths
+
+    def _tracking_cleanup(paths: list[str]) -> None:
+        cleaned_paths.extend(paths)
+        orig_cleanup(paths)
+
+    monkeypatch.setattr(server_app, "_cleanup_paths", _tracking_cleanup)
+
+    closed_event = threading.Event()
+    teardown_errors: list[BaseException] = []
+    bound_key_seen: list[str | None] = []
+    key_after: list[str | None] = []
+    active_ctx_holder: list[contextvars.Context] = []
+
+    @runners._bind_context
+    def _fake_step1(job_description, resume_source, session, groq_api_key=None, **kwargs):
+        ov = ProviderOverride(api_key=groq_api_key) if groq_api_key else None
+        try:
+            with provider_override(ov), RateLimitTracker():
+                bound_key_seen.append(active_groq_key())
+                yield {"type": "status", "message": "started"}
+                while True:
+                    time.sleep(0.05)
+                    yield {"type": "status", "message": "tick"}
+        except GeneratorExit:
+            raise
+        except BaseException as exc:
+            teardown_errors.append(exc)
+            raise
+        finally:
+            key_after.append(active_groq_key())
+            active_ctx_holder.append(contextvars.copy_context())
+            closed_event.set()
+
+    monkeypatch.setattr(runners, "stream_step1", _fake_step1)
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            server_app.app,
+            host="127.0.0.1",
+            port=port,
+            lifespan="off",
+            log_level="warning",
+            timeout_graceful_shutdown=2,
+        )
+    )
+    server.install_signal_handlers = lambda: None
+    srv_thread = threading.Thread(target=server.run, daemon=True)
+    srv_thread.start()
+
+    idem_key = f"idem-tcp-drop-{uuid.uuid4()}"
+    boundary = "----CantoTcpDropBoundary"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="job_description"\r\n\r\n'
+        f"{JD}\r\n"
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="resume_file"; filename="resume.pdf"\r\n'
+        f"Content-Type: application/pdf\r\n\r\n"
+        f"%PDF-1.4\nMinimal test resume\n\r\n"
+        f"--{boundary}--\r\n"
+    ).encode("utf-8")
+    raw_req = (
+        f"POST /api/v1/step1 HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        f"X-Groq-Api-Key: gsk_live_tcp_drop_test\r\n"
+        f"Idempotency-Key: {idem_key}\r\n"
+        f"Content-Type: multipart/form-data; boundary={boundary}\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("utf-8") + body
+
+    sock: socket.socket | None = None
+    try:
+        start_deadline = time.monotonic() + 5.0
+        while not server.started and time.monotonic() < start_deadline:
+            time.sleep(0.02)
+        assert server.started, "uvicorn failed to start"
+
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        sock.sendall(raw_req)
+
+        received = b""
+        read_deadline = time.monotonic() + 5.0
+        while b"started" not in received and time.monotonic() < read_deadline:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+        assert b"200 OK" in received, received
+        assert b"event: status" in received, received
+
+        sock.close()
+        sock = None
+
+        assert closed_event.wait(timeout=3.0), "generator was not closed after TCP disconnect"
+
+        settle_deadline = time.monotonic() + 3.0
+        idem_state = None
+        while time.monotonic() < settle_deadline:
+            with contextlib.closing(sqlite3.connect(str(runs_db))) as conn:
+                row = conn.execute(
+                    "SELECT state FROM idempotency_keys WHERE key = ?",
+                    (idem_key,),
+                ).fetchone()
+            idem_state = row[0] if row is not None else None
+            with server_app._RUN_LOCK._cond:
+                active_now = server_app._RUN_LOCK._active
+            if (
+                active_now == 0
+                and server_app._QUEUE_LEN == 0
+                and cleaned_paths
+                and idem_state == "unknown"
+            ):
+                break
+            time.sleep(0.02)
+
+        assert teardown_errors == [], teardown_errors
+        assert bound_key_seen == ["gsk_live_tcp_drop_test"]
+        assert key_after == [None]
+        assert len(active_ctx_holder) == 1
+        assert active_ctx_holder[0].run(active_groq_key) is None
+        with server_app._RUN_LOCK._cond:
+            assert server_app._RUN_LOCK._active == 0
+        assert server_app._QUEUE_LEN == 0
+        assert cleaned_paths, "expected uploaded temp file path to be cleaned"
+        assert all(not Path(p).exists() for p in cleaned_paths), cleaned_paths
+        assert idem_state == "unknown"
+    finally:
+        if sock is not None:
+            sock.close()
+        server.should_exit = True
+        srv_thread.join(timeout=5)
+        if not srv_thread.is_alive():
+            while True:
+                with server_app._RUN_LOCK._cond:
+                    if server_app._RUN_LOCK._active <= 0:
+                        break
+                    server_app._RUN_LOCK.release()
+        assert not srv_thread.is_alive(), "uvicorn server thread did not exit"
