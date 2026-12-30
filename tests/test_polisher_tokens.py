@@ -22,12 +22,13 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
     monkeypatch.setattr(ls_helpers, "get_current_run_tree", lambda: DummyRunTree())
 
     experience_started = threading.Event()
+    summary_saw_experience = {"ok": False}
 
     class FakePolisherLLM:
         def invoke(self, msgs):
             prompt = str(msgs[-1].content)
             if 'Return ONLY "## Professional Summary"' in prompt:
-                experience_started.wait(timeout=1.0)
+                summary_saw_experience["ok"] = experience_started.wait(timeout=5.0)
                 return AIMessage(
                     content="## Professional Summary\nSharp Python & PyTorch engineer cutting latency by 47%.",
                     response_metadata={
@@ -49,7 +50,7 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                         "output_token_details": {"reasoning": 120},
                     },
                 )
-            raise AssertionError(f"Unexpected polisher target prompt: {prompt[:200]!r}")
+            raise AssertionError(f"Unexpected polisher target prompt: {prompt[-200:]!r}")
 
     with use_gateway(LLMGateway(adapter=FakeProviderAdapter(polisher=FakePolisherLLM()))):
         draft = (
@@ -73,7 +74,7 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                 "iteration": 1,
             })
 
-    assert experience_started.is_set()
+    assert summary_saw_experience["ok"]
     assert out["polish_sections_targeted"] == ["Professional Summary", "Experience"]
     assert "polisher_token_usage" in out
     assert out["polisher_token_usage"] == {
