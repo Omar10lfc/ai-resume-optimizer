@@ -1,6 +1,7 @@
 """Tests for per-call polisher prompt, completion, and reasoning token logging
 (Follow-up Item 4)."""
 import logging
+import threading
 from langchain_core.messages import AIMessage
 
 
@@ -20,12 +21,13 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
     import langsmith.run_helpers as ls_helpers
     monkeypatch.setattr(ls_helpers, "get_current_run_tree", lambda: DummyRunTree())
 
-    calls = {"n": 0}
+    experience_started = threading.Event()
 
     class FakePolisherLLM:
-        def invoke(self, _msgs):
-            calls["n"] += 1
-            if calls["n"] == 1:
+        def invoke(self, msgs):
+            prompt = str(msgs[-1].content)
+            if 'Return ONLY "## Professional Summary"' in prompt:
+                experience_started.wait(timeout=1.0)
                 return AIMessage(
                     content="## Professional Summary\nSharp Python & PyTorch engineer cutting latency by 47%.",
                     response_metadata={
@@ -36,15 +38,18 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                         }
                     },
                 )
-            return AIMessage(
-                content="## Experience\n**ML Engineer** | Lab | 2024 - 2025\n- Built Python services cutting latency by 47%.",
-                usage_metadata={
-                    "input_tokens": 740,
-                    "output_tokens": 195,
-                    "total_tokens": 935,
-                    "output_token_details": {"reasoning": 120},
-                },
-            )
+            if 'Return ONLY "## Experience"' in prompt:
+                experience_started.set()
+                return AIMessage(
+                    content="## Experience\n**ML Engineer** | Lab | 2024 - 2025\n- Built Python services cutting latency by 47%.",
+                    usage_metadata={
+                        "input_tokens": 740,
+                        "output_tokens": 195,
+                        "total_tokens": 935,
+                        "output_token_details": {"reasoning": 120},
+                    },
+                )
+            raise AssertionError(f"Unexpected polisher target prompt: {prompt[:200]!r}")
 
     with use_gateway(LLMGateway(adapter=FakeProviderAdapter(polisher=FakePolisherLLM()))):
         draft = (
@@ -68,6 +73,8 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                 "iteration": 1,
             })
 
+    assert experience_started.is_set()
+    assert out["polish_sections_targeted"] == ["Professional Summary", "Experience"]
     assert "polisher_token_usage" in out
     assert out["polisher_token_usage"] == {
         "Professional Summary": {
