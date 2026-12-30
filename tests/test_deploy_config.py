@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -323,3 +325,66 @@ def test_docker_smoke_test_doc_updated_without_fake_results():
     assert "job-application-optimizer" not in doc
     assert "canto:dev" in doc
     assert "Status: **NOT run**" in doc
+
+
+def test_docker_publish_workflow_smoke_and_hardening():
+    wf_path = REPO_ROOT / ".github" / "workflows" / "docker-publish.yml"
+    assert wf_path.exists(), ".github/workflows/docker-publish.yml does not exist"
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    triggers = data.get("on", data.get(True))
+    assert "workflow_dispatch" in triggers
+    assert triggers["push"]["branches"] == ["main"]
+    assert "Dockerfile" in triggers["push"]["paths"]
+    assert "frontend/**" in triggers["push"]["paths"]
+
+    assert data["permissions"] == {"contents": "read"}
+    job = data["jobs"]["build-smoke-publish"]
+    assert job["permissions"]["packages"] == "write"
+
+    steps = job["steps"]
+    meta_step = next(
+        s for s in steps if s.get("uses", "").startswith("docker/metadata-action@")
+    )
+    assert meta_step["with"]["images"] == "ghcr.io/${{ github.repository }}"
+    tags_cfg = meta_step["with"]["tags"]
+    assert "type=raw,value=latest,enable={{is_default_branch}}" in tags_cfg
+    assert "type=sha,prefix=sha-" in tags_cfg
+
+    build_idx = next(
+        i for i, s in enumerate(steps) if s.get("uses", "").startswith("docker/build-push-action@")
+    )
+    build_with = steps[build_idx]["with"]
+    assert build_with["platforms"] == "linux/amd64"
+    assert build_with["load"] is True
+    assert build_with["push"] is False
+
+    login_idx = next(
+        i for i, s in enumerate(steps) if s.get("uses", "").startswith("docker/login-action@")
+    )
+    smoke_idx = next(
+        i for i, s in enumerate(steps) if "canto-smoke" in s.get("run", "")
+    )
+    push_idx = next(
+        i for i, s in enumerate(steps) if "docker push" in s.get("run", "")
+    )
+    assert build_idx < smoke_idx < login_idx < push_idx
+
+    for step in steps:
+        assert "${{" not in step.get("run", ""), (
+            f"Do not interpolate GitHub expressions in run script for step {step.get('name')!r}"
+        )
+
+    smoke_run = steps[smoke_idx]["run"]
+    for token in (
+        "id -u",
+        "openin_any",
+        "pdflatex",
+        "chromium",
+        "PROFILE_DB_PATH=off",
+        "CHECKPOINTER_DB_PATH=off",
+        "ALLOW_LOCAL_LLM_PROVIDERS=false",
+        "API_KEY_REQUIRED",
+        "ollama",
+    ):
+        assert token in smoke_run, f"Smoke step missing {token!r}"

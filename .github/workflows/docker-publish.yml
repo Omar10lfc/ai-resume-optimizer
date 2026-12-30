@@ -1,0 +1,239 @@
+name: Build and Publish Docker Image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "requirements.txt"
+      - "agent/**"
+      - "server/**"
+      - "frontend/**"
+      - ".github/workflows/docker-publish.yml"
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-smoke-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test built container
+        shell: bash
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          SMOKE_IMAGE="$(printf '%s\n' "$IMAGE_TAGS" | head -n 1)"
+          test -n "$SMOKE_IMAGE"
+
+          docker run --rm "$SMOKE_IMAGE" sh -ec '
+            test "$(id -u)" = "1000"
+            test "$(kpsewhich -var-value=openin_any)" = "p"
+            test "$(kpsewhich -var-value=openout_any)" = "p"
+            pdflatex --version >/dev/null
+            chromium --version >/dev/null
+            test -f /app/frontend/dist/index.html
+            python -c "import docx, server.app"
+          '
+
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::group::canto-smoke logs"
+              docker logs canto-smoke || true
+              echo "::endgroup::"
+            fi
+            docker rm -f canto-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name canto-smoke \
+            -p 127.0.0.1:8000:8000 \
+            -e PORT=8000 \
+            -e APP_BIND_HOST=0.0.0.0 \
+            -e ALLOW_LOCAL_LLM_PROVIDERS=false \
+            -e PROFILE_DB_PATH=off \
+            -e CHECKPOINTER_DB_PATH=off \
+            -e SKIP_STARTUP_HEALTHCHECK=1 \
+            -e RENDER_NO_SANDBOX=1 \
+            -e 'FORWARDED_ALLOW_IPS=*' \
+            -e TRUSTED_PROXY_HOPS=1 \
+            -e MAX_CONCURRENT_RUNS=4 \
+            -e POLAR_LICENSE_REQUIRED=true \
+            -e POLAR_ENVIRONMENT=production \
+            -e POLAR_ORGANIZATION_ID=4912c183-234e-42a6-9ecb-e45379f669b2 \
+            -e POLAR_BENEFIT_ID=6c5d2d5c-a108-490e-b2da-48533d0c6022 \
+            -e POLAR_CHECKOUT_URL=https://buy.polar.sh/polar_cl_9NlxZJ24hglWKsOSPYBEMREliHrTzPNmFPxvo07tbto \
+            -e POLAR_FREE_TRIAL_RUNS=2 \
+            -e ALLOWED_ORIGINS=https://usecanto.app,https://canto-app.pages.dev \
+            -e LANGCHAIN_TRACING_V2=false \
+            "$SMOKE_IMAGE" >/dev/null
+
+          python3 - <<'PY'
+          import json
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          BASE = "http://127.0.0.1:8000"
+
+          def request(method, path, data=None, headers=None):
+              req = urllib.request.Request(
+                  f"{BASE}{path}",
+                  data=data,
+                  headers=headers or {},
+                  method=method,
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as resp:
+                      return resp.status, resp.read().decode("utf-8")
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read().decode("utf-8")
+
+          deadline = time.monotonic() + 30.0
+          last_err = None
+          health_body = None
+          while time.monotonic() < deadline:
+              try:
+                  status, body = request("GET", "/api/v1/health")
+                  if status == 200:
+                      health_body = body
+                      break
+                  last_err = f"HTTP {status}: {body}"
+              except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                  last_err = repr(exc)
+              time.sleep(0.5)
+
+          if health_body is None:
+              raise SystemExit(f"Timed out waiting for /api/v1/health: {last_err}")
+
+          health = json.loads(health_body)
+          assert health["ok"] is None, health
+          assert health["storage"]["mode"] == "stateless", health
+          assert health["storage"]["profile_enabled"] is False, health
+          assert health["llm"]["local_providers_enabled"] is False, health
+          assert health["license"]["required"] is True, health
+          assert ".env" not in health["message"], health
+          assert "SKIP_STARTUP_HEALTHCHECK" not in health["message"], health
+
+          status, root_body = request("GET", "/")
+          assert status == 200 and "<html" in root_body.lower(), (status, root_body[:200])
+
+          status, apps_body = request("GET", "/api/v1/applications")
+          assert status == 200 and json.loads(apps_body)["applications"] == [], (status, apps_body)
+
+          status, apps_post_body = request(
+              "POST",
+              "/api/v1/applications",
+              data=json.dumps({"job_text": "Senior Backend Engineer role."}).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+          )
+          assert status == 409, (status, apps_post_body)
+
+          status, vault_body = request("GET", "/api/v1/vault")
+          assert status == 200 and json.loads(vault_body)["items"] == [], (status, vault_body)
+
+          status, vault_post_body = request(
+              "POST",
+              "/api/v1/vault",
+              data=json.dumps(
+                  {"title": "Smoke story", "story": "Delivered reliable APIs."}
+              ).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+          )
+          assert status == 409, (status, vault_post_body)
+
+          status, step1_body = request(
+              "POST",
+              "/api/v1/step1",
+              data=urllib.parse.urlencode(
+                  {
+                      "job_description": "Senior Backend Engineer role.",
+                      "resume_text": "Built Python APIs.",
+                  }
+              ).encode("utf-8"),
+              headers={"Content-Type": "application/x-www-form-urlencoded"},
+          )
+          assert status == 400 and json.loads(step1_body)["error"]["code"] == "API_KEY_REQUIRED", (
+              status,
+              step1_body,
+          )
+
+          status, ollama_body = request(
+              "GET",
+              "/api/v1/health",
+              headers={
+                  "X-LLM-Provider": "ollama",
+                  "X-LLM-Base-Url": "http://127.0.0.1:11434/v1",
+              },
+          )
+          assert status == 400, (status, ollama_body)
+
+          status, lic_body = request("GET", "/api/v1/license/status")
+          lic = json.loads(lic_body)
+          assert status == 200 and lic["required"] is True and lic["trial_runs_limit"] == 2, (
+              status,
+              lic,
+          )
+          print("All container smoke checks passed.")
+          PY
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified image tags
+        shell: bash
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            docker push "$tag"
+          done <<< "$IMAGE_TAGS"
