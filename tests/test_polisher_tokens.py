@@ -21,14 +21,13 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
     import langsmith.run_helpers as ls_helpers
     monkeypatch.setattr(ls_helpers, "get_current_run_tree", lambda: DummyRunTree())
 
-    experience_started = threading.Event()
-    summary_saw_experience = {"ok": False}
+    both_entered = threading.Barrier(2, timeout=5.0)
 
     class FakePolisherLLM:
         def invoke(self, msgs):
             prompt = str(msgs[-1].content)
             if 'Return ONLY "## Professional Summary"' in prompt:
-                summary_saw_experience["ok"] = experience_started.wait(timeout=5.0)
+                both_entered.wait()
                 return AIMessage(
                     content="## Professional Summary\nSharp Python & PyTorch engineer cutting latency by 47%.",
                     response_metadata={
@@ -40,7 +39,7 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                     },
                 )
             if 'Return ONLY "## Experience"' in prompt:
-                experience_started.set()
+                both_entered.wait()
                 return AIMessage(
                     content="## Experience\n**ML Engineer** | Lab | 2024 - 2025\n- Built Python services cutting latency by 47%.",
                     usage_metadata={
@@ -50,6 +49,7 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                         "output_token_details": {"reasoning": 120},
                     },
                 )
+            both_entered.abort()
             raise AssertionError(f"Unexpected polisher target prompt: {prompt[-200:]!r}")
 
     with use_gateway(LLMGateway(adapter=FakeProviderAdapter(polisher=FakePolisherLLM()))):
@@ -74,7 +74,7 @@ def test_polisher_logs_prompt_completion_and_reasoning_tokens_per_call(monkeypat
                 "iteration": 1,
             })
 
-    assert summary_saw_experience["ok"]
+    assert not both_entered.broken
     assert out["polish_sections_targeted"] == ["Professional Summary", "Experience"]
     assert "polisher_token_usage" in out
     assert out["polisher_token_usage"] == {
