@@ -3807,3 +3807,94 @@ test("Task L-4 demo fixtures and UI copy exclude cliché placeholders and en-das
   );
   assert.equal(authorshipStageSrc.includes("captured beside a job posting"), false);
 });
+
+test("Task UI-1 MotionRoot uses LazyMotion strict with async domAnimation and renders children via SSR", async () => {
+  const motionRootSrc = fs.readFileSync(
+    new URL("../src/components/MotionRoot.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(motionRootSrc, /LazyMotion/);
+  assert.match(motionRootSrc, /strict/);
+  assert.match(motionRootSrc, /MotionConfig[^>]*reducedMotion="user"/);
+  assert.match(motionRootSrc, /import\("\.\.\/lib\/motionFeatures"\)/);
+  assert.equal(/\bmotion\./.test(motionRootSrc), false);
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/MotionRoot.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(mod.MotionRoot, null, React.createElement("span", null, "Canto child")),
+    );
+    assert.ok(html.includes("Canto child"));
+  } finally {
+    await vite.close();
+  }
+});
+
+test("Task UI-1 CantoPrimitives uses Base UI subpath imports and renders CantoSwitch via SSR", async () => {
+  const primitivesSrc = fs.readFileSync(
+    new URL("../src/components/ui/CantoPrimitives.tsx", import.meta.url),
+    "utf8",
+  );
+  for (const subpath of ["dialog", "popover", "switch", "collapsible"]) {
+    assert.ok(
+      primitivesSrc.includes(`@base-ui/react/${subpath}`),
+      `Expected @base-ui/react/${subpath} subpath import`,
+    );
+  }
+  assert.equal(primitivesSrc.includes('from "@base-ui/react"'), false);
+  assert.equal(primitivesSrc.includes('from "motion/react"'), false);
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/ui/CantoPrimitives.tsx");
+    for (const name of ["CantoDialogBackdrop", "CantoDialogPopup", "CantoPopoverPopup", "CantoSwitch", "CantoCollapsiblePanel"]) {
+      assert.ok(typeof mod[name] === "function", `Expected component export ${name}`);
+    }
+    const html = renderToStaticMarkup(
+      React.createElement(mod.CantoSwitch, { "aria-label": "Save to Vault" }),
+    );
+    assert.ok(html.includes("base-switch-root"));
+    assert.ok(html.includes("base-switch-thumb"));
+  } finally {
+    await vite.close();
+  }
+});
+
+test("Task UI-1 index.css Base UI primitives use semantic tokens only and avoid height transition jitter", () => {
+  const css = fs.readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  const start = css.indexOf("/* Base UI overlay and control primitives");
+  const end = css.indexOf("/* Selective reduced motion:");
+  assert.ok(start > 0 && end > start, "Expected Base UI CSS section before reduced-motion block");
+  const block = css.slice(start, end);
+
+  for (const cls of [
+    ".base-backdrop",
+    ".base-dialog-popup",
+    ".base-popover-popup",
+    ".base-switch-root",
+    ".base-switch-thumb",
+    ".base-collapsible-panel",
+  ]) {
+    assert.ok(block.includes(cls), `Missing ${cls}`);
+  }
+  assert.ok(block.includes("transform-origin: var(--transform-origin)"));
+  assert.ok(block.includes("background: var(--scrim)"));
+  assert.ok(block.includes("z-index: 50;"));
+  assert.ok(block.includes("z-index: 55;"));
+  assert.ok(block.includes("border: 1.5px solid var(--ink-3);"));
+  assert.ok(block.includes("grid-template-rows"));
+  assert.equal(block.includes("color-mix(in srgb, var(--ink)"), false, "Scrim must stay dark in dark mode");
+  assert.equal(/transition:[^;]*\bheight\b/.test(block), false, "Avoid animating raw height");
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block), false, "Base UI block must not hardcode hex colors");
+});

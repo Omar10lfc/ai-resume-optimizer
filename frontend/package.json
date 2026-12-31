@@ -14,9 +14,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@base-ui/react": "^1.10.0",
     "@fontsource-variable/newsreader": "^5.3.1",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
+    "motion": "^15.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

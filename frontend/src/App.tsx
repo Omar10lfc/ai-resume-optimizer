@@ -4,6 +4,7 @@ import { StepTimeline } from "./components/StepTimeline";
 import { InputSection, type JobMeta } from "./components/InputSection";
 import type { HumanReviewSubmitMeta } from "./components/HumanReviewModal";
 import { ErrorState } from "./components/ErrorState";
+import { MotionRoot } from "./components/MotionRoot";
 import { ToastStack } from "./components/ToastStack";
 import { useToasts } from "./lib/useToasts";
 import { isOnboarded } from "./lib/onboarding";
@@ -1113,6 +1114,7 @@ export function App() {
   const hasJobInput = (jobMode === "url" ? jobUrl : jobText).trim().length > 0;
 
   return (
+    <MotionRoot>
     <div className="min-h-[100dvh] bg-canvas text-ink flex flex-col font-sans selection:bg-accent-tint">
       {/* 1. Header */}
       <Header
@@ -1508,6 +1510,7 @@ export function App() {
         </Suspense>
       )}
     </div>
+    </MotionRoot>
   );
 }
 
