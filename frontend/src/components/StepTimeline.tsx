@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { CheckCircle, CircleNotch, Circle, WarningCircle, Clock } from "@phosphor-icons/react";
+import { SpringCheck } from "./ui/SpringCheck";
 import type { PipelineStage } from "../types";
 
 interface StepTimelineProps {
@@ -182,7 +183,7 @@ export const StepTimeline: React.FC<StepTimelineProps> = ({
       <div className="border-b border-line pb-2.5 mb-4 flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ok shrink-0">
-            <CheckCircle weight="fill" className="w-3.5 h-3.5" aria-hidden="true" />
+            <SpringCheck className="w-3.5 h-3.5 text-ok shrink-0" />
             Complete
           </span>
           {lastDuration !== null && (

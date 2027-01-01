@@ -4027,3 +4027,96 @@ test("Task UI-3 migrates SettingsModal, Onboarding, and PrivacyTermsPage to Cant
     await vite.close();
   }
 });
+
+test("Task UI-4 upgrades Craft flow with SpringCheck, neutral clipped inputs, flat DiffView, and Base UI ResultsDashboard", async () => {
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { SpringCheck } = await vite.ssrLoadModule("/src/components/ui/SpringCheck.tsx");
+    const checkHtml = renderToStaticMarkup(React.createElement(SpringCheck, { label: "Attached" }));
+    assert.ok(checkHtml.includes("spring-check-tick"));
+    assert.ok(checkHtml.includes("spring-check-ring"));
+    assert.ok(checkHtml.includes('role="img"'));
+    assert.ok(checkHtml.includes('aria-label="Attached"'));
+
+    const { InputSection } = await vite.ssrLoadModule("/src/components/InputSection.tsx");
+    const clippedHtml = renderToStaticMarkup(
+      React.createElement(InputSection, {
+        jobText: "Build reliable distributed services",
+        setJobText() {},
+        jobUrl: "",
+        setJobUrl() {},
+        jobMode: "text",
+        setJobMode() {},
+        jobMeta: { title: "Staff Engineer", company: "Acme" },
+        setJobMeta() {},
+        resumeText: "",
+        setResumeText() {},
+        resumeFile: null,
+        setResumeFile() {},
+        resumeMode: "paste",
+        setResumeMode() {},
+        urlImportEnabled: false,
+        allowedJobUrlDomains: [],
+        onAnalyze() {},
+        isProcessing: false,
+        disabled: false,
+      }),
+    );
+    assert.ok(clippedHtml.includes("rounded-lg2 bg-surface border border-line overflow-hidden"));
+    assert.ok(clippedHtml.includes("bg-accent-tint border-b border-accent/20"));
+    assert.ok(clippedHtml.includes('id="clipped-job-title"'));
+    assert.ok(clippedHtml.includes('id="clipped-job-company"'));
+
+    const { AuthorshipSheet } = await vite.ssrLoadModule("/src/components/AuthorshipSheet.tsx");
+    const sampleResult = makeOptimizationResult();
+    const withDiffHtml = renderToStaticMarkup(
+      React.createElement(AuthorshipSheet, {
+        result: sampleResult,
+        diffPanel: React.createElement("div", { id: "inline-diff" }, "Diff body"),
+      }),
+    );
+    assert.ok(withDiffHtml.includes('aria-label="Resume view mode"'));
+    assert.ok(withDiffHtml.includes(">Sheet</button>"));
+    assert.ok(withDiffHtml.includes(">Authorship diff</button>"));
+    assert.equal(withDiffHtml.includes(">Print preview</button>"), false);
+
+    const { DiffView } = await vite.ssrLoadModule("/src/components/DiffView.tsx");
+    const diffHtml = renderToStaticMarkup(
+      React.createElement(DiffView, {
+        original: "- Built Python API services and cut p95 latency using Redis",
+        optimized: "- Built FastAPI Python API services and cut p95 latency using Redis caching",
+      }),
+    );
+    assert.ok(diffHtml.includes("divide-y divide-line border-y border-line"));
+    assert.ok(diffHtml.includes("bg-inset px-3 py-2"));
+    assert.ok(diffHtml.includes(">Original</span>"));
+    assert.ok(diffHtml.includes("Tailored"));
+    assert.equal(diffHtml.includes("rounded-md2 border border-line overflow-hidden"), false);
+
+    const resultsSrc = fs.readFileSync(path.resolve("src/components/ResultsDashboard.tsx"), "utf-8");
+    assert.ok(resultsSrc.includes("@base-ui/react/tabs"));
+    assert.ok(resultsSrc.includes("@base-ui/react/popover"));
+    assert.ok(resultsSrc.includes("@base-ui/react/collapsible"));
+    assert.ok(resultsSrc.includes("animateKey={sessionKey}"));
+    assert.ok(resultsSrc.includes("title={art.filename}"));
+    assert.ok(resultsSrc.includes("truncate max-w-[200px]"));
+    assert.ok(resultsSrc.includes('collisionPadding={8} className="z-[80]"'));
+    assert.equal(resultsSrc.includes("{diffOpen &&"), false);
+    assert.equal(resultsSrc.includes("{craftOpen &&"), false);
+    assert.ok(checkHtml.includes('pathLength="1"'));
+
+    const modalSrc = fs.readFileSync(path.resolve("src/components/HumanReviewModal.tsx"), "utf-8");
+    assert.ok(modalSrc.includes("CantoSwitch"));
+    assert.ok(modalSrc.includes("SpringCheck"));
+
+    const timelineSrc = fs.readFileSync(path.resolve("src/components/StepTimeline.tsx"), "utf-8");
+    assert.ok(timelineSrc.includes("SpringCheck"));
+  } finally {
+    await vite.close();
+  }
+});

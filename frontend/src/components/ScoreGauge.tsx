@@ -1,4 +1,4 @@
-import { useMemo, type ElementType, type FC } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ElementType, type FC } from "react";
 import { CheckCircle, Warning, WarningCircle } from "@phosphor-icons/react";
 import { clampPercent } from "../lib/format";
 
@@ -21,7 +21,11 @@ export interface ScoreGaugeProps {
   reviewFailed?: boolean;
   scoreLabel?: string;
   weights: { ats: number; llm: number };
+  /** Tracks one-shot entrance fill per result session so revisiting the tab never replays. */
+  animateKey?: string;
 }
+
+const animatedScoreKeys = new Set<string>();
 
 const R = 34;
 const C = 2 * Math.PI * R;
@@ -70,7 +74,21 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
   reviewFailed,
   scoreLabel,
   weights,
+  animateKey,
 }) => {
+  const [shouldAnimate] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      Boolean(animateKey) &&
+      !animatedScoreKeys.has(animateKey!),
+  );
+
+  useEffect(() => {
+    if (shouldAnimate && animateKey) {
+      animatedScoreKeys.add(animateKey);
+    }
+  }, [shouldAnimate, animateKey]);
+
   const isReviewFailed = Boolean(reviewFailed);
   const safeWeights = resolveWeights(weights);
   const safeAts = clampPercent(atsPercentage);
@@ -184,13 +202,22 @@ export const ScoreGauge: FC<ScoreGaugeProps> = ({
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <div className="h-1.5 flex-1 min-w-[96px] rounded-full bg-inset overflow-hidden">
-                <div
-                  className="h-full w-full origin-left rounded-full transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none"
-                  style={{
-                    transform: `scaleX(${Math.max(0, Math.min(1, bar.pct / 100))})`,
+                {(() => {
+                  const ratio = Math.max(0, Math.min(1, bar.pct / 100));
+                  const barStyle: CSSProperties = {
+                    transform: `scaleX(${ratio})`,
                     background: bar.colorVar,
-                  }}
-                />
+                    ...(shouldAnimate
+                      ? ({ "--score-scale": String(ratio) } as CSSProperties)
+                      : {}),
+                  };
+                  return (
+                    <div
+                      className={`h-full w-full origin-left rounded-full transition-transform duration-[260ms] ease-[var(--ease-out)] motion-reduce:transition-none${shouldAnimate ? " score-bar-animate" : ""}`}
+                      style={barStyle}
+                    />
+                  );
+                })()}
               </div>
               <span className="text-xs text-ink-3 font-sans tabular-nums shrink-0">
                 {bar.weightNote}

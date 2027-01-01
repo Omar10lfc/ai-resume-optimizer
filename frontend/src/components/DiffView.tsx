@@ -134,15 +134,17 @@ function computeDiff(original: string, optimized: string): DiffRow[] {
 }
 
 const RemovedRow: React.FC<{ text: string }> = ({ text }) => (
-  <div className="flex items-start gap-2 px-3 py-1.5 bg-danger-tint rounded-sm2">
-    <ArrowDown weight="bold" className="w-3.5 h-3.5 mt-0.5 text-danger shrink-0 rotate-180" />
+  <div className="flex items-start gap-2 px-3 py-2 bg-inset">
+    <ArrowDown weight="bold" className="w-3.5 h-3.5 mt-0.5 text-danger shrink-0 rotate-180" aria-hidden="true" />
+    <span className="sr-only">Removed: </span>
     <span className="flex-1 min-w-0 text-xs text-ink-2 leading-relaxed line-through decoration-danger/50 [overflow-wrap:anywhere]">{text}</span>
   </div>
 );
 
 const AddedRow: React.FC<{ text: string }> = ({ text }) => (
-  <div className="flex items-start gap-2 px-3 py-1.5 bg-ok-tint rounded-sm2">
-    <ArrowDown weight="bold" className="w-3.5 h-3.5 mt-0.5 text-ok shrink-0" />
+  <div className="flex items-start gap-2 px-3 py-2 bg-ok-tint/60">
+    <ArrowDown weight="bold" className="w-3.5 h-3.5 mt-0.5 text-ok shrink-0" aria-hidden="true" />
+    <span className="sr-only">Added: </span>
     <span className="flex-1 min-w-0 text-xs text-ink leading-relaxed [overflow-wrap:anywhere]">{text}</span>
   </div>
 );
@@ -161,18 +163,21 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
       <p className="text-2xs text-ink-3 mb-3 font-sans tabular-nums">
         {formatInt(stats.changed)} rewritten · {formatInt(stats.added)} added · {formatInt(stats.removed)} removed
       </p>
-      <div className="space-y-1.5">
+      <div className="divide-y divide-line border-y border-line">
         {rows.map((row, idx) => {
           if (row.type === "changed") {
             return (
-              <div key={idx} className="rounded-md2 border border-line overflow-hidden">
-                <div className="flex items-start gap-2 px-3 py-1.5 bg-danger-tint">
-                  <span className="w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="flex-1 min-w-0 text-xs text-ink-2 leading-relaxed line-through decoration-danger/40 [overflow-wrap:anywhere]">{row.before}</span>
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-2">
+                <div className="bg-inset px-3 py-2 space-y-1">
+                  <span className="block text-2xs font-medium text-ink-3">Original</span>
+                  <p className="text-xs text-ink-2 leading-relaxed line-through decoration-danger/40 [overflow-wrap:anywhere]">{row.before}</p>
                 </div>
-                <div className="flex items-start gap-2 px-3 py-1.5 bg-ok-tint border-t border-line/60">
-                  <ArrowsLeftRight weight="bold" className="w-3.5 h-3.5 mt-0.5 text-ok shrink-0" />
-                  <span className="flex-1 min-w-0 text-xs text-ink leading-relaxed [overflow-wrap:anywhere]">{row.after}</span>
+                <div className="bg-surface px-3 py-2 border-t border-line sm:border-t-0 border-l-2 border-l-accent space-y-1">
+                  <span className="inline-flex items-center gap-1 text-2xs font-medium text-accent">
+                    <ArrowsLeftRight weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    Tailored
+                  </span>
+                  <p className="text-xs text-ink leading-relaxed [overflow-wrap:anywhere]">{row.after}</p>
                 </div>
               </div>
             );
@@ -180,7 +185,7 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
           if (row.type === "removed") return <RemovedRow key={idx} text={row.text} />;
           if (row.type === "added") return <AddedRow key={idx} text={row.text} />;
           return (
-            <div key={idx} className="px-3 py-1">
+            <div key={idx} className="bg-surface px-3 py-1.5">
               <span className="text-xs text-ink-3 leading-relaxed [overflow-wrap:anywhere]">{row.text}</span>
             </div>
           );

@@ -1,7 +1,11 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { Popover } from "@base-ui/react/popover";
+import { Tabs } from "@base-ui/react/tabs";
 import {
   ArrowsLeftRight,
   Article,
+  CaretDown,
   CaretRight,
   ChartBar,
   Check,
@@ -46,6 +50,7 @@ import type {
 import { AuthorshipSheet } from "./AuthorshipSheet";
 import { InlineAlert } from "./InlineAlert";
 import { ScoreGauge } from "./ScoreGauge";
+import { CantoCollapsiblePanel, CantoPopoverPopup } from "./ui/CantoPrimitives";
 
 const LazyMarkdown = lazy(() => import("./Markdown").then((m) => ({ default: m.Markdown })));
 const LazyDiffView = lazy(() => import("./DiffView").then((m) => ({ default: m.DiffView })));
@@ -212,7 +217,6 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   const [stageError, setStageError] = useState<{ appId: number; message: string } | null>(null);
 
   const { copied, copy } = useCopyFeedback();
-  const tabRefs = useRef(new Map<TabId, HTMLButtonElement | null>());
 
   const fitRows = (result.requirement_matches ?? []) as RequirementMatch[];
   const impactRows = (result.bullet_impact ?? []) as BulletImpactRow[];
@@ -343,28 +347,6 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         session: sessionKey,
         message: err instanceof Error ? err.message : "Failed to download file.",
       });
-    }
-  };
-
-  const onTablistKeyDown = (e: React.KeyboardEvent) => {
-    const idx = TABS.findIndex((t) => t.id === activeTab);
-    const move = (dir: number) => {
-      e.preventDefault();
-      const next = TABS[(idx + dir + TABS.length) % TABS.length];
-      selectTab(next.id);
-      tabRefs.current.get(next.id)?.focus();
-    };
-    if (e.key === "ArrowRight") move(1);
-    else if (e.key === "ArrowLeft") move(-1);
-    else if (e.key === "Home") {
-      e.preventDefault();
-      selectTab(TABS[0].id);
-      tabRefs.current.get(TABS[0].id)?.focus();
-    } else if (e.key === "End") {
-      e.preventDefault();
-      const last = TABS[TABS.length - 1];
-      selectTab(last.id);
-      tabRefs.current.get(last.id)?.focus();
     }
   };
 
@@ -565,7 +547,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               No downloadable files came back with this run. The tabs below hold everything that was generated.
             </p>
           ) : (
-            <div className="grid grid-cols-2 items-stretch sm:flex sm:flex-wrap sm:items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {downloadableArtifacts.map(({ spec, art }) => {
                 const Icon = spec.icon;
                 const href = artifactUrls[art.url] || fallbackArtifactHref(art.url);
@@ -576,14 +558,60 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     download={art.filename}
                     title={art.filename}
                     onClick={(e) => void handleAuthDownload(e, href, art.filename)}
-                    className={`btn min-h-10 px-2.5 sm:px-4 text-[13px] text-center leading-tight whitespace-normal sm:whitespace-nowrap justify-center ${spec.primary ? "btn-primary col-span-2 sm:col-span-1" : "btn-secondary"}`}
+                    className={`btn text-center leading-tight whitespace-nowrap justify-center min-w-0 max-w-full ${
+                      spec.primary
+                        ? "btn-primary min-h-10 px-3.5 text-[13px]"
+                        : "btn-secondary min-h-9 px-2.5 text-[12.5px]"
+                    }`}
                   >
                     <Icon weight={spec.primary ? "bold" : "regular"} className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{spec.label}</span>
-                    <DownloadSimple weight="regular" className="hidden sm:inline-block w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                    <span className="truncate">{spec.label}</span>
+                    {spec.primary && (
+                      <DownloadSimple weight="regular" className="hidden sm:inline-block w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                    )}
                   </a>
                 );
               })}
+
+              <Popover.Root>
+                <Popover.Trigger
+                  className="btn btn-ghost min-h-9 px-2.5 text-[12.5px] inline-flex items-center gap-1 shrink-0"
+                  aria-label="Files and filenames"
+                >
+                  <span>Files</span>
+                  <CaretDown weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-[80]">
+                    <CantoPopoverPopup className="p-1.5 min-w-[240px] max-w-[300px]">
+                      <p className="px-2 py-1 text-2xs font-medium text-ink-3 border-b border-line mb-1">
+                        Exported files
+                      </p>
+                      <ul className="space-y-0.5">
+                        {downloadableArtifacts.map(({ spec, art }) => {
+                          const Icon = spec.icon;
+                          const href = artifactUrls[art.url] || fallbackArtifactHref(art.url);
+                          return (
+                            <li key={`pop-${art.url}`}>
+                              <a
+                                href={href}
+                                download={art.filename}
+                                title={art.filename}
+                                onClick={(e) => void handleAuthDownload(e, href, art.filename)}
+                                className="flex items-center gap-2 px-2 py-1.5 rounded-sm2 text-[12.5px] text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover transition-colors motion-reduce:transition-none"
+                              >
+                                <Icon weight="regular" className="w-4 h-4 text-ink-3 shrink-0" aria-hidden="true" />
+                                <span className="truncate max-w-[200px] flex-1 min-w-0">{art.filename}</span>
+                                <DownloadSimple weight="regular" className="w-3.5 h-3.5 text-ink-3 shrink-0" aria-hidden="true" />
+                              </a>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </CantoPopoverPopup>
+                  </Popover.Positioner>
+                </Popover.Portal>
+              </Popover.Root>
             </div>
           )}
           {downloadError && <InlineAlert message={downloadError} />}
@@ -619,112 +647,103 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         )}
       </header>
 
-      {/* 2. Connected 4-tab bar (2x2 on narrow side panels, underline row on sm+) */}
-      <div className="sm:border-b sm:border-line">
-        <div
-          role="tablist"
-          aria-label="Result sections"
-          onKeyDown={onTablistKeyDown}
-          className="grid grid-cols-2 sm:flex sm:items-center gap-1"
-        >
-          {TABS.map((tab) => {
-            const isSelected = activeTab === tab.id;
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current.set(tab.id, el);
-                }}
-                id={`tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                aria-controls={`panel-${tab.id}`}
-                tabIndex={isSelected ? 0 : -1}
-                onClick={() => selectTab(tab.id)}
-                className={`min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-2 inline-flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-[13px] sm:text-[14px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer shrink-0 ${
-                  isSelected
-                    ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
-                    : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
-                }`}
-              >
-                <Icon weight={isSelected ? "bold" : "regular"} className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+      {/* 2. Connected 4-tab bar (Base UI Tabs: 2x2 on narrow side panels, underline row on sm+) */}
+      <Tabs.Root value={activeTab} onValueChange={(nextVal) => selectTab(nextVal as TabId)}>
+        <div className="sm:border-b sm:border-line mb-5">
+          <Tabs.List
+            activateOnFocus
+            aria-label="Result sections"
+            className="grid grid-cols-2 sm:flex sm:items-center gap-1"
+          >
+            {TABS.map((tab) => {
+              const isSelected = activeTab === tab.id;
+              const Icon = tab.icon;
+              return (
+                <Tabs.Tab
+                  key={tab.id}
+                  id={`tab-${tab.id}`}
+                  value={tab.id}
+                  className={`min-h-9 sm:min-h-10 px-2.5 sm:px-3.5 py-2 inline-flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-[13px] sm:text-[14px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer shrink-0 ${
+                    isSelected
+                      ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
+                      : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                  }`}
+                >
+                  <Icon weight={isSelected ? "bold" : "regular"} className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </Tabs.Tab>
+              );
+            })}
+          </Tabs.List>
         </div>
-      </div>
 
-      {/* 3. Active Tab Panel */}
-      <div>
-        {activeTab === "resume" && (
-          <div id="panel-resume" role="tabpanel" aria-labelledby="tab-resume" tabIndex={0}>
-            <AuthorshipSheet
-              key={result.session}
-              result={result}
-              resumeHtmlUrl={previewUrl}
-              useAuthFetch={useAuthFetch}
-            />
-          </div>
-        )}
-
-        {activeTab === "cover" && (
-          <div id="panel-cover" role="tabpanel" aria-labelledby="tab-cover" tabIndex={0}>
-            <article className="bg-surface border border-line rounded-lg2 p-5 sm:p-8">
-              <div className="max-w-[65ch] mx-auto">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-line">
-                  <p className="text-[13px] text-ink-3">Cover letter for this role</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {coverPdfArtifact && (() => {
-                      const href = artifactUrls[coverPdfArtifact.url] || fallbackArtifactHref(coverPdfArtifact.url);
-                      return (
-                        <a
-                          href={href}
-                          download={coverPdfArtifact.filename}
-                          onClick={(e) => void handleAuthDownload(e, href, coverPdfArtifact.filename)}
-                          className="btn btn-secondary btn-sm min-h-8"
-                        >
-                          <FilePdf weight="regular" className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Download PDF</span>
-                        </a>
-                      );
-                    })()}
-                    {renderCopyButton("cover", result.cover_letter, "Copy letter")}
-                  </div>
-                </div>
-                <Suspense fallback={<SheetFallback label="Loading cover letter..." />}>
-                  <LazyMarkdown className="font-serif text-[15px] leading-[1.65] text-ink">
-                    {result.cover_letter}
-                  </LazyMarkdown>
+        {/* 3. Active Tab Panel */}
+        <Tabs.Panel id="panel-resume" value="resume">
+          <AuthorshipSheet
+            key={result.session}
+            result={result}
+            resumeHtmlUrl={previewUrl}
+            useAuthFetch={useAuthFetch}
+            diffPanel={
+              canDiff ? (
+                <Suspense fallback={<SheetFallback label="Loading before and after comparison..." />}>
+                  <LazyDiffView original={originalResume!} optimized={result.optimized_resume} />
                 </Suspense>
-              </div>
-            </article>
-          </div>
-        )}
+              ) : null
+            }
+          />
+        </Tabs.Panel>
 
-        {activeTab === "interview" && (
-          <div id="panel-interview" role="tabpanel" aria-labelledby="tab-interview" tabIndex={0}>
-            <article className="bg-surface border border-line rounded-lg2 p-5 sm:p-8">
-              <div className="max-w-[65ch] mx-auto">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-line">
-                  <p className="text-[13px] text-ink-3">
-                    Pitch, STAR stories, and likely interview questions
-                  </p>
-                  {renderCopyButton("interview", result.interview_questions, "Copy guide")}
+        <Tabs.Panel id="panel-cover" value="cover">
+          <article className="bg-surface border border-line rounded-lg2 p-5 sm:p-8">
+            <div className="max-w-[65ch] mx-auto">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-line">
+                <p className="text-[13px] text-ink-3">Cover letter for this role</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {coverPdfArtifact && (() => {
+                    const href = artifactUrls[coverPdfArtifact.url] || fallbackArtifactHref(coverPdfArtifact.url);
+                    return (
+                      <a
+                        href={href}
+                        download={coverPdfArtifact.filename}
+                        onClick={(e) => void handleAuthDownload(e, href, coverPdfArtifact.filename)}
+                        className="btn btn-secondary btn-sm min-h-8"
+                      >
+                        <FilePdf weight="regular" className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download PDF</span>
+                      </a>
+                    );
+                  })()}
+                  {renderCopyButton("cover", result.cover_letter, "Copy letter")}
                 </div>
-                <Suspense fallback={<SheetFallback label="Loading interview guide..." />}>
-                  <LazyMarkdown>{result.interview_questions}</LazyMarkdown>
-                </Suspense>
               </div>
-            </article>
-          </div>
-        )}
+              <Suspense fallback={<SheetFallback label="Loading cover letter..." />}>
+                <LazyMarkdown className="font-serif text-[15px] leading-[1.65] text-ink">
+                  {result.cover_letter}
+                </LazyMarkdown>
+              </Suspense>
+            </div>
+          </article>
+        </Tabs.Panel>
 
-        {activeTab === "fit" && (
-          <div id="panel-fit" role="tabpanel" aria-labelledby="tab-fit" tabIndex={0}>
-            <div className="bg-surface border border-line rounded-lg2 px-5 sm:px-7 py-2 divide-y divide-line">
+        <Tabs.Panel id="panel-interview" value="interview">
+          <article className="bg-surface border border-line rounded-lg2 p-5 sm:p-8">
+            <div className="max-w-[65ch] mx-auto">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-line">
+                <p className="text-[13px] text-ink-3">
+                  Pitch, STAR stories, and likely interview questions
+                </p>
+                {renderCopyButton("interview", result.interview_questions, "Copy guide")}
+              </div>
+              <Suspense fallback={<SheetFallback label="Loading interview guide..." />}>
+                <LazyMarkdown>{result.interview_questions}</LazyMarkdown>
+              </Suspense>
+            </div>
+          </article>
+        </Tabs.Panel>
+
+        <Tabs.Panel id="panel-fit" value="fit">
+          <div className="bg-surface border border-line rounded-lg2 px-5 sm:px-7 py-2 divide-y divide-line">
               {postingFlagged && (
                 <div role="status" className="py-4">
                   <div className="p-3.5 rounded-md2 bg-warn-tint border border-warn/25 text-[13px] text-warn space-y-1.5">
@@ -743,55 +762,57 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               )}
 
               {/* Section 1: ATS & score breakdown */}
-              <details open className="group py-4">
-                <summary className="list-none flex items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+              <Collapsible.Root defaultOpen className="py-4">
+                <Collapsible.Trigger className="group w-full flex items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                   <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                     <CaretRight
                       weight="bold"
                       aria-hidden="true"
-                      className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                      className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                     />
                     <span>ATS &amp; score breakdown</span>
                   </span>
                   <span className="text-[13px] text-ink-3 tabular-nums">
                     {safeAtsPct === null ? "ATS unavailable" : `${safeAtsPct}% ATS match`}
                   </span>
-                </summary>
-                <div className="pt-4 space-y-4">
-                  <ScoreGauge
-                    score={result.score}
-                    scoreClass={result.score_class}
-                    atsPercentage={result.ats_percentage}
-                    llmQualityScore={result.llm_quality_score}
-                    reviewFailed={result.review_failed}
-                    scoreLabel={result.score_label}
-                    weights={result.weights}
-                  />
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
-                    <h2 className="text-[14px] font-semibold text-ink">Keyword coverage details</h2>
-                    {renderCopyButton("ats", result.ats_result)}
+                </Collapsible.Trigger>
+                <CantoCollapsiblePanel>
+                  <div className="pt-4 space-y-4">
+                    <ScoreGauge
+                      animateKey={sessionKey}
+                      score={result.score}
+                      scoreClass={result.score_class}
+                      atsPercentage={result.ats_percentage}
+                      llmQualityScore={result.llm_quality_score}
+                      reviewFailed={result.review_failed}
+                      scoreLabel={result.score_label}
+                      weights={result.weights}
+                    />
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
+                      <h2 className="text-[14px] font-semibold text-ink">Keyword coverage details</h2>
+                      {renderCopyButton("ats", result.ats_result)}
+                    </div>
+                    <Suspense fallback={<SheetFallback label="Loading ATS report..." />}>
+                      <LazyMarkdown>{result.ats_result}</LazyMarkdown>
+                    </Suspense>
                   </div>
-                  <Suspense fallback={<SheetFallback label="Loading ATS report..." />}>
-                    <LazyMarkdown>{result.ats_result}</LazyMarkdown>
-                  </Suspense>
-                </div>
-              </details>
+                </CantoCollapsiblePanel>
+              </Collapsible.Root>
 
               {/* Section 2: Requirement fit & gaps */}
-              <details
+              <Collapsible.Root
                 open={effectiveRequirementOpen}
-                onToggle={(e) => {
-                  const isOpen = e.currentTarget.open;
-                  setRequirementOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }));
-                }}
-                className="group py-4"
+                onOpenChange={(isOpen) =>
+                  setRequirementOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }))
+                }
+                className="py-4"
               >
-                <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+                <Collapsible.Trigger className="group w-full flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                   <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                     <CaretRight
                       weight="bold"
                       aria-hidden="true"
-                      className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                      className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                     />
                     <span>Requirement fit &amp; gaps</span>
                   </span>
@@ -800,7 +821,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       ? `${formatInt(fitCounts[0])}/${formatInt(fitRows.length)} covered`
                       : plural(unfilledGaps.length, "gap")}
                   </span>
-                </summary>
+                </Collapsible.Trigger>
+                <CantoCollapsiblePanel>
                 <div className="pt-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[13px] text-ink-2 leading-relaxed max-w-[65ch]">
@@ -859,8 +881,16 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                         <ul className="space-y-2">
                           {unfilledGaps.map((gap, gi) => {
                             const gp = potentialBySkill.get(gap);
+                            const isConfirming = confirmingGap === gap;
                             return (
-                              <li key={`ug-${gi}`} className="flex flex-col gap-1.5 text-[13px]">
+                              <li
+                                key={`ug-${gi}`}
+                                className={`flex flex-col gap-1.5 text-[13px]${
+                                  isConfirming
+                                    ? " border-l-2 border-accent pl-3 py-1.5 bg-accent-tint/35 rounded-r-sm2"
+                                    : ""
+                                }`}
+                              >
                                 <div className="flex items-center justify-between gap-2 flex-wrap">
                                   <div className="flex items-center gap-2 flex-wrap min-w-0">
                                     <span className="font-medium text-ink [overflow-wrap:anywhere]">{gap}</span>
@@ -1031,24 +1061,24 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     </div>
                   )}
                 </div>
-              </details>
+                </CantoCollapsiblePanel>
+              </Collapsible.Root>
 
               {/* Section 3: Before & after comparison */}
               {canDiff && (
-                <details
+                <Collapsible.Root
                   open={diffOpen}
-                  onToggle={(e) => {
-                    const isOpen = e.currentTarget.open;
-                    setDiffOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }));
-                  }}
-                  className="group py-4"
+                  onOpenChange={(isOpen) =>
+                    setDiffOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }))
+                  }
+                  className="py-4"
                 >
-                  <summary className="list-none flex items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+                  <Collapsible.Trigger className="group w-full flex items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                     <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                       <CaretRight
                         weight="bold"
                         aria-hidden="true"
-                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                       />
                       <span>Before &amp; after comparison</span>
                     </span>
@@ -1056,26 +1086,26 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       <ArrowsLeftRight weight="regular" className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Line diff</span>
                     </span>
-                  </summary>
-                  {diffOpen && (
+                  </Collapsible.Trigger>
+                  <CantoCollapsiblePanel>
                     <div className="pt-4">
                       <Suspense fallback={<SheetFallback label="Loading before and after comparison..." />}>
                         <LazyDiffView original={originalResume!} optimized={result.optimized_resume} />
                       </Suspense>
                     </div>
-                  )}
-                </details>
+                  </CantoCollapsiblePanel>
+                </Collapsible.Root>
               )}
 
               {/* Section 4: Bullet impact & sources */}
               {(hasImpact || hasSources) && (
-                <details className="group py-4">
-                  <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+                <Collapsible.Root className="py-4">
+                  <Collapsible.Trigger className="group w-full flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                     <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                       <CaretRight
                         weight="bold"
                         aria-hidden="true"
-                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                       />
                       <span>Bullet impact &amp; sources</span>
                     </span>
@@ -1084,7 +1114,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                         ? `${formatInt(impactCounts[0])} high impact · ${formatInt(impactRows.length)} audited`
                         : `${formatInt(sourceRows.length)} bullets traced`}
                     </span>
-                  </summary>
+                  </Collapsible.Trigger>
+                  <CantoCollapsiblePanel>
                   <div className="pt-4 space-y-6">
                     {hasImpact && (
                       <div className="space-y-3">
@@ -1281,17 +1312,18 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       </div>
                     )}
                   </div>
-                </details>
+                  </CantoCollapsiblePanel>
+                </Collapsible.Root>
               )}
 
               {/* Section 5: Integrity, prose checks & PDF checks */}
-              <details className="group py-4">
-                <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+              <Collapsible.Root defaultOpen={postingFlagged} className="py-4">
+                <Collapsible.Trigger className="group w-full flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                   <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                     <CaretRight
                       weight="bold"
                       aria-hidden="true"
-                      className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                      className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                     />
                     <span>Integrity, prose checks &amp; PDF checks</span>
                   </span>
@@ -1308,7 +1340,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       </>
                     )}
                   </span>
-                </summary>
+                </Collapsible.Trigger>
+                <CantoCollapsiblePanel>
                 <div className="pt-4 space-y-4">
                   <p className="text-[13px] text-ink-2 leading-relaxed max-w-[65ch]">
                     Automated verification against your original resume, confirmed notes, prose rules, and generated PDF files.
@@ -1463,50 +1496,50 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     </p>
                   )}
                 </div>
-              </details>
+                </CantoCollapsiblePanel>
+              </Collapsible.Root>
 
               {/* Section 5b: Craft checks (optional deterministic coaching hints) */}
               {craftHints.length > 0 && (
-                <details
+                <Collapsible.Root
                   open={craftOpen}
-                  onToggle={(e) => {
-                    const isOpen = e.currentTarget.open;
-                    setCraftOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }));
-                  }}
-                  className="group py-4"
+                  onOpenChange={(isOpen) =>
+                    setCraftOpenBySession((prev) => ({ ...prev, [sessionKey]: isOpen }))
+                  }
+                  className="py-4"
                 >
-                  <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+                  <Collapsible.Trigger className="group w-full flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                     <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                       <CaretRight
                         weight="bold"
                         aria-hidden="true"
-                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                       />
                       <span>Craft checks</span>
                     </span>
                     <span className="text-[13px] text-ink-3 tabular-nums">
                       {plural(craftHints.length, "suggestion")}
                     </span>
-                  </summary>
-                  {craftOpen && (
+                  </Collapsible.Trigger>
+                  <CantoCollapsiblePanel>
                     <div className="pt-4">
                       <Suspense fallback={<SheetFallback label="Loading craft checks..." />}>
                         <LazyCraftChecksPanel hints={craftHints} />
                       </Suspense>
                     </div>
-                  )}
-                </details>
+                  </CantoCollapsiblePanel>
+                </Collapsible.Root>
               )}
 
               {/* Section 6: Token usage */}
               {hasUsage && (
-                <details className="group py-4">
-                  <summary className="list-none flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9">
+                <Collapsible.Root className="py-4">
+                  <Collapsible.Trigger className="group w-full flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none min-h-9 text-left">
                     <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-ink">
                       <CaretRight
                         weight="bold"
                         aria-hidden="true"
-                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-open:rotate-90"
+                        className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
                       />
                       <span>Token usage</span>
                     </span>
@@ -1515,7 +1548,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                         {formatInt(usageTotals.total_tokens)} tokens · {plural(usageTotals.llm_calls, "call")}
                       </span>
                     )}
-                  </summary>
+                  </Collapsible.Trigger>
+                  <CantoCollapsiblePanel>
                   <div className="pt-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-[13px] text-ink-2">
@@ -1551,12 +1585,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       </div>
                     )}
                   </div>
-                </details>
+                  </CantoCollapsiblePanel>
+                </Collapsible.Root>
               )}
-            </div>
           </div>
-        )}
-      </div>
+        </Tabs.Panel>
+      </Tabs.Root>
     </section>
   );
 };

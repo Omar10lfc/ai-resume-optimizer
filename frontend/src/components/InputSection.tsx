@@ -230,8 +230,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
       )}
 
       {jobMeta && (
-        <div className="mb-3 px-3 py-2.5 rounded-lg2 bg-accent-tint border border-accent/25 animate-in">
-          <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="mb-3 rounded-lg2 bg-surface border border-line overflow-hidden animate-in">
+          <div className="px-3 py-1.5 bg-accent-tint border-b border-accent/20 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-2xs font-semibold text-accent min-w-0">
               <Briefcase weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">
@@ -250,7 +250,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
               <X weight="bold" className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="min-w-0">
               <label htmlFor="clipped-job-title" className="field-label">
                 Job title

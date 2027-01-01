@@ -306,6 +306,18 @@
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+@keyframes spring-check-pop {
+  from { opacity: 0; transform: scale(0.84); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes spring-check-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes score-bar-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(var(--score-scale, 1)); }
+}
 
 .animate-in {
   animation: fade-slide-in var(--dur-slow) var(--ease-out) both;
@@ -729,6 +741,21 @@
     overflow: hidden;
     min-height: 0;
   }
+
+  .spring-check-ring {
+    transform-origin: center;
+    animation: spring-check-pop 220ms var(--ease-out) both;
+  }
+
+  .spring-check-tick {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: spring-check-draw 260ms var(--ease-out) 60ms both;
+  }
+
+  .score-bar-animate {
+    animation: score-bar-fill 420ms var(--ease-out) backwards;
+  }
 }
 
 /* Selective reduced motion: drop spatial/scale/shimmer/stagger motion while
@@ -792,6 +819,19 @@
 
   .base-collapsible-panel {
     transition: opacity 160ms ease;
+  }
+
+  .spring-check-ring,
+  .spring-check-tick {
+    animation: none;
+  }
+
+  .spring-check-tick {
+    stroke-dashoffset: 0;
+  }
+
+  .score-bar-animate {
+    animation: none;
   }
 
   .toast-item[data-leaving="true"],

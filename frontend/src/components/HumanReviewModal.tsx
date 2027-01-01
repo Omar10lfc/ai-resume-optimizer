@@ -25,6 +25,8 @@ import {
   type VaultDraft,
 } from "../lib/gaps";
 import { classifyReviewNotes, matchVaultGaps } from "../api";
+import { CantoSwitch } from "./ui/CantoPrimitives";
+import { SpringCheck } from "./ui/SpringCheck";
 import type {
   ClassifiedNoteLine,
   GapImportance,
@@ -139,6 +141,12 @@ export const VaultMatchStrip: React.FC<VaultMatchStripProps> = ({
                       <span className="text-xs font-medium text-ink [overflow-wrap:anywhere]">
                         {hit.item.title}
                       </span>
+                      {isSelected && (
+                        <span className="inline-flex items-center gap-1 text-2xs font-medium text-ok shrink-0">
+                          <SpringCheck className="w-3.5 h-3.5 shrink-0" />
+                          Attached
+                        </span>
+                      )}
                       {!isSelected && budgetBlocked && (
                         <span className="text-2xs font-medium text-warn">
                           Context budget full
@@ -990,13 +998,10 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
       {defaultDraft && (
         <div className="mt-4 p-3 rounded-md2 bg-inset border border-line space-y-3">
           <label className="flex items-center gap-2 min-h-6 py-0.5 text-xs font-medium text-ink cursor-pointer select-none">
-            <input
-              type="checkbox"
-              className="shrink-0 accent-[var(--accent)]"
+            <CantoSwitch
               checked={saveToVault}
               disabled={isProcessing}
-              onChange={(e) => {
-                const checked = e.target.checked;
+              onCheckedChange={(checked) => {
                 setSaveToVault(checked);
                 if (!checked) {
                   setVaultTitleOverride(null);
@@ -1007,7 +1012,7 @@ export const HumanReviewModal: React.FC<HumanReviewModalProps> = ({
             <span>Save new story to my Vault</span>
           </label>
           {saveToVault && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pl-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pl-12">
               <div>
                 <label htmlFor="vault-draft-title" className="field-label">
                   Story title

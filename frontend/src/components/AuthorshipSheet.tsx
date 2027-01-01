@@ -15,6 +15,8 @@ export interface AuthorshipSheetProps {
   result: OptimizationResult;
   resumeHtmlUrl?: string | null;
   useAuthFetch?: boolean;
+  /** Optional inline before/after diff panel rendered when the user switches to Diff mode. */
+  diffPanel?: React.ReactNode;
 }
 
 function renderInlineContent(
@@ -93,10 +95,13 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
   result,
   resumeHtmlUrl = null,
   useAuthFetch = false,
+  diffPanel = null,
 }) => {
   const baseId = useId();
   const sessionKey = result.session || "__default__";
-  const [viewModeBySession, setViewModeBySession] = useState<Record<string, "sheet" | "preview">>({});
+  const [viewModeBySession, setViewModeBySession] = useState<
+    Record<string, "sheet" | "diff" | "preview">
+  >({});
   const [openBulletsBySession, setOpenBulletsBySession] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -114,7 +119,10 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
 
   const viewMode = viewModeBySession[sessionKey] ?? "sheet";
   const previewUrl = resumeHtmlUrl && resumeHtmlUrl.trim() ? resumeHtmlUrl.trim() : null;
+  const hasDiff = Boolean(diffPanel);
   const showingPreview = viewMode === "preview" && Boolean(previewUrl);
+  const showingDiff = viewMode === "diff" && hasDiff;
+  const showModeToggle = Boolean(previewUrl || hasDiff);
 
   const activeAuthPreviewUrl =
     previewUrl && authPreview?.src === previewUrl ? authPreview.blobUrl : null;
@@ -186,20 +194,22 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
 
   return (
     <article className="bg-surface border border-line rounded-lg2 p-5 sm:p-8 font-sans">
-      <div className="max-w-[65ch] mx-auto">
+      <div className={showingDiff ? "w-full mx-auto" : "max-w-[65ch] mx-auto"}>
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-line">
           <p className="text-[13px] text-ink-3 leading-snug">
             {showingPreview
               ? "Print preview matching your exported PDF"
-              : hasAnnotations
-                ? "Click any marked bullet to see its origin and interview talking point"
-                : "Tailored resume text"}
+              : showingDiff
+                ? "Before and after comparison against your original resume"
+                : hasAnnotations
+                  ? "Click any marked bullet to see its origin and interview talking point"
+                  : "Tailored resume text"}
           </p>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {previewUrl && (
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+            {showModeToggle && (
               <div
-                className="inline-flex items-center gap-0.5 p-0.5 rounded-sm2 bg-inset border border-line"
+                className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-sm2 bg-inset border border-line max-w-full"
                 role="group"
                 aria-label="Resume view mode"
               >
@@ -208,33 +218,51 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
                   onClick={() =>
                     setViewModeBySession((prev) => ({ ...prev, [sessionKey]: "sheet" }))
                   }
-                  aria-pressed={!showingPreview}
+                  aria-pressed={!showingPreview && !showingDiff}
                   className={`min-h-8 px-2.5 py-1 inline-flex items-center rounded-sm text-[13px] font-medium transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer ${
-                    !showingPreview
+                    !showingPreview && !showingDiff
                       ? "bg-raised text-ink shadow-card"
                       : "text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
                   }`}
                 >
                   Sheet
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setViewModeBySession((prev) => ({ ...prev, [sessionKey]: "preview" }))
-                  }
-                  aria-pressed={showingPreview}
-                  className={`min-h-8 px-2.5 py-1 inline-flex items-center rounded-sm text-[13px] font-medium transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer ${
-                    showingPreview
-                      ? "bg-raised text-ink shadow-card"
-                      : "text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
-                  }`}
-                >
-                  Print preview
-                </button>
+                {hasDiff && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setViewModeBySession((prev) => ({ ...prev, [sessionKey]: "diff" }))
+                    }
+                    aria-pressed={showingDiff}
+                    className={`min-h-8 px-2.5 py-1 inline-flex items-center rounded-sm text-[13px] font-medium transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer ${
+                      showingDiff
+                        ? "bg-raised text-ink shadow-card"
+                        : "text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                    }`}
+                  >
+                    Authorship diff
+                  </button>
+                )}
+                {previewUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setViewModeBySession((prev) => ({ ...prev, [sessionKey]: "preview" }))
+                    }
+                    aria-pressed={showingPreview}
+                    className={`min-h-8 px-2.5 py-1 inline-flex items-center rounded-sm text-[13px] font-medium transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer ${
+                      showingPreview
+                        ? "bg-raised text-ink shadow-card"
+                        : "text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                    }`}
+                  >
+                    Print preview
+                  </button>
+                )}
               </div>
             )}
 
-            {!showingPreview && (
+            {!showingPreview && !showingDiff && (
               <button
                 type="button"
                 onClick={handleCopyResume}
@@ -256,7 +284,9 @@ export const AuthorshipSheet: React.FC<AuthorshipSheetProps> = ({
           </div>
         </div>
 
-        {showingPreview ? (
+        {showingDiff ? (
+          <div className="pt-1">{diffPanel}</div>
+        ) : showingPreview ? (
           useAuthFetch && activePreviewError ? (
             <p role="alert" className="text-[13px] text-danger py-6 [overflow-wrap:anywhere]">
               {activePreviewError}
