@@ -60,6 +60,8 @@ flagged/
 .agents/
 .claude/
 skills-lock.json
+AGENTS.md
+DESIGN.md
 
 # Internal scratch plans & diagram utility
 IMPLEMENTATION_PLAN.md
