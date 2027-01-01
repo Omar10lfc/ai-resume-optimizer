@@ -1564,9 +1564,12 @@ test("InterviewPocketModal SSR handles null, rich runs, Section 6 fallback, plai
     assert.equal(pocketSrc.includes("transition-all"), false);
     assert.equal(pocketSrc.includes("ease-in"), false);
     assert.equal(pocketSrc.includes("scale(0)"), false);
-    assert.ok(pocketSrc.includes("useFocusTrap"));
-    assert.ok(pocketSrc.includes("modal-backdrop"));
-    assert.ok(pocketSrc.includes("modal-panel"));
+    assert.ok(pocketSrc.includes("CantoDialog"));
+    assert.ok(pocketSrc.includes("@base-ui/react/collapsible"));
+    assert.ok(pocketSrc.includes("CantoCollapsiblePanel"));
+    assert.ok(pocketSrc.includes("grid-cols-[88px_1fr]"));
+    assert.equal(pocketSrc.includes("useFocusTrap"), false);
+    assert.equal(pocketSrc.includes("useModalClose"), false);
     assertCleanProse(pocketSrc, "InterviewPocketModal.tsx");
   } finally {
     await vite.close();
@@ -1749,10 +1752,11 @@ test("InterviewPocketModal handles inline Section 4 pitch, ### subheadings, colo
     assert.ok(html.includes("Migrated 12M billing rows"));
     assert.ok(html.includes("Backfilled in small batches and kept p95 flat."));
 
-    // Sibling scrim & dark-mode-safe bg-black/50 (not bg-ink/45, and .modal-backdrop closes before .modal-panel).
-    assert.ok(html.includes("bg-black/50"));
+    // Sibling theme-aware Base UI backdrop & dialog popup.
+    assert.ok(html.includes('role="dialog"'));
+    assert.ok(html.includes('aria-modal="true"'));
     assert.equal(html.includes("bg-ink/45"), false);
-    assert.match(html, /class="modal-backdrop[^"]*"[^>]*><\/div><div[^>]*class="modal-panel/);
+    assert.match(html, /class="base-backdrop[^"]*"[^>]*><\/div><div[^>]*class="base-dialog-popup/);
 
     const pocketSrc = fs.readFileSync(
       path.resolve("src/components/InterviewPocketModal.tsx"),
@@ -1760,8 +1764,8 @@ test("InterviewPocketModal handles inline Section 4 pitch, ### subheadings, colo
     );
     assert.equal(pocketSrc.includes("latestRun!"), false);
     assert.equal(pocketSrc.includes("bg-ink/45"), false);
-    assert.ok(pocketSrc.includes("bg-black/50"));
-    assert.ok(pocketSrc.includes("relative z-10"));
+    assert.ok(pocketSrc.includes("CantoDialog"));
+    assert.ok(pocketSrc.includes("CantoCollapsiblePanel"));
   } finally {
     await vite.close();
   }

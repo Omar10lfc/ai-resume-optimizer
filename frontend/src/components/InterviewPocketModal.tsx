@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useId,
   useMemo,
@@ -6,7 +7,8 @@ import {
   useState,
   type FC,
 } from "react";
-import { Check, Copy, WarningCircle, X } from "@phosphor-icons/react";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { CaretRight, Check, Copy, WarningCircle, X } from "@phosphor-icons/react";
 import { updateApplication } from "../api";
 import {
   parseStarStoryBank,
@@ -14,9 +16,8 @@ import {
   type StarStory,
 } from "../lib/authorship";
 import { clampPercent, formatInt, formatTimestamp, isValidTimestamp } from "../lib/format";
-import { useFocusTrap } from "../lib/useFocusTrap";
-import { useModalClose } from "../lib/useModalClose";
 import type { ApplicationDetail, BulletTalkingPoint } from "../types";
+import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
 export interface InterviewPocketModalProps {
   app: ApplicationDetail | null;
@@ -272,7 +273,6 @@ const InterviewPocketDialog: FC<{
   const [valuesError, setValuesError] = useState<string | null>(null);
   const [valuesSavedMsg, setValuesSavedMsg] = useState<string | null>(null);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const unmountedRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -284,10 +284,6 @@ const InterviewPocketDialog: FC<{
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
-
-  const { leaving, requestClose } = useModalClose(onClose);
-
-  useFocusTrap(true, dialogRef, requestClose, closeBtnRef);
 
   const latestRun = useMemo(
     () => app.runs.find((r) => r.result !== null && r.result !== undefined) ?? app.runs[0] ?? null,
@@ -373,22 +369,15 @@ const InterviewPocketDialog: FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
-      <div
-        aria-hidden="true"
-        onClick={requestClose}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm"
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-panel relative z-10 max-w-2xl w-full max-h-[85dvh] flex flex-col bg-surface border border-line rounded-lg2 shadow-pop overflow-hidden"
-      >
+    <CantoDialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      ariaLabelledBy={titleId}
+      initialFocus={closeBtnRef}
+      popupClassName="p-0 max-w-2xl w-[min(100vw-1.5rem,42rem)] max-h-[85dvh] flex flex-col overflow-hidden"
+    >
         <header className="shrink-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-line bg-surface">
           <div className="min-w-0 space-y-1">
             <h2
@@ -410,7 +399,7 @@ const InterviewPocketDialog: FC<{
           <button
             ref={closeBtnRef}
             type="button"
-            onClick={requestClose}
+            onClick={onClose}
             aria-label="Close interview pocket card"
             className="w-9 h-9 shrink-0 flex items-center justify-center rounded-sm2 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer"
           >
@@ -423,23 +412,28 @@ const InterviewPocketDialog: FC<{
             In the room: rephrase the question aloud first, anchor every result in a real number, and tie back to one company value.
           </p>
 
-          <section className="rounded-md2 border border-line bg-inset p-3.5 space-y-2.5">
-            <button
-              type="button"
-              aria-expanded={valuesOpen}
-              aria-controls={`${valuesId}-panel`}
-              onClick={() => setValuesOpen((open) => !open)}
-              className="w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-semibold text-ink cursor-pointer"
-            >
-              <span>Company values &amp; culture notes</span>
+          <Collapsible.Root
+            open={valuesOpen}
+            onOpenChange={setValuesOpen}
+            className="rounded-md2 border border-line bg-inset px-3.5 py-2.5"
+          >
+            <Collapsible.Trigger className="group w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-semibold text-ink cursor-pointer">
+              <span className="inline-flex items-center gap-1.5">
+                <CaretRight
+                  weight="bold"
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
+                />
+                <span>Company values &amp; culture notes</span>
+              </span>
               <span className="text-ink-3 font-normal">
                 {savedValues.trim() ? "Saved" : valuesOpen ? "Hide" : "Optional"}
               </span>
-            </button>
-            {valuesOpen && (
-              <div id={`${valuesId}-panel`} className="space-y-2.5 pt-2 border-t border-line">
+            </Collapsible.Trigger>
+            <CantoCollapsiblePanel id={`${valuesId}-panel`}>
+              <div className="space-y-2.5 pt-2.5 mt-2 border-t border-line">
                 <div className="flex items-baseline justify-between gap-2">
-                  <label htmlFor={valuesId} className="text-[13px] text-ink-2">
+                  <label htmlFor={valuesId} className="text-[13px] font-medium text-ink-2">
                     Paste this company&apos;s published values or team principles
                   </label>
                   <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
@@ -484,8 +478,8 @@ const InterviewPocketDialog: FC<{
                   </p>
                 )}
               </div>
-            )}
-          </section>
+            </CantoCollapsiblePanel>
+          </Collapsible.Root>
 
           {!hasContent ? (
             <div className="py-6 space-y-2 max-w-[65ch]">
@@ -546,7 +540,7 @@ const InterviewPocketDialog: FC<{
                   </h3>
                   <div className="divide-y divide-line">
                     {content.stories.map((story, idx) => (
-                      <div key={`story-${idx}`} className="py-3.5 first:pt-0 last:pb-0 space-y-2 max-w-[65ch]">
+                      <div key={`story-${idx}`} className="py-5 first:pt-0 last:pb-0 space-y-2.5 max-w-[65ch]">
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
                           <h4 className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
                             {story.title}
@@ -557,8 +551,8 @@ const InterviewPocketDialog: FC<{
                             </span>
                           )}
                         </div>
-                        <dl className="space-y-1.5 text-[13px] leading-relaxed">
-                          {(
+                        {(() => {
+                          const labeledRows = (
                             [
                               ["S", story.situation, "neutral"],
                               ["T", story.task, "neutral"],
@@ -567,36 +561,47 @@ const InterviewPocketDialog: FC<{
                               ["Reflection", story.reflection, "neutral"],
                               ["Link back", story.linkBack, "accent"],
                             ] as const
-                          ).map(([label, value, tone]) =>
-                            value ? (
-                              <div key={label} className="flex gap-2">
-                                <dt
-                                  className={`font-semibold shrink-0 ${
-                                    tone === "ok"
-                                      ? "text-ok"
-                                      : tone === "accent"
-                                        ? "text-accent"
-                                        : "text-ink-2"
-                                  }`}
-                                >
-                                  {label}
-                                </dt>
-                                <dd
-                                  className={`${
-                                    tone === "ok" || tone === "accent" ? "text-ink" : "text-ink-2"
-                                  } [overflow-wrap:anywhere]`}
-                                >
-                                  {value}
-                                </dd>
-                              </div>
-                            ) : null,
-                          )}
-                          {story.extraNotes.map((note, noteIdx) => (
-                            <div key={`extra-${noteIdx}`} className="text-ink-2 [overflow-wrap:anywhere]">
-                              {note}
-                            </div>
-                          ))}
-                        </dl>
+                          ).filter(([, value]) => Boolean(value));
+                          return (
+                            <>
+                              {labeledRows.length > 0 && (
+                                <dl className="grid grid-cols-[88px_1fr] gap-x-3 gap-y-2 text-[13px] leading-relaxed">
+                                  {labeledRows.map(([label, value, tone]) => (
+                                    <Fragment key={label}>
+                                      <dt
+                                        className={`font-semibold ${
+                                          tone === "ok"
+                                            ? "text-ok"
+                                            : tone === "accent"
+                                              ? "text-accent"
+                                              : "text-ink-2"
+                                        }`}
+                                      >
+                                        {label}
+                                      </dt>
+                                      <dd
+                                        className={`min-w-0 ${
+                                          tone === "ok" || tone === "accent" ? "text-ink" : "text-ink-2"
+                                        } [overflow-wrap:anywhere]`}
+                                      >
+                                        {value}
+                                      </dd>
+                                    </Fragment>
+                                  ))}
+                                </dl>
+                              )}
+                              {story.extraNotes.length > 0 && (
+                                <div className="space-y-1 text-[13px] leading-relaxed text-ink-2">
+                                  {story.extraNotes.map((note, noteIdx) => (
+                                    <p key={`extra-${noteIdx}`} className="[overflow-wrap:anywhere]">
+                                      {note}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>
@@ -655,7 +660,7 @@ const InterviewPocketDialog: FC<{
             )}
           </div>
           <div className="flex items-center gap-2 ml-auto">
-            <button type="button" onClick={requestClose} className="btn btn-ghost btn-sm min-h-9">
+            <button type="button" onClick={onClose} className="btn btn-ghost btn-sm min-h-9">
               Close
             </button>
             {hasContent && (
@@ -679,8 +684,7 @@ const InterviewPocketDialog: FC<{
             )}
           </div>
         </footer>
-      </div>
-    </div>
+    </CantoDialog>
   );
 };
 
