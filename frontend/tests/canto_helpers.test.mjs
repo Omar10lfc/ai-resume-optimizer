@@ -3898,3 +3898,71 @@ test("Task UI-1 index.css Base UI primitives use semantic tokens only and avoid 
   assert.equal(/transition:[^;]*\bheight\b/.test(block), false, "Avoid animating raw height");
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block), false, "Base UI block must not hardcode hex colors");
 });
+
+test("Task UI-2 Header migrates workspace tabs and lazy ThemeMenuPopover to Base UI subpaths", async () => {
+  const headerSrc = fs.readFileSync(
+    new URL("../src/components/Header.tsx", import.meta.url),
+    "utf8",
+  );
+  const popoverSrc = fs.readFileSync(
+    new URL("../src/components/ThemeMenuPopover.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(headerSrc.includes("@base-ui/react/tabs"));
+  assert.ok(headerSrc.includes("activateOnFocus"));
+  assert.equal(headerSrc.includes("@base-ui/react/popover"), false);
+  assert.equal(headerSrc.includes('from "@base-ui/react"'), false);
+  assert.ok(headerSrc.includes("Tabs.Indicator"));
+  assert.ok(headerSrc.includes("w-(--active-tab-width)"));
+  assert.ok(headerSrc.includes("translate-x-(--active-tab-left)"));
+  assert.ok(headerSrc.includes("./ThemeMenuPopover"));
+  assert.ok(headerSrc.includes("aria-expanded={themeOpen}"));
+  assert.equal(headerSrc.includes("closeTimerRef"), false);
+  assert.equal(headerSrc.includes('addEventListener("pointerdown"'), false);
+  assert.equal(headerSrc.includes("focus:outline-none"), false);
+
+  assert.ok(popoverSrc.includes("@base-ui/react/popover"));
+  assert.equal(popoverSrc.includes('from "@base-ui/react"'), false);
+  assert.ok(popoverSrc.includes("CantoPopoverPopup"));
+  assert.ok(popoverSrc.includes('align="end"'));
+  assert.ok(popoverSrc.includes("collisionPadding={8}"));
+  assert.ok(popoverSrc.includes('role="radiogroup"'));
+  assert.ok(popoverSrc.includes("tabIndex={isChecked ? 0 : -1}"));
+  assert.ok(popoverSrc.includes("initialFocus={resolveInitialFocus}"));
+  assert.ok(popoverSrc.includes("handleTriggerKeyDown"));
+  assert.equal(popoverSrc.includes("focus:outline-none"), false);
+
+  const cssSrc = fs.readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.ok(cssSrc.includes("/* Base UI overlay and control primitives"));
+  assert.match(cssSrc, /@layer components\s*\{\s*\.base-backdrop/);
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const mod = await vite.ssrLoadModule("/src/components/Header.tsx");
+    const html = renderToStaticMarkup(
+      React.createElement(mod.Header, {
+        activeSpace: "journey",
+        isProcessing: false,
+        journeyCount: 7,
+        vaultCount: 4,
+      }),
+    );
+    assert.ok(html.includes('role="tablist"'));
+    assert.ok(html.includes('id="space-tab-craft"'));
+    assert.ok(html.includes('id="space-tab-journey"'));
+    assert.ok(html.includes('id="space-tab-vault"'));
+    assert.ok(html.includes('aria-controls="workspace-tabpanel"'));
+    assert.ok(html.includes('id="theme-menu-trigger"'));
+    assert.ok(html.includes('data-testid="resolved-theme"'));
+    assert.ok(html.includes("tabular-nums"));
+    assert.ok(html.includes(">7<"));
+    assert.ok(html.includes(">4<"));
+  } finally {
+    await vite.close();
+  }
+});
