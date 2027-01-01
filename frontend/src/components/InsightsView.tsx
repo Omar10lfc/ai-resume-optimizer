@@ -117,7 +117,7 @@ export const InsightsView: FC<InsightsViewProps> = ({
           delta: formatDeltaText(data.totals.deltas.median_ats_score, " pts"),
         },
         {
-          label: "Vault & brag wins",
+          label: "Career log & Vault",
           value: formatInt(data.totals.brag_entries),
           delta: formatDeltaText(data.totals.deltas.brag_entries),
         },
@@ -126,7 +126,7 @@ export const InsightsView: FC<InsightsViewProps> = ({
 
   const lensRows = data
     ? [
-        { key: "brag", label: "Brag log", count: data.vault_by_lens.brag, colorVar: "var(--accent)" },
+        { key: "brag", label: "Career log", count: data.vault_by_lens.brag, colorVar: "var(--accent)" },
         { key: "success", label: "Success", count: data.vault_by_lens.success, colorVar: "var(--ok)" },
         { key: "leadership", label: "Leadership", count: data.vault_by_lens.leadership, colorVar: "var(--gold)" },
         { key: "failure", label: "Failure & lessons", count: data.vault_by_lens.failure, colorVar: "var(--info)" },
@@ -329,7 +329,7 @@ export const InsightsView: FC<InsightsViewProps> = ({
               <div className="space-y-3">
                 <div className="space-y-0.5">
                   <h2 id="insights-vault-heading" className="font-serif text-[18px] font-semibold text-ink">
-                    Brag log &amp; Vault stories
+                    Career log &amp; Vault stories
                   </h2>
                   <p className="text-[13px] text-ink-3">
                     Captured wins grouped by interview lens in this period.

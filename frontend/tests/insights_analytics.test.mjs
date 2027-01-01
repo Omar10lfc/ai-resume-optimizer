@@ -258,6 +258,8 @@ test("CareerCharts and InsightsView SSR enforce SVG accessibility, semantic toke
       }),
     );
     assert.match(populatedHtml, /<h1[^>]*>Career insights<\/h1>/);
+    assert.ok(populatedHtml.includes("Career log"));
+    assert.equal(/brag/i.test(populatedHtml), false, "UI copy should use Career log instead of Brag");
     assert.ok(populatedHtml.includes("Prepare review packet"));
     assert.ok(populatedHtml.includes("Open question bank"));
     for (const label of ["30d", "90d", "6m", "1y", "All", "Week", "Month", "Quarter", "Year"]) {
