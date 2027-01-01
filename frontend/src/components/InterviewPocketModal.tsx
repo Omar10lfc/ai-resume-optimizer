@@ -8,15 +8,27 @@ import {
   type FC,
 } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
+import { Tabs } from "@base-ui/react/tabs";
 import { CaretRight, Check, Copy, WarningCircle, X } from "@phosphor-icons/react";
-import { updateApplication } from "../api";
+import { fetchVaultItems, updateApplication } from "../api";
 import {
   parseStarStoryBank,
   stripInlineFormatting,
   type StarStory,
 } from "../lib/authorship";
 import { clampPercent, formatInt, formatTimestamp, isValidTimestamp } from "../lib/format";
-import type { ApplicationDetail, BulletTalkingPoint } from "../types";
+import {
+  INTERVIEW_ROUND_TABS,
+  ROUND_FOCUS_GUIDES,
+  buildCurveballAnchors,
+  buildTwoWayQuestions,
+  getRoundVisibility,
+  prioritizeStoriesForRound,
+  type CurveballAnchor,
+  type InterviewRound,
+  type TwoWayQuestion,
+} from "../lib/interviewPocket";
+import type { ApplicationDetail, BulletTalkingPoint, ProofItem } from "../types";
 import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
 export interface InterviewPocketModalProps {
@@ -188,30 +200,47 @@ function buildPocketContent(
   return { pitch, stories, talkingPoints, whyAnswers, plainNotes };
 }
 
-function formatCopyPayload(
-  roleTitle: string,
-  content: PocketContent,
-  companyValues = "",
-): string {
-  const sections: string[] = [roleTitle];
+function formatCopyPayload(options: {
+  roleTitle: string;
+  round: InterviewRound;
+  content: PocketContent;
+  visibleStories: StarStory[];
+  companyValues: string;
+  twoWayQuestions: TwoWayQuestion[];
+  askedQuestionIds: ReadonlySet<string>;
+  curveballs: CurveballAnchor[];
+}): string {
+  const {
+    roleTitle,
+    round,
+    content,
+    visibleStories,
+    companyValues,
+    twoWayQuestions,
+    askedQuestionIds,
+    curveballs,
+  } = options;
+  const visibility = getRoundVisibility(round);
+  const roundLabel = ROUND_FOCUS_GUIDES[round].label;
+  const sections: string[] = [`${roleTitle} (${roundLabel})`];
 
   if (companyValues.trim()) {
     sections.push(`Company values & culture notes\n${companyValues.trim()}`);
   }
 
-  if (content.pitch) {
+  if (visibility.showPitch && content.pitch) {
     sections.push(`60-90s Tell me about yourself pitch\n${content.pitch}`);
   }
 
-  if (content.whyAnswers.length > 0) {
+  if (visibility.showWhy && content.whyAnswers.length > 0) {
     const whyText = content.whyAnswers
       .map((item) => `- ${item.question}: ${item.answer}`)
       .join("\n");
     sections.push(`Why this company & role?\n${whyText}`);
   }
 
-  if (content.stories.length > 0) {
-    const storyText = content.stories
+  if (visibility.showStories && visibleStories.length > 0) {
+    const storyText = visibleStories
       .map((story) => {
         const lines = [story.useFor ? `${story.title} (Use for: ${story.useFor})` : story.title];
         if (story.situation) lines.push(`S: ${story.situation}`);
@@ -227,11 +256,28 @@ function formatCopyPayload(
     sections.push(`STAR Story Bank\n${storyText}`);
   }
 
-  if (content.talkingPoints.length > 0) {
+  if (visibility.showTalkingPoints && content.talkingPoints.length > 0) {
     const tpText = content.talkingPoints
       .map((tp) => `- ${tp.bullet_excerpt}: ${tp.talking_point}`)
       .join("\n");
     sections.push(`Bullet talking points\n${tpText}`);
+  }
+
+  if (visibility.showTwoWay && twoWayQuestions.length > 0) {
+    const qText = twoWayQuestions
+      .map((q) => `- [${askedQuestionIds.has(q.id) ? "x" : " "}] ${q.question}`)
+      .join("\n");
+    sections.push(`Questions to ask them\n${qText}`);
+  }
+
+  if (visibility.showCurveballs && curveballs.length > 0) {
+    const cText = curveballs
+      .map(
+        (c) =>
+          `- ${c.prompt}\n  Honest boundary: ${c.honestBoundary}\n  Closest real proof: ${c.proofTitle} (${c.proofSnippet})`,
+      )
+      .join("\n\n");
+    sections.push(`Curveball recovery anchors\n${cText}`);
   }
 
   if (content.plainNotes.length > 0) {
@@ -264,6 +310,9 @@ const InterviewPocketDialog: FC<{
 }> = ({ app, onClose, onApplicationUpdated }) => {
   const titleId = useId();
   const valuesId = useId();
+  const [selectedRound, setSelectedRound] = useState<InterviewRound>("all");
+  const [askedIds, setAskedIds] = useState<Set<string>>(() => new Set());
+  const [vaultItems, setVaultItems] = useState<ProofItem[]>([]);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [valuesOpen, setValuesOpen] = useState(Boolean((app.company_values ?? "").trim()));
@@ -285,6 +334,23 @@ const InterviewPocketDialog: FC<{
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof fetchVaultItems !== "function") return;
+    void fetchVaultItems()
+      .then((items) => {
+        if (!cancelled && Array.isArray(items)) {
+          setVaultItems(items);
+        }
+      })
+      .catch(() => {
+        // Offline or disabled store: keep empty fallback without disrupting the card.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const latestRun = useMemo(
     () => app.runs.find((r) => r.result !== null && r.result !== undefined) ?? app.runs[0] ?? null,
     [app.runs],
@@ -298,7 +364,7 @@ const InterviewPocketDialog: FC<{
     [result?.interview_questions, result?.bullet_talking_points],
   );
 
-  const hasContent = Boolean(
+  const hasCraftedNotes = Boolean(
     content.pitch ||
       content.whyAnswers.length > 0 ||
       content.stories.length > 0 ||
@@ -306,7 +372,58 @@ const InterviewPocketDialog: FC<{
       content.plainNotes.length > 0,
   );
 
+  const visibility = getRoundVisibility(selectedRound);
+  const roundGuide = ROUND_FOCUS_GUIDES[selectedRound];
+
+  const prioritizedStories = useMemo(
+    () => prioritizeStoriesForRound(content.stories, selectedRound),
+    [content.stories, selectedRound],
+  );
+
+  const visibleStories = useMemo(() => {
+    if (!visibility.showStories) return [];
+    if (visibility.storyLimit === null) return prioritizedStories;
+    return prioritizedStories.slice(0, visibility.storyLimit);
+  }, [prioritizedStories, visibility.showStories, visibility.storyLimit]);
+
+  const twoWayQuestions = useMemo(
+    () =>
+      buildTwoWayQuestions({
+        round: selectedRound,
+        jobText: app.job_text,
+        companyValues: savedValues,
+        unfilledGaps: result?.unfilled_gaps,
+        requirementMatches: result?.requirement_matches,
+      }),
+    [selectedRound, app.job_text, savedValues, result?.unfilled_gaps, result?.requirement_matches],
+  );
+
+  const curveballs = useMemo(
+    () =>
+      buildCurveballAnchors({
+        unfilledGaps: result?.unfilled_gaps,
+        requirementMatches: result?.requirement_matches,
+        stories: content.stories,
+        vaultItems,
+      }),
+    [result?.unfilled_gaps, result?.requirement_matches, content.stories, vaultItems],
+  );
+
+  const hasJdOrValues = Boolean(app.job_text?.trim() || savedValues.trim());
+  const showTwoWaySection = visibility.showTwoWay && (hasCraftedNotes || hasJdOrValues);
+  const showCurveballSection = visibility.showCurveballs && (hasCraftedNotes || vaultItems.length > 0);
+  const canCopy = hasCraftedNotes;
+  const askedVisibleCount = twoWayQuestions.filter((q) => askedIds.has(q.id)).length;
   const valuesDirty = draftValues.trim() !== savedValues.trim();
+
+  const toggleAsked = (questionId: string) => {
+    setAskedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(questionId)) next.delete(questionId);
+      else next.add(questionId);
+      return next;
+    });
+  };
 
   const handleSaveValues = async () => {
     if (savingValues) return;
@@ -342,14 +459,25 @@ const InterviewPocketDialog: FC<{
     latestRun && isValidTimestamp(latestRun.created_at) ? latestRun.created_at : null;
 
   const handleCopy = async () => {
-    if (!hasContent) return;
+    if (!canCopy) return;
     setCopyError(null);
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
       setCopyError("Clipboard access is unavailable in this browser view.");
       return;
     }
     try {
-      await navigator.clipboard.writeText(formatCopyPayload(roleTitle, content, savedValues));
+      await navigator.clipboard.writeText(
+        formatCopyPayload({
+          roleTitle,
+          round: selectedRound,
+          content,
+          visibleStories,
+          companyValues: savedValues,
+          twoWayQuestions,
+          askedQuestionIds: askedIds,
+          curveballs,
+        }),
+      );
       if (unmountedRef.current) return;
       setCopied(true);
       if (copyTimerRef.current !== null) {
@@ -378,312 +506,400 @@ const InterviewPocketDialog: FC<{
       initialFocus={closeBtnRef}
       popupClassName="p-0 max-w-2xl w-[min(100vw-1.5rem,42rem)] max-h-[85dvh] flex flex-col overflow-hidden"
     >
-        <header className="shrink-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-line bg-surface">
-          <div className="min-w-0 space-y-1">
-            <h2
-              id={titleId}
-              className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]"
-            >
-              {roleTitle}
-            </h2>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-3">
-              <span>Interview pocket card</span>
-              {runTimestamp !== null && (
-                <span className="tabular-nums">Tailored {formatTimestamp(runTimestamp)}</span>
-              )}
-              {runScore !== null && (
-                <span className="tabular-nums">Fit {runScore}/100</span>
-              )}
-            </div>
+      <header className="shrink-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-line bg-surface">
+        <div className="min-w-0 space-y-1">
+          <h2
+            id={titleId}
+            className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]"
+          >
+            {roleTitle}
+          </h2>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-3">
+            <span>Interview pocket card</span>
+            {runTimestamp !== null && (
+              <span className="tabular-nums">Tailored {formatTimestamp(runTimestamp)}</span>
+            )}
+            {runScore !== null && (
+              <span className="tabular-nums">Fit {runScore}/100</span>
+            )}
           </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Close interview pocket card"
-            className="w-9 h-9 shrink-0 flex items-center justify-center rounded-sm2 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer"
+        </div>
+        <button
+          ref={closeBtnRef}
+          type="button"
+          onClick={onClose}
+          aria-label="Close interview pocket card"
+          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-sm2 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer"
+        >
+          <X weight="bold" className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </header>
+
+      <Tabs.Root
+        value={selectedRound}
+        onValueChange={(val) => setSelectedRound(val as InterviewRound)}
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+      >
+        <div className="shrink-0 px-5 py-3 border-b border-line bg-surface">
+          <Tabs.List
+            aria-label="Interview round focus"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            <X weight="bold" className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </header>
-
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-5 space-y-6">
-          <p className="rounded-md2 bg-inset border border-line px-3.5 py-2.5 text-[13px] text-ink-2 leading-relaxed max-w-[65ch]">
-            In the room: rephrase the question aloud first, anchor every result in a real number, and tie back to one company value.
-          </p>
-
-          <Collapsible.Root
-            open={valuesOpen}
-            onOpenChange={setValuesOpen}
-            className="rounded-md2 border border-line bg-inset px-3.5 py-2.5"
-          >
-            <Collapsible.Trigger className="group w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-semibold text-ink cursor-pointer">
-              <span className="inline-flex items-center gap-1.5">
-                <CaretRight
-                  weight="bold"
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
-                />
-                <span>Company values &amp; culture notes</span>
-              </span>
-              <span className="text-ink-3 font-normal">
-                {savedValues.trim() ? "Saved" : valuesOpen ? "Hide" : "Optional"}
-              </span>
-            </Collapsible.Trigger>
-            <CantoCollapsiblePanel id={`${valuesId}-panel`}>
-              <div className="space-y-2.5 pt-2.5 mt-2 border-t border-line">
-                <div className="flex items-baseline justify-between gap-2">
-                  <label htmlFor={valuesId} className="text-[13px] font-medium text-ink-2">
-                    Paste this company&apos;s published values or team principles
-                  </label>
-                  <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
-                    {formatInt(draftValues.length)} / {formatInt(COMPANY_VALUES_MAX)}
-                  </span>
-                </div>
-                <textarea
-                  id={valuesId}
-                  rows={3}
-                  maxLength={COMPANY_VALUES_MAX}
-                  disabled={savingValues}
-                  value={draftValues}
-                  onChange={(e) => {
-                    setDraftValues(e.target.value);
-                    if (valuesSavedMsg) setValuesSavedMsg(null);
-                    if (valuesError) setValuesError(null);
-                  }}
-                  placeholder="e.g., Ownership, customer focus, low ego, bias to ship small"
-                  className="input leading-relaxed"
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={savingValues || !valuesDirty}
-                    onClick={() => void handleSaveValues()}
-                    className="btn btn-secondary btn-sm min-h-9"
-                  >
-                    {savingValues ? "Saving..." : "Save values"}
-                  </button>
-                  <span className="text-[13px] text-ink-3">
-                    Saved values carry into link-backs when you re-craft this chapter.
-                  </span>
-                </div>
-                {valuesError && (
-                  <p role="alert" className="text-[13px] text-danger">
-                    {valuesError}
-                  </p>
-                )}
-                {valuesSavedMsg && (
-                  <p role="status" className="text-[13px] text-ok">
-                    {valuesSavedMsg}
-                  </p>
-                )}
-              </div>
-            </CantoCollapsiblePanel>
-          </Collapsible.Root>
-
-          {!hasContent ? (
-            <div className="py-6 space-y-2 max-w-[65ch]">
-              <p className="text-[15px] font-semibold text-ink">
-                No interview notes for this chapter yet
-              </p>
-              <p className="text-[13px] text-ink-2 leading-relaxed">
-                Craft this chapter in Craft to prepare your 60-90s pitch, STAR stories, and spoken talking points here.
-              </p>
-            </div>
-          ) : (
-            <>
-              {content.pitch && (
-                <section className="space-y-2">
-                  <h3 className="text-[13px] font-semibold text-accent">
-                    60-90s Tell me about yourself pitch
-                  </h3>
-                  <div className="space-y-2.5 max-w-[65ch]">
-                    {content.pitch.split("\n\n").map((paragraph, idx) => (
-                      <p key={`pitch-${idx}`} className="text-[15px] text-ink leading-relaxed">
-                        {paragraph}
-                      </p>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {content.whyAnswers.length > 0 && (
-                <section className={content.pitch ? "pt-5 border-t border-line space-y-3" : "space-y-3"}>
-                  <h3 className="text-[13px] font-semibold text-accent">
-                    Why this company &amp; role?
-                  </h3>
-                  <ul className="divide-y divide-line">
-                    {content.whyAnswers.map((item, idx) => (
-                      <li key={`why-${idx}`} className="py-3 first:pt-0 last:pb-0 space-y-1 max-w-[65ch]">
-                        <p className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">
-                          {item.question}
-                        </p>
-                        <p className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
-                          {item.answer}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-
-              {content.stories.length > 0 && (
-                <section
-                  className={
-                    content.pitch || content.whyAnswers.length > 0
-                      ? "pt-5 border-t border-line space-y-4"
-                      : "space-y-4"
-                  }
-                >
-                  <h3 className="text-[13px] font-semibold text-ink-2">
-                    STAR story bank
-                  </h3>
-                  <div className="divide-y divide-line">
-                    {content.stories.map((story, idx) => (
-                      <div key={`story-${idx}`} className="py-5 first:pt-0 last:pb-0 space-y-2.5 max-w-[65ch]">
-                        <div className="flex flex-wrap items-baseline justify-between gap-2">
-                          <h4 className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
-                            {story.title}
-                          </h4>
-                          {story.useFor && (
-                            <span className="text-[13px] text-gold font-medium [overflow-wrap:anywhere]">
-                              Use for: {story.useFor}
-                            </span>
-                          )}
-                        </div>
-                        {(() => {
-                          const labeledRows = (
-                            [
-                              ["S", story.situation, "neutral"],
-                              ["T", story.task, "neutral"],
-                              ["A", story.action, "neutral"],
-                              ["R", story.result, "ok"],
-                              ["Reflection", story.reflection, "neutral"],
-                              ["Link back", story.linkBack, "accent"],
-                            ] as const
-                          ).filter(([, value]) => Boolean(value));
-                          return (
-                            <>
-                              {labeledRows.length > 0 && (
-                                <dl className="grid grid-cols-[88px_1fr] gap-x-3 gap-y-2 text-[13px] leading-relaxed">
-                                  {labeledRows.map(([label, value, tone]) => (
-                                    <Fragment key={label}>
-                                      <dt
-                                        className={`font-semibold ${
-                                          tone === "ok"
-                                            ? "text-ok"
-                                            : tone === "accent"
-                                              ? "text-accent"
-                                              : "text-ink-2"
-                                        }`}
-                                      >
-                                        {label}
-                                      </dt>
-                                      <dd
-                                        className={`min-w-0 ${
-                                          tone === "ok" || tone === "accent" ? "text-ink" : "text-ink-2"
-                                        } [overflow-wrap:anywhere]`}
-                                      >
-                                        {value}
-                                      </dd>
-                                    </Fragment>
-                                  ))}
-                                </dl>
-                              )}
-                              {story.extraNotes.length > 0 && (
-                                <div className="space-y-1 text-[13px] leading-relaxed text-ink-2">
-                                  {story.extraNotes.map((note, noteIdx) => (
-                                    <p key={`extra-${noteIdx}`} className="[overflow-wrap:anywhere]">
-                                      {note}
-                                    </p>
-                                  ))}
-                                </div>
-                              )}
-                            </>
-                          );
-                        })()}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {content.talkingPoints.length > 0 && (
-                <section
-                  className={
-                    content.pitch || content.whyAnswers.length > 0 || content.stories.length > 0
-                      ? "pt-5 border-t border-line space-y-3"
-                      : "space-y-3"
-                  }
-                >
-                  <h3 className="text-[13px] font-semibold text-ink-2">
-                    Bullet talking points
-                  </h3>
-                  <ul className="divide-y divide-line">
-                    {content.talkingPoints.map((tp, idx) => (
-                      <li key={`tp-${idx}`} className="py-3 first:pt-0 last:pb-0 space-y-1 max-w-[65ch]">
-                        <p className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">
-                          {tp.bullet_excerpt}
-                        </p>
-                        <p className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
-                          {tp.talking_point}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-
-              {content.plainNotes.length > 0 && (
-                <section className="space-y-2.5 max-w-[65ch]">
-                  <h3 className="text-[13px] font-semibold text-ink-2">Interview notes</h3>
-                  <div className="space-y-2">
-                    {content.plainNotes.map((line, idx) => (
-                      <p key={`plain-${idx}`} className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
-                        {line}
-                      </p>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </>
-          )}
+            {INTERVIEW_ROUND_TABS.map((tab) => (
+              <Tabs.Tab
+                key={tab.id}
+                value={tab.id}
+                className="min-h-9 px-3 rounded-full border text-[13px] font-medium whitespace-nowrap transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer border-line bg-raised text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover aria-selected:bg-accent-tint aria-selected:border-accent/35 aria-selected:text-accent aria-selected:font-semibold"
+              >
+                {tab.label}
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
         </div>
 
-        <footer className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-t border-line bg-surface">
-          <div className="min-w-0 flex-1">
-            {copyError && (
-              <p role="alert" className="inline-flex items-start gap-1.5 text-[13px] text-danger leading-snug">
-                <WarningCircle weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{copyError}</span>
-              </p>
-            )}
+        <Tabs.Panel
+          value={selectedRound}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-5 space-y-6 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+        >
+        <div className="rounded-md2 bg-inset border border-line px-3.5 py-2.5 space-y-1 max-w-[65ch]">
+          <p className="text-[13px] font-semibold text-ink">{roundGuide.summary}</p>
+          <p className="text-[13px] text-ink-2 leading-relaxed">{roundGuide.watchFor}</p>
+        </div>
+
+        <Collapsible.Root
+          open={valuesOpen}
+          onOpenChange={setValuesOpen}
+          className="rounded-md2 border border-line bg-inset px-3.5 py-2.5"
+        >
+          <Collapsible.Trigger className="group w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-semibold text-ink cursor-pointer">
+            <span className="inline-flex items-center gap-1.5">
+              <CaretRight
+                weight="bold"
+                aria-hidden="true"
+                className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
+              />
+              <span>Company values &amp; culture notes</span>
+            </span>
+            <span className="text-ink-3 font-normal">
+              {savedValues.trim() ? "Saved" : valuesOpen ? "Hide" : "Optional"}
+            </span>
+          </Collapsible.Trigger>
+          <CantoCollapsiblePanel id={`${valuesId}-panel`}>
+            <div className="space-y-2.5 pt-2.5 mt-2 border-t border-line">
+              <div className="flex items-baseline justify-between gap-2">
+                <label htmlFor={valuesId} className="text-[13px] font-medium text-ink-2">
+                  Paste this company&apos;s published values or team principles
+                </label>
+                <span className="text-[13px] text-ink-3 tabular-nums shrink-0">
+                  {formatInt(draftValues.length)} / {formatInt(COMPANY_VALUES_MAX)}
+                </span>
+              </div>
+              <textarea
+                id={valuesId}
+                rows={3}
+                maxLength={COMPANY_VALUES_MAX}
+                disabled={savingValues}
+                value={draftValues}
+                onChange={(e) => {
+                  setDraftValues(e.target.value);
+                  if (valuesSavedMsg) setValuesSavedMsg(null);
+                  if (valuesError) setValuesError(null);
+                }}
+                placeholder="e.g., Ownership, customer focus, low ego, bias to ship small"
+                className="input leading-relaxed"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingValues || !valuesDirty}
+                  onClick={() => void handleSaveValues()}
+                  className="btn btn-secondary btn-sm min-h-9"
+                >
+                  {savingValues ? "Saving..." : "Save values"}
+                </button>
+                <span className="text-[13px] text-ink-3">
+                  Saved values carry into link-backs when you re-craft this chapter.
+                </span>
+              </div>
+              {valuesError && (
+                <p role="alert" className="text-[13px] text-danger">
+                  {valuesError}
+                </p>
+              )}
+              {valuesSavedMsg && (
+                <p role="status" className="text-[13px] text-ok">
+                  {valuesSavedMsg}
+                </p>
+              )}
+            </div>
+          </CantoCollapsiblePanel>
+        </Collapsible.Root>
+
+        {!hasCraftedNotes && (
+          <div className="py-4 space-y-2 max-w-[65ch]">
+            <p className="text-[15px] font-semibold text-ink">
+              No interview notes for this chapter yet
+            </p>
+            <p className="text-[13px] text-ink-2 leading-relaxed">
+              Craft this chapter in Craft to prepare your 60-90s pitch, STAR stories, and spoken talking points here.
+            </p>
           </div>
-          <div className="flex items-center gap-2 ml-auto">
-            <button type="button" onClick={onClose} className="btn btn-ghost btn-sm min-h-9">
-              Close
+        )}
+
+        {visibility.showPitch && content.pitch && (
+          <section className="space-y-2">
+            <h3 className="text-[13px] font-semibold text-accent">
+              60-90s Tell me about yourself pitch
+            </h3>
+            <div className="space-y-2.5 max-w-[65ch]">
+              {content.pitch.split("\n\n").map((paragraph, idx) => (
+                <p key={`pitch-${idx}`} className="text-[15px] text-ink leading-relaxed">
+                  {paragraph}
+                </p>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {visibility.showWhy && content.whyAnswers.length > 0 && (
+          <section className="pt-5 border-t border-line space-y-3">
+            <h3 className="text-[13px] font-semibold text-accent">
+              Why this company &amp; role?
+            </h3>
+            <ul className="divide-y divide-line">
+              {content.whyAnswers.map((item, idx) => (
+                <li key={`why-${idx}`} className="py-3 first:pt-0 last:pb-0 space-y-1 max-w-[65ch]">
+                  <p className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">
+                    {item.question}
+                  </p>
+                  <p className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+                    {item.answer}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {visibility.showStories && visibleStories.length > 0 && (
+          <section className="pt-5 border-t border-line space-y-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-[13px] font-semibold text-ink-2">
+                STAR story bank
+              </h3>
+              {selectedRound !== "all" && content.stories.length > visibleStories.length && (
+                <span className="text-[13px] text-ink-3 tabular-nums">
+                  Top {visibleStories.length} of {content.stories.length} for {roundGuide.label.toLowerCase()}
+                </span>
+              )}
+            </div>
+            <div className="divide-y divide-line">
+              {visibleStories.map((story, idx) => (
+                <div key={`story-${idx}`} className="py-5 first:pt-0 last:pb-0 space-y-2.5 max-w-[65ch]">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h4 className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
+                      {story.title}
+                    </h4>
+                    {story.useFor && (
+                      <span className="text-[13px] text-gold font-medium [overflow-wrap:anywhere]">
+                        Use for: {story.useFor}
+                      </span>
+                    )}
+                  </div>
+                  {(() => {
+                    const labeledRows = (
+                      [
+                        ["S", story.situation, "neutral"],
+                        ["T", story.task, "neutral"],
+                        ["A", story.action, "neutral"],
+                        ["R", story.result, "ok"],
+                        ["Reflection", story.reflection, "neutral"],
+                        ["Link back", story.linkBack, "accent"],
+                      ] as const
+                    ).filter(([, value]) => Boolean(value));
+                    return (
+                      <>
+                        {labeledRows.length > 0 && (
+                          <dl className="grid grid-cols-[88px_1fr] gap-x-3 gap-y-2 text-[13px] leading-relaxed">
+                            {labeledRows.map(([label, value, tone]) => (
+                              <Fragment key={label}>
+                                <dt
+                                  className={`font-semibold ${
+                                    tone === "ok"
+                                      ? "text-ok"
+                                      : tone === "accent"
+                                        ? "text-accent"
+                                        : "text-ink-2"
+                                  }`}
+                                >
+                                  {label}
+                                </dt>
+                                <dd
+                                  className={`min-w-0 ${
+                                    tone === "ok" || tone === "accent" ? "text-ink" : "text-ink-2"
+                                  } [overflow-wrap:anywhere]`}
+                                >
+                                  {value}
+                                </dd>
+                              </Fragment>
+                            ))}
+                          </dl>
+                        )}
+                        {story.extraNotes.length > 0 && (
+                          <div className="space-y-1 text-[13px] leading-relaxed text-ink-2">
+                            {story.extraNotes.map((note, noteIdx) => (
+                              <p key={`extra-${noteIdx}`} className="[overflow-wrap:anywhere]">
+                                {note}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {visibility.showTalkingPoints && content.talkingPoints.length > 0 && (
+          <section className="pt-5 border-t border-line space-y-3">
+            <h3 className="text-[13px] font-semibold text-ink-2">
+              Bullet talking points
+            </h3>
+            <ul className="divide-y divide-line">
+              {content.talkingPoints.map((tp, idx) => (
+                <li key={`tp-${idx}`} className="py-3 first:pt-0 last:pb-0 space-y-1 max-w-[65ch]">
+                  <p className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">
+                    {tp.bullet_excerpt}
+                  </p>
+                  <p className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+                    {tp.talking_point}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {showTwoWaySection && twoWayQuestions.length > 0 && (
+          <section className="pt-5 border-t border-line space-y-3" aria-label="Questions to ask them">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-[13px] font-semibold text-accent">
+                Questions to ask them
+              </h3>
+              <span className="text-[13px] text-ink-3 tabular-nums">
+                {askedVisibleCount} / {twoWayQuestions.length} asked
+              </span>
+            </div>
+            <ul className="divide-y divide-line">
+              {twoWayQuestions.map((item) => {
+                const checked = askedIds.has(item.id);
+                return (
+                  <li key={item.id} className="py-2 first:pt-0 last:pb-0">
+                    <label className="flex items-start gap-3 min-h-10 py-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleAsked(item.id)}
+                        className="mt-1 w-4 h-4 shrink-0 accent-[var(--accent)] rounded-sm cursor-pointer"
+                      />
+                      <span className="min-w-0 space-y-0.5 max-w-[65ch]">
+                        <span
+                          className={`block text-[15px] leading-snug [overflow-wrap:anywhere] ${
+                            checked ? "text-ink-3 line-through" : "text-ink"
+                          }`}
+                        >
+                          {item.question}
+                        </span>
+                        <span className="block text-[13px] text-ink-3 leading-snug [overflow-wrap:anywhere]">
+                          {item.signal}
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
+        {showCurveballSection && curveballs.length > 0 && (
+          <section className="pt-5 border-t border-line space-y-3" aria-label="Curveball recovery anchors">
+            <h3 className="text-[13px] font-semibold text-gold">
+              Curveball recovery anchors
+            </h3>
+            <ul className="divide-y divide-line">
+              {curveballs.map((item) => (
+                <li key={item.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5 max-w-[65ch]">
+                  <p className="text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">
+                    {item.prompt}
+                  </p>
+                  <p className="text-[13px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-ink">Honest boundary:</span> {item.honestBoundary}
+                  </p>
+                  <p className="text-[13px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-accent">Closest real proof:</span> {item.proofTitle}. {item.proofSnippet}
+                  </p>
+                  <p className="text-[13px] text-ink-3 leading-relaxed [overflow-wrap:anywhere]">
+                    {item.bridgeLine}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {content.plainNotes.length > 0 && (
+          <section className="pt-5 border-t border-line space-y-2.5 max-w-[65ch]">
+            <h3 className="text-[13px] font-semibold text-ink-2">Interview notes</h3>
+            <div className="space-y-2">
+              {content.plainNotes.map((line, idx) => (
+                <p key={`plain-${idx}`} className="text-[15px] text-ink-2 leading-relaxed [overflow-wrap:anywhere]">
+                  {line}
+                </p>
+              ))}
+            </div>
+          </section>
+        )}
+        </Tabs.Panel>
+      </Tabs.Root>
+
+      <footer className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-t border-line bg-surface">
+        <div className="min-w-0 flex-1">
+          {copyError && (
+            <p role="alert" className="inline-flex items-start gap-1.5 text-[13px] text-danger leading-snug">
+              <WarningCircle weight="bold" className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{copyError}</span>
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-2 ml-auto">
+          <button type="button" onClick={onClose} className="btn btn-ghost min-h-10 px-3">
+            Close
+          </button>
+          {canCopy && (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="btn btn-primary min-h-10 px-4"
+            >
+              {copied ? (
+                <>
+                  <Check weight="bold" className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy weight="regular" className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy talking points</span>
+                </>
+              )}
             </button>
-            {hasContent && (
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                className="btn btn-primary btn-sm min-h-9"
-              >
-                {copied ? (
-                  <>
-                    <Check weight="bold" className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy weight="regular" className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Copy talking points</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        </footer>
+          )}
+        </div>
+      </footer>
     </CantoDialog>
   );
 };

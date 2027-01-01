@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FC, type FormEvent, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FC, type FormEvent, type RefObject } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Tabs } from "@base-ui/react/tabs";
 import { CaretRight, MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/react";
@@ -9,10 +9,14 @@ import type { ProofItem, StoryLens } from "../types";
 import { InlineAlert } from "./InlineAlert";
 import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
+const LinkedInPositioningModal = lazy(() => import("./LinkedInPositioningModal"));
+const TrackFitModal = lazy(() => import("./TrackFitModal"));
+
 export interface VaultViewProps {
   initialDraftSkill?: string | null;
   onClearInitialDraftSkill?: () => void;
   onVaultChanged?: () => void;
+  baseResumeText?: string;
 }
 
 interface StoryPayload {
@@ -452,6 +456,7 @@ export const VaultView: FC<VaultViewProps> = ({
   initialDraftSkill,
   onClearInitialDraftSkill,
   onVaultChanged,
+  baseResumeText = "",
 }) => {
   const searchId = useId();
   const normalizedDraftSkill = (initialDraftSkill ?? "").trim().slice(0, TITLE_MAX);
@@ -463,6 +468,12 @@ export const VaultView: FC<VaultViewProps> = ({
   const [draftSeedSkill, setDraftSeedSkill] = useState(normalizedDraftSkill);
   const [composerKeySeed, setComposerKeySeed] = useState(0);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [trackFitOpen, setTrackFitOpen] = useState(false);
+  const [linkedInOpen, setLinkedInOpen] = useState(false);
+  const [linkedInPrefill, setLinkedInPrefill] = useState<{ targetRole: string; targetJd: string }>({
+    targetRole: "",
+    targetJd: "",
+  });
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -478,6 +489,7 @@ export const VaultView: FC<VaultViewProps> = ({
   const [listState, setListState] = useState<{
     key: string | null;
     items: ProofItem[];
+    allItems: ProofItem[];
     allSkills: string[];
     isFiltered: boolean;
     error: string | null;
@@ -485,6 +497,7 @@ export const VaultView: FC<VaultViewProps> = ({
   }>({
     key: null,
     items: [],
+    allItems: [],
     allSkills: [],
     isFiltered: false,
     error: null,
@@ -560,6 +573,12 @@ export const VaultView: FC<VaultViewProps> = ({
         setListState((prev) => ({
           key: requestKey,
           items,
+          allItems: isUnfiltered
+            ? items
+            : [
+                ...items,
+                ...prev.allItems.filter((existing) => !items.some((it) => it.id === existing.id)),
+              ],
           allSkills: isUnfiltered ? collectVaultSkills(items) : collectVaultSkills(items, prev.allSkills),
           isFiltered: !isUnfiltered,
           error: null,
@@ -662,9 +681,11 @@ export const VaultView: FC<VaultViewProps> = ({
 
     setListState((prev) => {
       const nextItems = [created, ...prev.items.filter((it) => it.id !== created.id)];
+      const nextAllItems = [created, ...prev.allItems.filter((it) => it.id !== created.id)];
       return {
         ...prev,
         items: nextItems,
+        allItems: nextAllItems,
         allSkills: collectVaultSkills(nextItems, prev.allSkills),
         isFiltered: false,
         error: null,
@@ -688,9 +709,13 @@ export const VaultView: FC<VaultViewProps> = ({
     const isUnfiltered = !debouncedQuery && selectedSkill === null;
     setListState((prev) => {
       const nextItems = prev.items.map((it) => (it.id === updated.id ? updated : it));
+      const nextAllItems = prev.allItems.some((it) => it.id === updated.id)
+        ? prev.allItems.map((it) => (it.id === updated.id ? updated : it))
+        : [updated, ...prev.allItems];
       return {
         ...prev,
         items: nextItems,
+        allItems: nextAllItems,
         allSkills: isUnfiltered ? collectVaultSkills(nextItems) : collectVaultSkills(nextItems, prev.allSkills),
         error: null,
       };
@@ -722,9 +747,11 @@ export const VaultView: FC<VaultViewProps> = ({
       setEditingId((cur) => (cur === item.id ? null : cur));
       setListState((prev) => {
         const nextItems = prev.items.filter((it) => it.id !== item.id);
+        const nextAllItems = prev.allItems.filter((it) => it.id !== item.id);
         return {
           ...prev,
           items: nextItems,
+          allItems: nextAllItems,
           allSkills: isUnfiltered ? collectVaultSkills(nextItems) : prev.allSkills,
         };
       });
@@ -756,15 +783,34 @@ export const VaultView: FC<VaultViewProps> = ({
               Keep your real stories, measurable outcomes, and skills in one calm place so Canto can match honest proof to future roles.
             </p>
           </div>
-          <button
-            ref={addTriggerRef}
-            type="button"
-            onClick={() => openBlankComposer("add")}
-            className="btn btn-primary min-h-10 shrink-0 self-start sm:self-auto"
-          >
-            <Plus weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Add a real story</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setTrackFitOpen(true)}
+              className="btn btn-secondary min-h-10 shrink-0"
+            >
+              <span>Track fit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLinkedInPrefill({ targetRole: "", targetJd: "" });
+                setLinkedInOpen(true);
+              }}
+              className="btn btn-secondary min-h-10 shrink-0"
+            >
+              <span>LinkedIn positioning</span>
+            </button>
+            <button
+              ref={addTriggerRef}
+              type="button"
+              onClick={() => openBlankComposer("add")}
+              className="btn btn-primary min-h-10 shrink-0"
+            >
+              <Plus weight="bold" className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Add a real story</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1142,6 +1188,43 @@ export const VaultView: FC<VaultViewProps> = ({
           </ul>
         </div>
       ) : null}
+
+      {trackFitOpen && (
+        <Suspense fallback={null}>
+          <TrackFitModal
+            open={trackFitOpen}
+            onClose={() => setTrackFitOpen(false)}
+            vaultItems={listState.allItems}
+            baseResumeText={baseResumeText}
+            onPositionTrack={(payload) => {
+              setTrackFitOpen(false);
+              setLinkedInPrefill(payload);
+              setLinkedInOpen(true);
+            }}
+            onAddProofForSkill={(skill) => {
+              setTrackFitOpen(false);
+              setDraftSeedSkill(skill.slice(0, TITLE_MAX));
+              setComposerKeySeed((n) => n + 1);
+              setComposerOpen(true);
+              setEditingId(null);
+              setArmedDeleteId(null);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {linkedInOpen && (
+        <Suspense fallback={null}>
+          <LinkedInPositioningModal
+            open={linkedInOpen}
+            onClose={() => setLinkedInOpen(false)}
+            vaultItems={listState.allItems}
+            baseResumeText={baseResumeText}
+            initialTargetRole={linkedInPrefill.targetRole}
+            initialTargetJd={linkedInPrefill.targetJd}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

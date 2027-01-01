@@ -1437,6 +1437,7 @@ export function App() {
                 initialDraftSkill={vaultDraftSkill}
                 onClearInitialDraftSkill={() => setVaultDraftSkill(null)}
                 onVaultChanged={() => setJourneyRefreshToken((n) => n + 1)}
+                baseResumeText={result?.original_resume || resumeText}
               />
             </Suspense>
           )}
