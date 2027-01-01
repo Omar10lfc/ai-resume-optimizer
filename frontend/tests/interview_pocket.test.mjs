@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { scanClientProseSlop } from "../src/lib/proseHygiene.ts";
+import { scanProseHygiene } from "../src/lib/proseHygiene.ts";
 import {
   INTERVIEW_ROUND_TABS,
   ROUND_FOCUS_GUIDES,
@@ -136,8 +136,8 @@ test("buildTwoWayQuestions grounds questions in real JD signals and returns 4-5 
     assert.ok(questions.length >= 4 && questions.length <= 5, `round=${tab.id} count=${questions.length}`);
     for (const q of questions) {
       assert.ok(q.question.endsWith("?"), `expected question mark: ${q.question}`);
-      assert.deepEqual(scanClientProseSlop(q.question), []);
-      assert.deepEqual(scanClientProseSlop(q.signal), []);
+      assert.deepEqual(scanProseHygiene(q.question), []);
+      assert.deepEqual(scanProseHygiene(q.signal), []);
     }
   }
 
@@ -176,9 +176,9 @@ test("buildCurveballAnchors states honest boundaries and maps closest real proof
   assert.ok(kafkaAnchor.proofSnippet.length > 0);
 
   for (const anchor of anchors) {
-    assert.deepEqual(scanClientProseSlop(anchor.prompt), []);
-    assert.deepEqual(scanClientProseSlop(anchor.honestBoundary), []);
-    assert.deepEqual(scanClientProseSlop(anchor.bridgeLine), []);
+    assert.deepEqual(scanProseHygiene(anchor.prompt), []);
+    assert.deepEqual(scanProseHygiene(anchor.honestBoundary), []);
+    assert.deepEqual(scanProseHygiene(anchor.bridgeLine), []);
   }
 });
 
@@ -192,9 +192,9 @@ test("buildCurveballAnchors falls back cleanly when unfilledGaps is empty", () =
   assert.ok(anchors.length >= 1);
   assert.match(anchors[0].honestBoundary, /name the gap|honest|scope/i);
   for (const anchor of anchors) {
-    assert.deepEqual(scanClientProseSlop(anchor.prompt), []);
-    assert.deepEqual(scanClientProseSlop(anchor.honestBoundary), []);
-    assert.deepEqual(scanClientProseSlop(anchor.bridgeLine), []);
+    assert.deepEqual(scanProseHygiene(anchor.prompt), []);
+    assert.deepEqual(scanProseHygiene(anchor.honestBoundary), []);
+    assert.deepEqual(scanProseHygiene(anchor.bridgeLine), []);
   }
 });
 
@@ -202,7 +202,7 @@ test("all ROUND_FOCUS_GUIDES pass client prose slop scan", () => {
   for (const tab of INTERVIEW_ROUND_TABS) {
     const guide = ROUND_FOCUS_GUIDES[tab.id];
     assert.ok(guide, `missing guide for ${tab.id}`);
-    assert.deepEqual(scanClientProseSlop(guide.summary), []);
-    assert.deepEqual(scanClientProseSlop(guide.watchFor), []);
+    assert.deepEqual(scanProseHygiene(guide.summary), []);
+    assert.deepEqual(scanProseHygiene(guide.watchFor), []);
   }
 });

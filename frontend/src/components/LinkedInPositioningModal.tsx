@@ -127,7 +127,7 @@ const LinkedInPositioningDialog: FC<Omit<LinkedInPositioningModalProps, "open">>
   const totalAuditItems =
     result.keywordAlignment.missingFromCurrentProfile.length +
     result.keywordAlignment.notInProofYet.length +
-    result.currentProfileAudit.slopHits.length +
+    result.currentProfileAudit.flaggedPhrases.length +
     (result.currentProfileAudit.pigeonholeRisk ? 1 : 0);
 
   return (
@@ -177,7 +177,7 @@ const LinkedInPositioningDialog: FC<Omit<LinkedInPositioningModalProps, "open">>
               value="audit"
               className="min-h-9 px-3 rounded-full border text-[13px] font-medium whitespace-nowrap transition-colors duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer border-line bg-raised text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink aria-selected:bg-accent-tint aria-selected:border-accent/35 aria-selected:text-accent aria-selected:font-semibold"
             >
-              Keyword &amp; slop audit{totalAuditItems > 0 ? ` (${totalAuditItems})` : ""}
+              Keyword &amp; phrasing audit{totalAuditItems > 0 ? ` (${totalAuditItems})` : ""}
             </Tabs.Tab>
           </Tabs.List>
         </div>
@@ -384,12 +384,12 @@ const LinkedInPositioningDialog: FC<Omit<LinkedInPositioningModalProps, "open">>
               </p>
             </section>
 
-            <section className="pt-4 border-t border-line space-y-2" aria-label="AI slop check">
+            <section className="pt-4 border-t border-line space-y-2" aria-label="Generic phrasing check">
               <h3 className="text-[13px] font-semibold text-ink">Cliché &amp; buzzword check</h3>
-              {result.currentProfileAudit.slopHits.length === 0 ? (
+              {result.currentProfileAudit.flaggedPhrases.length === 0 ? (
                 <p className="text-[13px] text-ok">
                   {currentHeadline.trim() || currentAbout.trim()
-                    ? "No flagged clichés or dash tells found in your current profile text."
+                    ? "No flagged clichés or generic phrasing found in your current profile text."
                     : "Paste your current headline or About section above to scan for generic phrasing."}
                 </p>
               ) : (
@@ -398,7 +398,7 @@ const LinkedInPositioningDialog: FC<Omit<LinkedInPositioningModalProps, "open">>
                     Remove these generic phrases from your current LinkedIn text and replace them with concrete outcomes:
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {result.currentProfileAudit.slopHits.map((hit) => (
+                    {result.currentProfileAudit.flaggedPhrases.map((hit) => (
                       <span
                         key={hit}
                         className="px-2.5 py-1 rounded-sm2 border border-danger/30 bg-danger-tint text-[13px] font-medium text-danger [overflow-wrap:anywhere]"

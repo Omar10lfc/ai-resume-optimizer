@@ -1,7 +1,7 @@
 /**
  * Pure deterministic LinkedIn positioning and inbound recruiter audit.
  * Uses only verified Proof Vault stories and base resume facts. Zero LLM calls,
- * zero fabricated skills, and zero AI-slop phrasing.
+ * zero fabricated skills, and zero generic phrasing.
  */
 
 import type { ProofItem } from "../types.ts";
@@ -10,7 +10,7 @@ import {
   containsEvidenceTerm,
   extractEvidenceKeywords,
   extractOutcomeMetrics,
-  scanClientProseSlop,
+  scanProseHygiene,
   tokenizeForMatching,
   tokenizeRoleTitle,
 } from "./proseHygiene.ts";
@@ -31,7 +31,7 @@ export interface KeywordAlignment {
 }
 
 export interface CurrentProfileAudit {
-  slopHits: string[];
+  flaggedPhrases: string[];
   pigeonholeRisk: boolean;
   pigeonholeNote: string;
 }
@@ -123,7 +123,7 @@ function collectVerifiedSkills(
     if (!clean) return;
     const key = clean.toLowerCase();
     if (seen.has(key)) return;
-    if (scanClientProseSlop(clean).length > 0) return;
+    if (scanProseHygiene(clean).length > 0) return;
     seen.add(key);
     out.push(clean);
   };
@@ -151,11 +151,11 @@ function summarizeStoryForAbout(item: ProofItem): { line: string; flaggedTitleHi
   const safeSentence = raw
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && scanClientProseSlop(s).length === 0)
+    .filter((s) => s.length > 0 && scanProseHygiene(s).length === 0)
     .slice(0, 2)
     .join(" ");
   const title = cleanProseText(item.title);
-  const flaggedTitleHits = scanClientProseSlop(title);
+  const flaggedTitleHits = scanProseHygiene(title);
   if (safeSentence) {
     return {
       line: flaggedTitleHits.length > 0 ? `- ${safeSentence}` : `- ${title}: ${safeSentence}`,
@@ -224,7 +224,7 @@ export function buildLinkedInPositioning(
 
   const firstStoryTitle = selectedStories[0] ? cleanProseText(selectedStories[0].title) : "";
   const safeStoryTitle =
-    firstStoryTitle && scanClientProseSlop(firstStoryTitle).length === 0 ? firstStoryTitle : "";
+    firstStoryTitle && scanProseHygiene(firstStoryTitle).length === 0 ? firstStoryTitle : "";
   const headline3 = clampPreservingNewlines(
     safeStoryTitle
       ? `${prefix}${safeStoryTitle}${topSkills3[0] ? ` (${topSkills3[0]})` : ""}`
@@ -254,10 +254,10 @@ export function buildLinkedInPositioning(
     aboutParagraphs.push(`My recent work centers on ${topSkills3.join(", ")}.`);
   }
 
-  const storyTitleSlopHits: string[] = [];
+  const storyTitleFlaggedPhrases: string[] = [];
   if (selectedStories.length > 0) {
     const summarized = selectedStories.map(summarizeStoryForAbout);
-    for (const s of summarized) storyTitleSlopHits.push(...s.flaggedTitleHits);
+    for (const s of summarized) storyTitleFlaggedPhrases.push(...s.flaggedTitleHits);
     const safeLines = summarized.map((s) => s.line).filter(Boolean);
     if (safeLines.length > 0) {
       aboutParagraphs.push("Recent work I can talk through in detail:");
@@ -270,12 +270,12 @@ export function buildLinkedInPositioning(
     const bulletLines = candidateLines
       .filter((raw) => /^\s*[-*•]\s+/.test(raw))
       .map((raw) => cleanProseText(raw.replace(/^\s*[-*•]\s+/, "")))
-      .filter((l) => l.length >= 20 && scanClientProseSlop(l).length === 0);
+      .filter((l) => l.length >= 20 && scanProseHygiene(l).length === 0);
     const fallbackLines = (bulletLines.length > 0
       ? bulletLines
       : candidateLines
           .map((raw) => cleanProseText(raw))
-          .filter((l) => l.length >= 25 && /\s/.test(l) && scanClientProseSlop(l).length === 0)
+          .filter((l) => l.length >= 25 && /\s/.test(l) && scanProseHygiene(l).length === 0)
     ).slice(0, 2);
     if (fallbackLines.length > 0) {
       aboutParagraphs.push(
@@ -319,8 +319,8 @@ export function buildLinkedInPositioning(
     }
   }
 
-  // Audit current pasted profile for AI slop and title pigeonholing.
-  const slopHits = [...new Set([...scanClientProseSlop(currentProfileText), ...storyTitleSlopHits])];
+  // Audit current pasted profile for generic phrasing and title pigeonholing.
+  const flaggedPhrases = [...new Set([...scanProseHygiene(currentProfileText), ...storyTitleFlaggedPhrases])];
   let pigeonholeRisk = false;
   let pigeonholeNote = "Add your current headline to check for title mismatch.";
 
@@ -352,7 +352,7 @@ export function buildLinkedInPositioning(
       notInProofYet,
     },
     currentProfileAudit: {
-      slopHits,
+      flaggedPhrases,
       pigeonholeRisk,
       pigeonholeNote,
     },

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { scanClientProseSlop } from "../src/lib/proseHygiene.ts";
+import { scanProseHygiene } from "../src/lib/proseHygiene.ts";
 import { evaluateTrackFit } from "../src/lib/trackFit.ts";
 
 const VAULT_ITEMS = [
@@ -63,7 +63,7 @@ test("ranks 2-4 tracks deterministically by verified evidence overlap", () => {
   assert.ok(results[1].overlapPct > results[2].overlapPct);
 
   for (const r of results) {
-    assert.deepEqual(scanClientProseSlop(r.positioningNote), []);
+    assert.deepEqual(scanProseHygiene(r.positioningNote), []);
   }
 });
 

@@ -1,5 +1,5 @@
 /**
- * Shared deterministic anti-slop scanner, dash cleaner, verbatim metric
+ * Shared deterministic prose hygiene scanner, dash cleaner, verbatim metric
  * extractor, and evidence keyword matcher. Pure TypeScript with zero LLM calls.
  *
  * Banned terms are built with concatenated string literals so scanning
@@ -63,7 +63,7 @@ function buildPattern(term: string): RegExp {
   return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "i");
 }
 
-const SLOP_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+const PHRASING_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   ...BANNED_PROSE_TERMS.map((term) => ({ label: term, pattern: buildPattern(term) })),
   ...CLICHE_PHRASES.map((phrase) => ({ label: phrase, pattern: buildPattern(phrase) })),
   { label: EM_DASH_LABEL, pattern: /\u2014/ },
@@ -74,11 +74,11 @@ const SLOP_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
  * Scan generated text for prohibited buzzwords, AI-cliche phrases, em dashes,
  * and spaced en dashes. Returns deduplicated canonical labels in discovery order.
  */
-export function scanClientProseSlop(text: string | null | undefined): string[] {
+export function scanProseHygiene(text: string | null | undefined): string[] {
   if (!text || typeof text !== "string") return [];
   const hits: string[] = [];
   const seen = new Set<string>();
-  for (const rule of SLOP_RULES) {
+  for (const rule of PHRASING_RULES) {
     if (!seen.has(rule.label) && rule.pattern.test(text)) {
       seen.add(rule.label);
       hits.push(rule.label);

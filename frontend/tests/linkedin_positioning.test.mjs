@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { scanClientProseSlop } from "../src/lib/proseHygiene.ts";
+import { scanProseHygiene } from "../src/lib/proseHygiene.ts";
 import { buildLinkedInPositioning } from "../src/lib/linkedinPositioning.ts";
 
 const VAULT_ITEMS = [
@@ -48,7 +48,7 @@ test("headlines stay <= 220 chars and exclude unverified target JD skills", () =
   assert.equal(result.headlines.length, 3);
   for (const h of result.headlines) {
     assert.ok(h.text.length > 0 && h.text.length <= 220, `headline too long: ${h.text.length}`);
-    assert.deepEqual(scanClientProseSlop(h.text), [], `slop found in headline: ${h.text}`);
+    assert.deepEqual(scanProseHygiene(h.text), [], `slop found in headline: ${h.text}`);
     assert.doesNotMatch(h.text, /\b(kafka|kubernetes|rust)\b/i, "must not claim unverified target JD skills");
   }
 });
@@ -65,7 +65,7 @@ test("about draft stays <= 2600 chars, cites real stories/metrics, and has zero 
   });
 
   assert.ok(result.aboutDraft.length > 40 && result.aboutDraft.length <= 2600);
-  assert.deepEqual(scanClientProseSlop(result.aboutDraft), []);
+  assert.deepEqual(scanProseHygiene(result.aboutDraft), []);
   assert.match(result.aboutDraft, /47%|62%/);
   assert.doesNotMatch(result.aboutDraft, /\bkafka\b/i);
 });
@@ -99,9 +99,9 @@ test("current profile audit flags AI slop clichés and title pigeonholing", () =
     baseResumeText: BASE_RESUME,
   });
 
-  assert.ok(result.currentProfileAudit.slopHits.length >= 2);
+  assert.ok(result.currentProfileAudit.flaggedPhrases.length >= 2);
   assert.equal(result.currentProfileAudit.pigeonholeRisk, true);
-  assert.deepEqual(scanClientProseSlop(result.currentProfileAudit.pigeonholeNote), []);
+  assert.deepEqual(scanProseHygiene(result.currentProfileAudit.pigeonholeNote), []);
 });
 
 test("excludes durations from headline impact and skips resume contact lines in empty-Vault fallback", () => {
