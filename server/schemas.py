@@ -61,7 +61,7 @@ ApplicationStatusFilter = Literal[
     "rejected",
 ]
 
-StoryLens = Literal["", "success", "failure", "leadership"]
+StoryLens = Literal["", "success", "failure", "leadership", "brag"]
 PaperSize = Literal["letter", "a4"]
 LatexTemplate = Literal["jake", "r3sume-modern", "r3sume-classic"]
 RemotePreference = Literal["any", "remote_only", "hybrid_ok", "onsite_ok"]
@@ -548,3 +548,120 @@ class VaultMatchResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     matches: list[VaultMatchItemResponse]
+
+
+InsightsRange = Literal["30d", "90d", "6m", "1y", "all"]
+InsightsBucket = Literal["week", "month", "quarter", "year"]
+FunnelDiagnosticStage = Literal[
+    "insufficient_data",
+    "targeting_or_resume",
+    "screen_to_onsite",
+    "onsite_to_offer",
+    "healthy",
+]
+
+
+class MetricDeltaResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    diff: float | None = None
+    pct: float | None = None
+
+
+class InsightsDeltasResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tailored: MetricDeltaResponse
+    applied: MetricDeltaResponse
+    interviewing: MetricDeltaResponse
+    offers: MetricDeltaResponse
+    brag_entries: MetricDeltaResponse
+    median_ats_score: MetricDeltaResponse
+
+
+class InsightsTotalsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tailored: int = 0
+    applied: int = 0
+    interviewing: int = 0
+    offers: int = 0
+    debriefs_logged: int = 0
+    brag_entries: int = 0
+    median_ats_score: float | None = None
+    deltas: InsightsDeltasResponse
+
+
+class ActivityBucketPointResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    key: str
+    label: str
+    tailored: int = 0
+    applied: int = 0
+    interviewing: int = 0
+    brag_entries: int = 0
+
+
+class ScoreTrendPointResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    key: str
+    label: str
+    avg_ats: float | None = None
+    avg_score: float | None = None
+    run_count: int = 0
+
+
+class FunnelStepResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    stage: Literal["tailored", "applied", "interviewing", "offer"]
+    label: str
+    count: int = 0
+    conversion_from_prev: float | None = None
+
+
+class FunnelDiagnosticResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    stage: FunnelDiagnosticStage
+    headline: str
+    explanation: str
+    next_action_label: str
+    next_action_target: Literal["craft", "journey", "vault"]
+
+
+class QuestionBreakdownItemResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    category: str
+    label: str
+    total: int = 0
+    stumped_count: int = 0
+    recovered_count: int = 0
+
+
+class VaultByLensCountsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    brag: int = 0
+    success: int = 0
+    failure: int = 0
+    leadership: int = 0
+    general: int = 0
+
+
+class InsightsAnalyticsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    range: InsightsRange
+    bucket: InsightsBucket
+    period_labels: list[str] = Field(default_factory=list)
+    totals: InsightsTotalsResponse
+    activity_series: list[ActivityBucketPointResponse] = Field(default_factory=list)
+    score_trend: list[ScoreTrendPointResponse] = Field(default_factory=list)
+    funnel_steps: list[FunnelStepResponse] = Field(default_factory=list)
+    diagnostic: FunnelDiagnosticResponse
+    question_breakdown: list[QuestionBreakdownItemResponse] = Field(default_factory=list)
+    vault_by_lens: VaultByLensCountsResponse

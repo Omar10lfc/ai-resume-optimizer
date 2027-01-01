@@ -1,11 +1,15 @@
 import { isExtension } from "./storage.ts";
 import { sha256Hex } from "./licenseCache.ts";
+import { computeInsightsAnalytics } from "./insightsAnalytics.ts";
 import type {
   ApplicationDetail,
   ApplicationRun,
   ApplicationSummary,
   Artifact,
   ChapterStage,
+  InsightsAnalyticsResponse,
+  InsightsBucket,
+  InsightsRange,
   JourneyInsights,
   OptimizationResult,
   PaginatedApplicationsResponse,
@@ -69,7 +73,7 @@ const ALLOWED_STATUSES = new Set<string>([
   "rejected",
 ]);
 const MILESTONE_STATUSES = new Set<string>(["applied", "interviewing", "offer"]);
-const ALLOWED_LENSES = new Set<StoryLens>(["", "success", "failure", "leadership"]);
+const ALLOWED_LENSES = new Set<StoryLens>(["", "success", "failure", "leadership", "brag"]);
 const ALLOWED_ARTIFACT_KINDS = new Set<string>([
   "resume-pdf",
   "cover-pdf",
@@ -843,6 +847,24 @@ export async function getLocalJourneyInsights(): Promise<JourneyInsights> {
     overdue_followups: overdue.slice(0, MAX_OVERDUE_FOLLOWUPS),
     funnel: computeFunnel(stageCounts),
   };
+}
+
+export async function getLocalInsightsAnalytics(
+  range: InsightsRange = "1y",
+  bucket: InsightsBucket = "month",
+): Promise<InsightsAnalyticsResponse> {
+  const state = await readState();
+  return computeInsightsAnalytics(
+    {
+      applications: state.applications.map((app) => ({
+        ...app,
+        effective_applied_at: effectiveAppliedAt(app),
+      })),
+      proof_items: state.proof_items,
+    },
+    range,
+    bucket,
+  );
 }
 
 export async function listLocalVaultItems(params?: {

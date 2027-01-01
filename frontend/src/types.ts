@@ -397,9 +397,105 @@ export interface ApplicationDetail {
   runs: ApplicationRun[];
 }
 
-export type StoryLens = "" | "success" | "failure" | "leadership";
+export type StoryLens = "" | "success" | "failure" | "leadership" | "brag";
 
-export type WorkspaceSpace = "craft" | "journey" | "vault";
+export type WorkspaceSpace = "craft" | "journey" | "vault" | "insights";
+
+export type InsightsRange = "30d" | "90d" | "6m" | "1y" | "all";
+export type InsightsBucket = "week" | "month" | "quarter" | "year";
+
+export interface MetricDelta {
+  diff: number | null;
+  pct: number | null;
+}
+
+export type FunnelDiagnosticStage =
+  | "insufficient_data"
+  | "targeting_or_resume"
+  | "screen_to_onsite"
+  | "onsite_to_offer"
+  | "healthy";
+
+export interface FunnelDiagnostic {
+  stage: FunnelDiagnosticStage;
+  headline: string;
+  explanation: string;
+  next_action_label: string;
+  next_action_target: "craft" | "journey" | "vault";
+}
+
+export interface InsightsDeltas {
+  tailored: MetricDelta;
+  applied: MetricDelta;
+  interviewing: MetricDelta;
+  offers: MetricDelta;
+  brag_entries: MetricDelta;
+  median_ats_score: MetricDelta;
+}
+
+export interface InsightsTotals {
+  tailored: number;
+  applied: number;
+  interviewing: number;
+  offers: number;
+  debriefs_logged: number;
+  brag_entries: number;
+  median_ats_score: number | null;
+  deltas: InsightsDeltas;
+}
+
+export interface ActivityBucketPoint {
+  key: string;
+  label: string;
+  tailored: number;
+  applied: number;
+  interviewing: number;
+  brag_entries: number;
+}
+
+export interface ScoreTrendPoint {
+  key: string;
+  label: string;
+  avg_ats: number | null;
+  avg_score: number | null;
+  run_count: number;
+}
+
+export interface FunnelStep {
+  stage: "tailored" | "applied" | "interviewing" | "offer";
+  label: string;
+  count: number;
+  conversion_from_prev: number | null;
+}
+
+export interface QuestionBreakdownItem {
+  category: string;
+  label: string;
+  total: number;
+  stumped_count: number;
+  recovered_count: number;
+}
+
+export interface VaultByLensCounts {
+  brag: number;
+  success: number;
+  failure: number;
+  leadership: number;
+  general: number;
+}
+
+export interface InsightsAnalyticsResponse {
+  range: InsightsRange;
+  bucket: InsightsBucket;
+  period_labels: string[];
+  totals: InsightsTotals;
+  activity_series: ActivityBucketPoint[];
+  score_trend: ScoreTrendPoint[];
+  funnel_steps: FunnelStep[];
+  diagnostic: FunnelDiagnostic;
+  question_breakdown: QuestionBreakdownItem[];
+  vault_by_lens: VaultByLensCounts;
+}
 
 export type ChapterStage =
   | "saved"
@@ -415,6 +511,7 @@ export interface ProofItem {
   story: string;
   skills: string[];
   story_lens?: StoryLens;
+  happened_at?: number | null;
   source_app_id: number | null;
   created_at: number;
   updated_at: number;

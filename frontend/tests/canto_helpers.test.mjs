@@ -2288,6 +2288,7 @@ test("ScoreGauge, Markdown, PrivacyTermsPage, and Header enforce runtime guards 
     assert.ok(headerHtml.includes('id="space-tab-craft"'));
     assert.ok(headerHtml.includes('id="space-tab-journey"'));
     assert.ok(headerHtml.includes('id="space-tab-vault"'));
+    assert.ok(headerHtml.includes('id="space-tab-insights"'));
     assert.ok(headerHtml.includes('aria-controls="workspace-tabpanel"'));
 
     const inputMod = await vite.ssrLoadModule("/src/components/InputSection.tsx");
@@ -3964,6 +3965,7 @@ test("Task UI-2 Header migrates workspace tabs and lazy ThemeMenuPopover to Base
     assert.ok(html.includes('id="space-tab-craft"'));
     assert.ok(html.includes('id="space-tab-journey"'));
     assert.ok(html.includes('id="space-tab-vault"'));
+    assert.ok(html.includes('id="space-tab-insights"'));
     assert.ok(html.includes('aria-controls="workspace-tabpanel"'));
     assert.ok(html.includes('id="theme-menu-trigger"'));
     assert.ok(html.includes('data-testid="resolved-theme"'));

@@ -24,6 +24,7 @@ const SPACES: ReadonlyArray<{ id: WorkspaceSpace; label: string }> = [
   { id: "craft", label: "Craft" },
   { id: "journey", label: "Journey" },
   { id: "vault", label: "Vault" },
+  { id: "insights", label: "Insights" },
 ];
 
 const THEME_ICONS: Record<ThemePref, ElementType> = {
@@ -33,7 +34,12 @@ const THEME_ICONS: Record<ThemePref, ElementType> = {
 };
 
 function isWorkspaceSpace(value: unknown): value is WorkspaceSpace {
-  return value === "craft" || value === "journey" || value === "vault";
+  return (
+    value === "craft" ||
+    value === "journey" ||
+    value === "vault" ||
+    value === "insights"
+  );
 }
 
 export const Header: FC<HeaderProps> = ({
@@ -107,8 +113,8 @@ export const Header: FC<HeaderProps> = ({
           <span className="canto-wordmark">Canto</span>
         </div>
 
-        {/* 3-segment workspace navigation */}
-        <div className="w-full md:w-auto md:min-w-[276px] order-3 md:order-2">
+        {/* 4-segment workspace navigation */}
+        <div className="w-full md:w-auto md:min-w-[388px] order-3 md:order-2">
           <Tabs.Root
             value={activeSpace}
             onValueChange={(val) => {
@@ -120,7 +126,7 @@ export const Header: FC<HeaderProps> = ({
             <Tabs.List
               activateOnFocus
               aria-label="Workspace spaces"
-              className="relative grid grid-cols-3 p-0.5 md:p-1 rounded-md2 bg-inset border border-line"
+              className="relative grid grid-cols-4 p-0.5 md:p-1 rounded-md2 bg-inset border border-line"
             >
               <Tabs.Indicator
                 aria-hidden="true"
@@ -142,13 +148,13 @@ export const Header: FC<HeaderProps> = ({
                     aria-controls="workspace-tabpanel"
                     onPointerDown={() => setTransitionMode("pointer")}
                     onKeyDown={() => setTransitionMode("keyboard")}
-                    className={`relative z-10 min-h-8 md:min-h-9 px-2 sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-sm2 text-[12.5px] sm:text-[13px] font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none cursor-pointer ${
+                    className={`relative z-10 min-h-8 md:min-h-9 px-1.5 sm:px-3 inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-sm2 text-[12px] sm:text-[13px] font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none cursor-pointer ${
                       isActive ? "text-ink" : "text-ink-2 hover:text-ink"
                     }`}
                   >
                     <span>{space.label}</span>
                     {count !== undefined && (
-                      <span className="font-sans tabular-nums text-xs text-ink-3">
+                      <span className="hidden sm:inline font-sans tabular-nums text-xs text-ink-3">
                         {count}
                       </span>
                     )}

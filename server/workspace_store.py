@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Literal, Protocol, TypeVar
 
@@ -81,7 +83,7 @@ ALLOWED_APPLICATION_STATUSES = frozenset({
     "rejected",
 })
 APPLIED_STAGE_STATUSES = frozenset({"applied", "interviewing", "offer"})
-ALLOWED_STORY_LENSES = frozenset({"", "success", "failure", "leadership"})
+ALLOWED_STORY_LENSES = frozenset({"", "success", "failure", "leadership", "brag"})
 
 _APPLICATION_SUMMARY_SELECT = """
     SELECT a.id, a.title, a.status, a.note, a.company_values, a.applied_at,
@@ -1436,6 +1438,65 @@ class WorkspaceStore:
             print(f"[Profile] journey insights failed (non-fatal): {exc}")
             return _empty_journey_insights()
 
+    def get_insights_analytics(
+        self,
+        range_key: str = "1y",
+        bucket: str = "month",
+        *,
+        now: float | None = None,
+    ) -> dict:
+        """Compute time-bucketed career analytics across applications, runs, Vault, and optional debriefs."""
+        safe_range = range_key if range_key in _INSIGHTS_RANGE_DAYS else "1y"
+        safe_bucket = bucket if bucket in _INSIGHTS_BUCKETS else "month"
+        ref_now = float(now) if now is not None else time.time()
+        empty = _build_empty_insights_analytics(safe_range, safe_bucket, ref_now)
+        if not self._is_profile_enabled():
+            return empty
+        try:
+            conn = self.connect_profile()
+            try:
+                app_rows = conn.execute(
+                    f"""SELECT id, status, created_at, updated_at, applied_at,
+                               {_EFFECTIVE_APPLIED_AT_SQL} AS effective_applied_at
+                        FROM applications"""
+                ).fetchall()
+                run_rows = conn.execute(
+                    "SELECT application_id, score, ats_percentage, created_at FROM runs"
+                ).fetchall()
+                proof_cols = {
+                    row[1] for row in conn.execute("PRAGMA table_info(proof_items)")
+                }
+                happened_expr = "happened_at" if "happened_at" in proof_cols else "NULL"
+                proof_rows = conn.execute(
+                    f"SELECT story_lens, created_at, {happened_expr} AS happened_at FROM proof_items"
+                ).fetchall()
+                has_debriefs = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interview_debriefs'"
+                    ).fetchone()
+                    is not None
+                )
+                debrief_rows = (
+                    conn.execute("SELECT created_at, questions_json FROM interview_debriefs").fetchall()
+                    if has_debriefs
+                    else []
+                )
+            finally:
+                conn.close()
+
+            return _compute_insights_analytics(
+                apps=[dict(r) for r in app_rows],
+                runs=[dict(r) for r in run_rows],
+                proof_items=[dict(r) for r in proof_rows],
+                debriefs=[dict(r) for r in debrief_rows],
+                range_key=safe_range,
+                bucket=safe_bucket,
+                now=ref_now,
+            )
+        except Exception as exc:
+            print(f"[Profile] insights analytics failed (non-fatal): {exc}")
+            return empty
+
     def list_proof_items(self, q: str = "", skill: str = "") -> list[dict]:
         """List Proof Vault items newest-first, optionally filtered by query or exact skill."""
         if not self._is_profile_enabled():
@@ -1793,6 +1854,423 @@ class WorkspaceStore:
 
 _STORE_LOCK = threading.Lock()
 _DEFAULT_STORE: WorkspaceStore | None = None
+
+_MONTH_ABBR = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+_INSIGHTS_RANGE_DAYS: dict[str, int | None] = {
+    "30d": 30,
+    "90d": 90,
+    "6m": 182,
+    "1y": 365,
+    "all": None,
+}
+_INSIGHTS_BUCKETS = frozenset({"week", "month", "quarter", "year"})
+_MAX_INSIGHTS_BUCKETS = 60
+_QUESTION_CATEGORY_LABELS: dict[str, str] = {
+    "technical": "Technical",
+    "behavioral": "Behavioral",
+    "system_design": "System design",
+    "product": "Product & strategy",
+    "culture": "Culture & values",
+    "other": "Other",
+}
+
+
+def _utc_dt(ts: float) -> datetime:
+    return datetime.fromtimestamp(ts, tz=timezone.utc)
+
+
+def _utc_bucket_start(dt: datetime, bucket: str) -> datetime:
+    base = datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc)
+    if bucket == "week":
+        return base - timedelta(days=base.weekday())
+    if bucket == "month":
+        return datetime(base.year, base.month, 1, tzinfo=timezone.utc)
+    if bucket == "quarter":
+        q_month = ((base.month - 1) // 3) * 3 + 1
+        return datetime(base.year, q_month, 1, tzinfo=timezone.utc)
+    return datetime(base.year, 1, 1, tzinfo=timezone.utc)
+
+
+def _next_utc_bucket(dt: datetime, bucket: str) -> datetime:
+    if bucket == "week":
+        return dt + timedelta(days=7)
+    if bucket == "month":
+        if dt.month == 12:
+            return datetime(dt.year + 1, 1, 1, tzinfo=timezone.utc)
+        return datetime(dt.year, dt.month + 1, 1, tzinfo=timezone.utc)
+    if bucket == "quarter":
+        if dt.month >= 10:
+            return datetime(dt.year + 1, 1, 1, tzinfo=timezone.utc)
+        return datetime(dt.year, dt.month + 3, 1, tzinfo=timezone.utc)
+    return datetime(dt.year + 1, 1, 1, tzinfo=timezone.utc)
+
+
+def _bucket_key_and_label(dt: datetime, bucket: str, *, multi_year: bool) -> tuple[str, str]:
+    yy = f"'{dt.year % 100:02d}"
+    if bucket == "week":
+        key = f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
+        label = f"{_MONTH_ABBR[dt.month - 1]} {dt.day}"
+        if multi_year:
+            label = f"{label} {yy}"
+        return key, label
+    if bucket == "month":
+        return f"{dt.year:04d}-{dt.month:02d}", f"{_MONTH_ABBR[dt.month - 1]} {yy}"
+    if bucket == "quarter":
+        q = (dt.month - 1) // 3 + 1
+        return f"{dt.year:04d}-Q{q}", f"Q{q} {yy}"
+    return f"{dt.year:04d}", f"{dt.year:04d}"
+
+
+def _build_buckets(
+    start_ts: float,
+    end_ts: float,
+    bucket: str,
+) -> list[tuple[str, str]]:
+    start_dt = _utc_bucket_start(_utc_dt(start_ts), bucket)
+    end_dt = _utc_bucket_start(_utc_dt(end_ts), bucket)
+    raw: list[datetime] = []
+    cur = start_dt
+    guard = 0
+    while cur <= end_dt and guard < 2000:
+        raw.append(cur)
+        cur = _next_utc_bucket(cur, bucket)
+        guard += 1
+    if len(raw) > _MAX_INSIGHTS_BUCKETS:
+        raw = raw[-_MAX_INSIGHTS_BUCKETS:]
+    if not raw:
+        raw = [end_dt]
+    multi_year = raw[0].year != raw[-1].year
+    return [_bucket_key_and_label(dt, bucket, multi_year=multi_year) for dt in raw]
+
+
+def _median_or_none(values: list[float]) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    if n % 2 == 1:
+        return round(s[mid], 1)
+    return round((s[mid - 1] + s[mid]) / 2.0, 1)
+
+
+def _metric_delta(
+    current: float | None,
+    previous: float | None,
+    *,
+    is_all: bool,
+) -> dict[str, float | None]:
+    if is_all or current is None or previous is None:
+        return {"diff": None, "pct": None}
+    diff = round(float(current) - float(previous), 1)
+    if previous == 0:
+        return {"diff": diff, "pct": None}
+    pct = round(((float(current) - float(previous)) / abs(float(previous))) * 100.0, 1)
+    return {"diff": diff, "pct": pct}
+
+
+def _compute_funnel_diagnostic(
+    *,
+    tailored: int,
+    applied: int,
+    interviewing: int,
+    offer: int,
+) -> dict[str, str]:
+    if applied < 5:
+        return {
+            "stage": "insufficient_data",
+            "headline": "Gathering signal",
+            "explanation": "Log at least 5 applied chapters to see reliable conversion bottlenecks and tailored next steps.",
+            "next_action_label": "Tailor a chapter",
+            "next_action_target": "craft",
+        }
+    applied_to_interviewing = interviewing / applied if applied > 0 else 0.0
+    interviewing_to_offer = offer / interviewing if interviewing > 0 else 0.0
+    if applied_to_interviewing < 0.12:
+        return {
+            "stage": "targeting_or_resume",
+            "headline": "Applications are stalling before screens",
+            "explanation": "Fewer than 12% of applied chapters reached interviews. Tighten role targeting, review gap triage, and tailor bullet impact closely to each posting.",
+            "next_action_label": "Refine next resume in Craft",
+            "next_action_target": "craft",
+        }
+    if interviewing >= 4 and interviewing_to_offer < 0.20:
+        return {
+            "stage": "onsite_to_offer",
+            "headline": "Interviews are stalling before offers",
+            "explanation": "Under 20% of interviewing chapters converted to offers. Strengthen quantified story depth and capture weak spots right after each interview.",
+            "next_action_label": "Strengthen stories in Vault",
+            "next_action_target": "vault",
+        }
+    return {
+        "stage": "healthy",
+        "headline": "Conversion looks healthy",
+        "explanation": "Your application-to-interview and interview progression rates are tracking well. Keep capturing fresh wins and tailoring high-fit roles.",
+        "next_action_label": "Review chapters in Journey",
+        "next_action_target": "journey",
+    }
+
+
+def _positive_float(val: object) -> float | None:
+    if (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+        and val > 0
+    ):
+        return float(val)
+    return None
+
+
+def _finite_float(val: object, default: float = 0.0) -> float:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return float(val)
+    return default
+
+
+def _compute_insights_analytics(
+    *,
+    apps: list[dict],
+    runs: list[dict],
+    proof_items: list[dict],
+    debriefs: list[dict],
+    range_key: str,
+    bucket: str,
+    now: float,
+) -> dict:
+    days = _INSIGHTS_RANGE_DAYS.get(range_key, 365)
+    is_all = days is None
+    if is_all:
+        candidates: list[float] = []
+        for r in runs:
+            t = _positive_float(r.get("created_at"))
+            if t is not None:
+                candidates.append(t)
+        for a in apps:
+            for k in ("effective_applied_at", "created_at", "updated_at"):
+                t = _positive_float(a.get(k))
+                if t is not None:
+                    candidates.append(t)
+        for p in proof_items:
+            t = _positive_float(p.get("happened_at")) or _positive_float(p.get("created_at"))
+            if t is not None:
+                candidates.append(t)
+        for d in debriefs:
+            t = _positive_float(d.get("created_at"))
+            if t is not None:
+                candidates.append(t)
+        start_ts = min(candidates) if candidates else (now - 90 * 86400)
+        prev_start_ts: float | None = None
+    else:
+        span = float(days) * 86400.0
+        start_ts = now - span
+        prev_start_ts = start_ts - span
+
+    buckets = _build_buckets(start_ts, now, bucket)
+    bucket_keys = [k for k, _ in buckets]
+    activity_map: dict[str, dict] = {
+        k: {"key": k, "label": lbl, "tailored": 0, "applied": 0, "interviewing": 0, "brag_entries": 0}
+        for k, lbl in buckets
+    }
+    score_accum: dict[str, list[tuple[float, float]]] = {k: [] for k in bucket_keys}
+
+    def in_cur(ts: float | None) -> bool:
+        return ts is not None and start_ts <= ts <= now
+
+    def in_prev(ts: float | None) -> bool:
+        return prev_start_ts is not None and ts is not None and prev_start_ts <= ts < start_ts
+
+    def key_for(ts: float) -> str:
+        k, _ = _bucket_key_and_label(_utc_bucket_start(_utc_dt(ts), bucket), bucket, multi_year=False)
+        return k
+
+    cur_tailored = prev_tailored = 0
+    cur_applied = prev_applied = 0
+    cur_interviewing = prev_interviewing = 0
+    cur_offers = prev_offers = 0
+    cur_brags = prev_brags = 0
+    cur_ats_vals: list[float] = []
+    prev_ats_vals: list[float] = []
+
+    for r in runs:
+        ts = _positive_float(r.get("created_at"))
+        ats = _finite_float(r.get("ats_percentage"))
+        score = _finite_float(r.get("score"))
+        if in_cur(ts):
+            assert ts is not None
+            cur_tailored += 1
+            if ats > 0:
+                cur_ats_vals.append(ats)
+            k = key_for(ts)
+            if k in activity_map:
+                activity_map[k]["tailored"] += 1
+                score_accum[k].append((ats, score))
+        elif in_prev(ts):
+            prev_tailored += 1
+            if ats > 0:
+                prev_ats_vals.append(ats)
+
+    # Funnel counts reflect active chapters (excluding archived/rejected) inside selected window
+    stage_counts = {"saved": 0, "tailored": 0, "applied": 0, "interviewing": 0, "offer": 0, "archived": 0}
+    for a in apps:
+        status = str(a.get("status") or "tailored")
+        eff_applied = _positive_float(a.get("effective_applied_at"))
+        created_ts = _positive_float(a.get("created_at"))
+        updated_ts = _positive_float(a.get("updated_at"))
+        activity_ts = eff_applied or updated_ts or created_ts
+
+        if status in ("applied", "interviewing", "offer"):
+            if in_cur(eff_applied):
+                assert eff_applied is not None
+                cur_applied += 1
+                k = key_for(eff_applied)
+                if k in activity_map:
+                    activity_map[k]["applied"] += 1
+                if status in ("interviewing", "offer"):
+                    cur_interviewing += 1
+                    if k in activity_map:
+                        activity_map[k]["interviewing"] += 1
+                if status == "offer":
+                    cur_offers += 1
+            elif in_prev(eff_applied):
+                prev_applied += 1
+                if status in ("interviewing", "offer"):
+                    prev_interviewing += 1
+                if status == "offer":
+                    prev_offers += 1
+
+        if in_cur(activity_ts) or is_all:
+            if status in ("archived", "rejected"):
+                stage_counts["archived"] += 1
+            elif status == "active":
+                stage_counts["tailored"] += 1
+            elif status in stage_counts:
+                stage_counts[status] += 1
+
+    vault_by_lens = {"brag": 0, "success": 0, "failure": 0, "leadership": 0, "general": 0}
+    for p in proof_items:
+        ts = _positive_float(p.get("happened_at")) or _positive_float(p.get("created_at"))
+        lens = str(p.get("story_lens") or "").strip().lower()
+        lens_key = lens if lens in ("brag", "success", "failure", "leadership") else "general"
+        if in_cur(ts):
+            assert ts is not None
+            cur_brags += 1
+            vault_by_lens[lens_key] += 1
+            k = key_for(ts)
+            if k in activity_map:
+                activity_map[k]["brag_entries"] += 1
+        elif in_prev(ts):
+            prev_brags += 1
+
+    cur_debriefs = 0
+    cat_stats: dict[str, dict[str, int]] = {}
+    for d in debriefs:
+        ts = _positive_float(d.get("created_at"))
+        if not in_cur(ts):
+            continue
+        cur_debriefs += 1
+        questions = _decode_json(d.get("questions_json"))
+        if isinstance(questions, list):
+            for q in questions:
+                if not isinstance(q, dict):
+                    continue
+                cat = str(q.get("category") or "other").strip().lower()
+                if cat not in _QUESTION_CATEGORY_LABELS:
+                    cat = "other"
+                entry = cat_stats.setdefault(cat, {"total": 0, "stumped": 0, "recovered": 0})
+                entry["total"] += 1
+                if q.get("stumped_me"):
+                    entry["stumped"] += 1
+                elif q.get("better_answer"):
+                    entry["recovered"] += 1
+
+    question_breakdown = [
+        {
+            "category": cat,
+            "label": _QUESTION_CATEGORY_LABELS[cat],
+            "total": stats["total"],
+            "stumped_count": stats["stumped"],
+            "recovered_count": stats["recovered"],
+        }
+        for cat, stats in sorted(cat_stats.items(), key=lambda kv: (-kv[1]["total"], kv[0]))
+    ]
+
+    funnel = _compute_funnel(stage_counts)
+    funnel_steps = [
+        {"stage": "tailored", "label": "Tailored", "count": funnel["tailored"], "conversion_from_prev": None},
+        {"stage": "applied", "label": "Applied", "count": funnel["applied"], "conversion_from_prev": funnel["tailored_to_applied"]},
+        {"stage": "interviewing", "label": "Interviewing", "count": funnel["interviewing"], "conversion_from_prev": funnel["applied_to_interviewing"]},
+        {"stage": "offer", "label": "Offer", "count": funnel["offer"], "conversion_from_prev": funnel["interviewing_to_offer"]},
+    ]
+
+    score_trend: list[dict] = []
+    for k, lbl in buckets:
+        pairs = score_accum[k]
+        if pairs:
+            avg_ats = round(sum(a for a, _ in pairs) / len(pairs), 1)
+            avg_score = round(sum(s for _, s in pairs) / len(pairs), 1)
+        else:
+            avg_ats = None
+            avg_score = None
+        score_trend.append({
+            "key": k,
+            "label": lbl,
+            "avg_ats": avg_ats,
+            "avg_score": avg_score,
+            "run_count": len(pairs),
+        })
+
+    cur_median_ats = _median_or_none(cur_ats_vals)
+    prev_median_ats = _median_or_none(prev_ats_vals)
+
+    return {
+        "range": range_key,
+        "bucket": bucket,
+        "period_labels": [lbl for _, lbl in buckets],
+        "totals": {
+            "tailored": cur_tailored,
+            "applied": cur_applied,
+            "interviewing": cur_interviewing,
+            "offers": cur_offers,
+            "debriefs_logged": cur_debriefs,
+            "brag_entries": cur_brags,
+            "median_ats_score": cur_median_ats,
+            "deltas": {
+                "tailored": _metric_delta(cur_tailored, prev_tailored, is_all=is_all),
+                "applied": _metric_delta(cur_applied, prev_applied, is_all=is_all),
+                "interviewing": _metric_delta(cur_interviewing, prev_interviewing, is_all=is_all),
+                "offers": _metric_delta(cur_offers, prev_offers, is_all=is_all),
+                "brag_entries": _metric_delta(cur_brags, prev_brags, is_all=is_all),
+                "median_ats_score": _metric_delta(cur_median_ats, prev_median_ats, is_all=is_all),
+            },
+        },
+        "activity_series": [activity_map[k] for k in bucket_keys],
+        "score_trend": score_trend,
+        "funnel_steps": funnel_steps,
+        "diagnostic": _compute_funnel_diagnostic(
+            tailored=funnel["tailored"],
+            applied=funnel["applied"],
+            interviewing=funnel["interviewing"],
+            offer=funnel["offer"],
+        ),
+        "question_breakdown": question_breakdown,
+        "vault_by_lens": vault_by_lens,
+    }
+
+
+def _build_empty_insights_analytics(range_key: str, bucket: str, now: float) -> dict:
+    return _compute_insights_analytics(
+        apps=[],
+        runs=[],
+        proof_items=[],
+        debriefs=[],
+        range_key=range_key,
+        bucket=bucket,
+        now=now,
+    )
 
 
 def default_workspace_store() -> WorkspaceStore:

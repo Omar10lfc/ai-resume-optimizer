@@ -96,6 +96,9 @@ from server.schemas import (
     DeleteApplicationResponse,
     DeleteProofItemResponse,
     HealthResponse,
+    InsightsAnalyticsResponse,
+    InsightsBucket,
+    InsightsRange,
     JourneyInsightsResponse,
     LicenseStatusResponse,
     LicenseValidateRequest,
@@ -1781,6 +1784,16 @@ def create_app() -> FastAPI:
     def get_journey_insights() -> dict:
         """Aggregate weekly effort, stage distribution, and recurring field gaps."""
         return default_workspace_store().get_journey_insights()
+
+    @app.get("/api/v1/insights/analytics", response_model=InsightsAnalyticsResponse)
+    def get_insights_analytics(
+        range: InsightsRange = Query(default="1y"),
+        bucket: InsightsBucket = Query(default="month"),
+    ) -> dict:
+        """Compute time-bucketed career analytics for the Insights tab."""
+        return default_workspace_store().get_insights_analytics(
+            range_key=range, bucket=bucket
+        )
 
     @app.get("/api/v1/vault", response_model=ProofItemListResponse)
     def list_vault_items(

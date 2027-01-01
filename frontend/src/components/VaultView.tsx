@@ -63,6 +63,7 @@ const STORY_LENS_LABELS: Record<Exclude<StoryLens, "">, string> = {
   success: "Success",
   failure: "Failure",
   leadership: "Leadership",
+  brag: "Brag log",
 };
 
 const STORY_PROMPTS: ReadonlyArray<{ key: string; label: string; placeholder: string }> = [

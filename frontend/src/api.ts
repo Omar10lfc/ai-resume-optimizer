@@ -10,6 +10,7 @@ import {
   deleteLocalVaultItem,
   exportLocalWorkspaceBackup,
   getLocalApplication,
+  getLocalInsightsAnalytics,
   getLocalJourneyInsights,
   getLocalVaultItemsByIds,
   importLocalWorkspaceBackup,
@@ -34,6 +35,9 @@ import type {
   ApplicationSummary,
   ChapterStage,
   ClassifiedNoteLine,
+  InsightsAnalyticsResponse,
+  InsightsBucket,
+  InsightsRange,
   JourneyInsights,
   LatexTemplate,
   LicenseStatus,
@@ -1054,6 +1058,34 @@ export async function fetchJourneyInsights(): Promise<JourneyInsights> {
     throw new ApiError(status, "INVALID_RESPONSE", "Unexpected journey insights response.");
   }
   return data as unknown as JourneyInsights;
+}
+
+/** Fetch time-bucketed career analytics for the Insights tab (local or stateless parity). */
+export async function fetchInsightsAnalytics(params?: {
+  range?: InsightsRange;
+  bucket?: InsightsBucket;
+}): Promise<InsightsAnalyticsResponse> {
+  const range: InsightsRange = params?.range ?? "1y";
+  const bucket: InsightsBucket = params?.bucket ?? "month";
+  const { baseUrl } = await getRequestConfig();
+  if (getBackendStorageMode(baseUrl) === "stateless") {
+    return getLocalInsightsAnalytics(range, bucket);
+  }
+  const qs = new URLSearchParams({ range, bucket });
+  const { status, data } = await requestJson(`/api/v1/insights/analytics?${qs.toString()}`);
+  if (
+    !isRecord(data) ||
+    !isRecord(data.totals) ||
+    !Array.isArray(data.activity_series) ||
+    !Array.isArray(data.score_trend) ||
+    !Array.isArray(data.funnel_steps) ||
+    !isRecord(data.diagnostic) ||
+    !Array.isArray(data.question_breakdown) ||
+    !isRecord(data.vault_by_lens)
+  ) {
+    throw new ApiError(status, "INVALID_RESPONSE", "Unexpected insights analytics response.");
+  }
+  return data as unknown as InsightsAnalyticsResponse;
 }
 
 /** List Proof Vault stories newest-first, optionally filtered by query or skill. */

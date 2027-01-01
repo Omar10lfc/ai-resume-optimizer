@@ -8,13 +8,17 @@ import { HumanReviewModal } from "../components/HumanReviewModal";
 import { ResultsDashboard } from "../components/ResultsDashboard";
 import { JourneyView } from "../components/JourneyView";
 import { VaultView } from "../components/VaultView";
+import { InsightsView } from "../components/InsightsView";
 import { SettingsModal } from "../components/SettingsModal";
+import { computeInsightsAnalytics } from "../lib/insightsAnalytics";
 import { ToastStack } from "../components/ToastStack";
 import type { Toast, ToastTone } from "../lib/useToasts";
 import type {
   ApplicationDetail,
   ApplicationSummary,
   ClassifiedNoteLine,
+  InsightsBucket,
+  InsightsRange,
   JourneyInsights,
   ProofItem,
   StageCounts,
@@ -29,7 +33,7 @@ import {
 } from "./breakFixtures";
 
 const VALID_MODES = new Set<string>(BREAK_MODES.map((m) => m.id));
-const VALID_SPACES = new Set<string>(["craft", "journey", "vault"]);
+const VALID_SPACES = new Set<string>(["craft", "journey", "vault", "insights"]);
 
 function readInitialUrlState(): {
   mode: BreakMode;
@@ -170,6 +174,25 @@ const FixtureView: React.FC<{
 
       if (pathname === "/api/v1/health") {
         return jsonResponse(fixture.health);
+      }
+
+      if (pathname === "/api/v1/insights/analytics") {
+        const qRange = (parsed.searchParams.get("range") || "1y") as InsightsRange;
+        const qBucket = (parsed.searchParams.get("bucket") || "month") as InsightsBucket;
+        const appsWithRuns = appsRef.current.map((a) => ({
+          ...a,
+          runs: detailsRef.current[a.id]?.runs ?? [],
+        }));
+        return jsonResponse(
+          computeInsightsAnalytics(
+            {
+              applications: appsWithRuns,
+              proof_items: vaultRef.current,
+            },
+            qRange,
+            qBucket,
+          ),
+        );
       }
 
       if (pathname === "/api/v1/journey/insights") {
@@ -622,6 +645,14 @@ const FixtureView: React.FC<{
             initialDraftSkill={vaultDraftSkill}
             onClearInitialDraftSkill={() => setVaultDraftSkill(null)}
             onVaultChanged={() => setJourneyRefreshToken((n) => n + 1)}
+          />
+        )}
+
+        {space === "insights" && (
+          <InsightsView
+            key={`insights-${mode}`}
+            onNavigateSpace={onSelectSpace}
+            refreshToken={journeyRefreshToken}
           />
         )}
         </section>

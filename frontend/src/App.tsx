@@ -76,6 +76,7 @@ const FormHelperPanel = lazy(() =>
 );
 const JourneyView = lazy(() => import("./components/JourneyView"));
 const VaultView = lazy(() => import("./components/VaultView"));
+const InsightsView = lazy(() => import("./components/InsightsView"));
 const SettingsModal = lazy(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
@@ -1436,6 +1437,15 @@ export function App() {
                 initialDraftSkill={vaultDraftSkill}
                 onClearInitialDraftSkill={() => setVaultDraftSkill(null)}
                 onVaultChanged={() => setJourneyRefreshToken((n) => n + 1)}
+              />
+            </Suspense>
+          )}
+
+          {activeSpace === "insights" && (
+            <Suspense fallback={<SpaceSkeleton label="Loading career insights" />}>
+              <InsightsView
+                onNavigateSpace={setActiveSpace}
+                refreshToken={journeyRefreshToken}
               />
             </Suspense>
           )}
