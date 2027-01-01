@@ -43,8 +43,13 @@ def _reset_polar_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "POLAR_ACCESS_TOKEN",
         "POLAR_LICENSE_REQUIRED",
         "POLAR_FREE_TRIAL_RUNS",
+        "POLAR_FREE_TRIAL_IP_RUNS",
+        "POLAR_TRIAL_DB_PATH",
+        "POLAR_TRIAL_HASH_SECRET",
         "POLAR_CHECKOUT_URL",
         "POLAR_LICENSE_CACHE_TTL_SECONDS",
+        "TRUSTED_PROXY_HOPS",
+        "K_SERVICE",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(agent.config, "OUTPUT_ROOT", tmp_path / "artifacts")
@@ -593,3 +598,218 @@ def test_step1_byok_and_license_access_guards(monkeypatch: pytest.MonkeyPatch):
         headers={**trial_headers, "X-LLM-Provider": "gemini", "X-LLM-Api-Key": "AIza_client"},
     )
     assert r_byok_bypass.status_code == 200
+
+
+def test_trial_usage_tracker_persists_hashed_counts_and_evicts_oldest(tmp_path: Path):
+    import sqlite3
+
+    db_path = tmp_path / "nested" / "trials.sqlite3"
+    t1 = TrialUsageTracker(max_entries=10, db_path=db_path)
+    assert t1.reserve("client-1", 2, client_ip="203.0.113.10", ip_limit=3) is True
+    t1.commit_reservation("client-1", client_ip="203.0.113.10")
+    assert t1.reserve("client-1", 2, client_ip="203.0.113.10", ip_limit=3) is True
+    t1.commit_reservation("client-1", client_ip="203.0.113.10")
+
+    # Simulate process restart with a fresh tracker instance.
+    t2 = TrialUsageTracker(max_entries=10, db_path=db_path)
+    assert t2.get_used("client-1") == 2
+    assert t2.remaining("client-1", 2) == 0
+    assert t2.get_ip_used("203.0.113.10") == 2
+    assert t2.remaining("other-client", 2, client_ip="203.0.113.10", ip_limit=3) == 1
+
+    # Confirm zero raw IP or raw client ID strings exist in SQLite.
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute("SELECT key_hash, used FROM trial_usage").fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 2
+    for key_hash, _used in rows:
+        assert "client-1" not in key_hash
+        assert "203.0.113.10" not in key_hash
+        assert len(key_hash) == 64
+
+    # Bounded eviction prunes oldest hash when capacity exceeded.
+    evict_db = tmp_path / "evict.sqlite3"
+    te = TrialUsageTracker(max_entries=2, db_path=evict_db)
+    te.record_run("oldest")
+    te.record_run("middle")
+    te.record_run("newest")
+    assert te.get_used("oldest") == 0
+    assert te.get_used("middle") == 1
+    assert te.get_used("newest") == 1
+
+
+def test_trial_secondary_ip_ceiling_blocks_client_id_rotation_and_spoofed_xff(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "2")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_IP_RUNS", "3")
+    monkeypatch.setenv("POLAR_TRIAL_DB_PATH", str(tmp_path / "trials.sqlite3"))
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    monkeypatch.setattr(
+        runners,
+        "stream_step1",
+        lambda *_a, **_kw: iter([{"type": "done", "session": "00000000-0000-4000-8000-000000000010", "missing_skills": ""}]),
+    )
+    monkeypatch.setattr(
+        runners,
+        "stream_step2",
+        lambda *_a, **_kw: iter([{"type": "result", "status": "ok", "optimized_resume": "ok"}]),
+    )
+    form_s1 = {
+        "job_description": _step2_form()["job_description"],
+        "resume_text": _step2_form()["resume_text"],
+    }
+    client = _make_client(monkeypatch)
+
+    # Client A uses 2 runs from 198.51.100.7.
+    h_a = {CLIENT_TRIAL_ID_HEADER: "id-a", "X-Forwarded-For": "198.51.100.7"}
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=h_a).status_code == 200
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=h_a).status_code == 200
+
+    # Client B rotates client ID from same IP -> gets 1 run (IP total = 3).
+    h_b = {CLIENT_TRIAL_ID_HEADER: "id-b", "X-Forwarded-For": "198.51.100.7"}
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=h_b).status_code == 200
+
+    # Client C rotates client ID again -> blocked on status, Step 1, and Step 2.
+    h_c = {CLIENT_TRIAL_ID_HEADER: "id-c", "X-Forwarded-For": "198.51.100.7"}
+    st_c = client.get("/api/v1/license/status", headers=h_c).json()
+    assert st_c["trial_runs_remaining"] == 0
+    assert st_c["unlocked"] is False
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=h_c).status_code == 402
+    assert client.post("/api/v1/step1", data=form_s1, headers=h_c).status_code == 402
+
+    # Spoofed leftmost XFF still resolves to rightmost trusted hop 198.51.100.7.
+    h_spoof = {CLIENT_TRIAL_ID_HEADER: "id-spoof", "X-Forwarded-For": "1.2.3.4, 198.51.100.7"}
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=h_spoof).status_code == 402
+
+    # Different IP succeeds cleanly.
+    h_d = {CLIENT_TRIAL_ID_HEADER: "id-d", "X-Forwarded-For": "198.51.100.8"}
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=h_d).status_code == 200
+
+
+def test_missing_client_id_keys_on_cloud_run_forwarded_ip_and_failed_run_releases_both(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_IP_RUNS", "1")
+    monkeypatch.setenv("K_SERVICE", "canto")
+
+    should_fail = False
+
+    def fake_step2(*_a, **_kw):
+        if should_fail:
+            yield {"type": "error", "code": "PIPELINE_ERROR", "message": "boom"}
+            return
+        yield {"type": "result", "status": "ok", "optimized_resume": "ok"}
+
+    monkeypatch.setattr(runners, "stream_step2", fake_step2)
+    client = _make_client(monkeypatch)
+
+    # Failed stream from 198.51.100.11 releases both client and IP reservations.
+    should_fail = True
+    r_fail = client.post("/api/v1/step2", data=_step2_form(), headers={"X-Forwarded-For": "198.51.100.11"})
+    assert r_fail.status_code == 200
+    assert _parse_sse_events(r_fail.text)[-1]["type"] == "error"
+    assert client.get(
+        "/api/v1/license/status", headers={"X-Forwarded-For": "198.51.100.11"}
+    ).json()["trial_runs_remaining"] == 1
+
+    # Succeeding run consumes 198.51.100.11 quota only.
+    should_fail = False
+    assert client.post("/api/v1/step2", data=_step2_form(), headers={"X-Forwarded-For": "198.51.100.11"}).status_code == 200
+    assert client.post("/api/v1/step2", data=_step2_form(), headers={"X-Forwarded-For": "198.51.100.11"}).status_code == 402
+
+    # Distinct forwarded IP without X-Canto-Client-Id tracks independently.
+    assert client.post("/api/v1/step2", data=_step2_form(), headers={"X-Forwarded-For": "198.51.100.12"}).status_code == 200
+
+
+def test_default_trial_tracker_honors_env_db_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    db_path = tmp_path / "env_trials.sqlite3"
+    monkeypatch.setenv("POLAR_TRIAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "2")
+    monkeypatch.setattr(
+        runners,
+        "stream_step2",
+        lambda *_a, **_kw: iter([{"type": "result", "status": "ok", "optimized_resume": "ok"}]),
+    )
+    client = _make_client(monkeypatch)
+    headers = {CLIENT_TRIAL_ID_HEADER: "persist-me"}
+    assert client.post("/api/v1/step2", data=_step2_form(), headers=headers).status_code == 200
+
+    # Drop in-memory tracker reference to simulate process restart (do not delete SQLite file).
+    server_app.default_trial_tracker()._counts.clear()
+    server_app.default_trial_tracker()._inflight.clear()
+    assert db_path.exists()
+    status = client.get("/api/v1/license/status", headers=headers).json()
+    assert status["trial_runs_used"] == 1
+    assert status["trial_runs_remaining"] == 1
+
+
+def test_trial_review_fixes_inflight_eviction_ipv6_hmac_and_env_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    import sqlite3
+
+    # 1) _evict_locked() skips active in-flight reservations.
+    t_ev = TrialUsageTracker(max_entries=2)
+    assert t_ev.reserve("active-1", 1) is True
+    assert t_ev.record_run("idle-2") == 1
+    assert t_ev.record_run("idle-3") == 1
+    assert t_ev.remaining("active-1", 1) == 0
+    t_ev.release_reservation("active-1")
+    assert t_ev.remaining("active-1", 1) == 1
+
+    # 2) IPv6 and IPv4-mapped IPv6 canonicalize identically before hashing.
+    t_ip = TrialUsageTracker(max_entries=10)
+    t_ip.record_run("c-v6-a", client_ip="2001:0DB8::1")
+    assert t_ip.get_ip_used("2001:db8::1") == 1
+    t_ip.record_run("c-v4-a", client_ip="::ffff:192.0.2.1")
+    assert t_ip.get_ip_used("192.0.2.1") == 1
+
+    # 3) POLAR_TRIAL_HASH_SECRET switches digests to keyed HMAC-SHA256.
+    monkeypatch.setenv("POLAR_TRIAL_HASH_SECRET", "secret-alpha")
+    d_alpha = t_ip._ip_key("203.0.113.5")
+    monkeypatch.setenv("POLAR_TRIAL_HASH_SECRET", "secret-beta")
+    d_beta = t_ip._ip_key("203.0.113.5")
+    assert d_alpha != d_beta
+    monkeypatch.delenv("POLAR_TRIAL_HASH_SECRET", raising=False)
+
+    # 4) Negative POLAR_FREE_TRIAL_IP_RUNS falls back to default (2x trial_runs_limit).
+    monkeypatch.setenv("POLAR_FREE_TRIAL_RUNS", "2")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_IP_RUNS", "-1")
+    assert load_polar_config().trial_ip_limit == 4
+
+    # 5) POLAR_TRIAL_DB_PATH=:memory: safely maps to None (no OperationalError).
+    monkeypatch.setenv("POLAR_TRIAL_DB_PATH", ":memory:")
+    assert load_polar_config().trial_db_path is None
+
+    # 6) POLAR_FREE_TRIAL_IP_RUNS=0 writes zero IP rows to SQLite.
+    db_path = tmp_path / "no_ip.sqlite3"
+    monkeypatch.setenv("POLAR_TRIAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("POLAR_LICENSE_REQUIRED", "1")
+    monkeypatch.setenv("POLAR_FREE_TRIAL_IP_RUNS", "0")
+    monkeypatch.setattr(
+        runners,
+        "stream_step2",
+        lambda *_a, **_kw: iter([{"type": "result", "status": "ok", "optimized_resume": "ok"}]),
+    )
+    client = _make_client(monkeypatch)
+    r = client.post(
+        "/api/v1/step2",
+        data=_step2_form(),
+        headers={CLIENT_TRIAL_ID_HEADER: "only-client"},
+    )
+    assert r.status_code == 200
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute("SELECT key_hash FROM trial_usage").fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1

@@ -491,13 +491,22 @@ def _client_license_key(request: Request) -> str | None:
     return key[:256] if key else None
 
 
+def _trial_client_ip(request: Request) -> str | None:
+    ip = _client_ip(request)
+    if not ip or ip.lower() == "unknown":
+        return None
+    return ip
+
+
 def _client_trial_id(request: Request) -> str:
-    """Resolve a bounded anonymous trial identifier for a request."""
+    """Resolve a bounded anonymous trial identifier using trusted proxy IP fallback."""
     raw = (request.headers.get(CLIENT_TRIAL_ID_HEADER) or "").strip()
     if raw:
         return raw[:128]
-    host = request.client.host if request.client else ""
-    return (host or "anonymous")[:128]
+    ip = _trial_client_ip(request)
+    if ip:
+        return ip[:128]
+    return "anonymous"
 
 
 def _build_license_status(
@@ -508,9 +517,15 @@ def _build_license_status(
 ) -> dict[str, Any]:
     cfg = load_polar_config()
     trial_id = _client_trial_id(request)
+    client_ip = _trial_client_ip(request)
     tracker = default_trial_tracker()
-    used = tracker.get_used(trial_id)
-    remaining = tracker.remaining(trial_id, cfg.trial_runs_limit)
+    raw_used, remaining = tracker.status(
+        trial_id,
+        cfg.trial_runs_limit,
+        client_ip=client_ip,
+        ip_limit=cfg.trial_ip_limit,
+    )
+    used = max(raw_used, cfg.trial_runs_limit - remaining) if cfg.trial_runs_limit > 0 else raw_used
     key = (
         license_key_override.strip()
         if license_key_override is not None
@@ -602,7 +617,15 @@ def _enforce_step1_access(request: Request, llm_override: ProviderOverride | Non
                     code="LICENSE_INVALID",
                     details={"status": check.status, "checkout_url": cfg.checkout_url},
                 )
-            if default_trial_tracker().remaining(_client_trial_id(request), cfg.trial_runs_limit) <= 0:
+            if (
+                default_trial_tracker().remaining(
+                    _client_trial_id(request),
+                    cfg.trial_runs_limit,
+                    client_ip=_trial_client_ip(request),
+                    ip_limit=cfg.trial_ip_limit,
+                )
+                <= 0
+            ):
                 raise APIHTTPException(
                     HTTP_402_PAYMENT_REQUIRED,
                     "Your free trial runs are used. Enter a Polar license key in Settings or get a lifetime license.",
@@ -640,11 +663,18 @@ def _enforce_step2_license(
             details={"status": check.status, "checkout_url": cfg.checkout_url},
         )
     trial_id = _client_trial_id(request)
+    client_ip = _trial_client_ip(request)
+    tracked_ip = client_ip if cfg.trial_ip_limit > 0 else None
     tracker = default_trial_tracker()
-    if tracker.reserve(trial_id, cfg.trial_runs_limit):
+    if tracker.reserve(
+        trial_id,
+        cfg.trial_runs_limit,
+        client_ip=tracked_ip,
+        ip_limit=cfg.trial_ip_limit,
+    ):
         return (
-            lambda: tracker.commit_reservation(trial_id),
-            lambda: tracker.release_reservation(trial_id),
+            lambda: tracker.commit_reservation(trial_id, client_ip=tracked_ip),
+            lambda: tracker.release_reservation(trial_id, client_ip=tracked_ip),
         )
     raise APIHTTPException(
         HTTP_402_PAYMENT_REQUIRED,

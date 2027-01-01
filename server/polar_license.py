@@ -8,10 +8,15 @@ required for this posture). Uses stdlib + ``httpx`` only.
 from __future__ import annotations
 
 from collections import OrderedDict
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import hmac
+import ipaddress
 import os
+from pathlib import Path
+import sqlite3
 import threading
 import time
 from typing import Any, Callable, Literal
@@ -44,6 +49,8 @@ class PolarConfig:
     trial_runs_limit: int
     checkout_url: str | None
     cache_ttl_seconds: int
+    trial_ip_limit: int = 4
+    trial_db_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,39 @@ def _sanitize_checkout_url(raw: str) -> str | None:
     return candidate
 
 
+def _parse_trial_db_path(raw: str) -> str | None:
+    text = (raw or "").strip()
+    if not text or text.lower() in {"off", "none", "memory", ":memory:"}:
+        return None
+    return text
+
+
+def _parse_trial_ip_limit(raw: str, default: int) -> int:
+    text = (raw or "").strip()
+    if not text:
+        return default
+    try:
+        value = int(text)
+    except ValueError:
+        return default
+    if value < 0:
+        return default
+    return min(500, value)
+
+
+def _canonicalize_ip(client_ip: str | None) -> str | None:
+    normalized = (client_ip or "").strip()[:64]
+    if not normalized or normalized.lower() == "unknown":
+        return None
+    try:
+        addr = ipaddress.ip_address(normalized)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(addr)
+    except ValueError:
+        return normalized.lower()
+
+
 def load_polar_config() -> PolarConfig:
     """Read current Polar settings from process environment."""
     org_id = (
@@ -110,6 +150,10 @@ def load_polar_config() -> PolarConfig:
         minimum=0,
         maximum=100,
     )
+    raw_ip_limit = os.environ.get("POLAR_FREE_TRIAL_IP_RUNS", "").strip()
+    default_ip_limit = min(500, trial_runs_limit * 2)
+    trial_ip_limit = _parse_trial_ip_limit(raw_ip_limit, default_ip_limit)
+    trial_db_path = _parse_trial_db_path(os.environ.get("POLAR_TRIAL_DB_PATH", ""))
     checkout_url = _sanitize_checkout_url(os.environ.get("POLAR_CHECKOUT_URL", ""))
     cache_ttl_seconds = _parse_clamped_int(
         os.environ.get("POLAR_LICENSE_CACHE_TTL_SECONDS", ""),
@@ -126,6 +170,8 @@ def load_polar_config() -> PolarConfig:
         trial_runs_limit=trial_runs_limit,
         checkout_url=checkout_url,
         cache_ttl_seconds=cache_ttl_seconds,
+        trial_ip_limit=trial_ip_limit,
+        trial_db_path=trial_db_path,
     )
 
 
@@ -135,6 +181,14 @@ def _hash_digest(parts: tuple[str, ...]) -> str:
         h.update(part.encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()
+
+
+def _trial_digest(parts: tuple[str, ...]) -> str:
+    secret = os.environ.get("POLAR_TRIAL_HASH_SECRET", "").strip()
+    if not secret:
+        return _hash_digest(parts)
+    payload = b"".join(part.encode("utf-8") + b"\x00" for part in parts)
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
 
 
 class _BoundedLicenseCache:
@@ -424,100 +478,316 @@ def validate_polar_license_key(
 
 
 class TrialUsageTracker:
-    """Thread-safe bounded in-memory free-trial counter with atomic reservations."""
+    """Thread-safe bounded free-trial counter with optional SQLite persistence
+    and secondary per-IP ceiling. Designed for single-process hosts (e.g.
+    Cloud Run ``--max-instances=1``); stores SHA-256 / HMAC-SHA256 digests only."""
 
-    def __init__(self, max_entries: int = _MAX_TRIAL_ENTRIES) -> None:
+    def __init__(
+        self,
+        max_entries: int = _MAX_TRIAL_ENTRIES,
+        *,
+        db_path: str | Path | None = None,
+    ) -> None:
         self._max_entries = max(1, max_entries)
+        self._db_path = Path(db_path) if db_path is not None else None
         self._lock = threading.Lock()
         self._counts: OrderedDict[str, int] = OrderedDict()
         self._inflight: dict[str, int] = {}
+        if self._db_path is not None:
+            self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        assert self._db_path is not None
+        conn = sqlite3.connect(str(self._db_path), timeout=5.0, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    def _init_db(self) -> None:
+        assert self._db_path is not None
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trial_usage (
+                    key_hash TEXT PRIMARY KEY,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
 
     def _key(self, client_id: str) -> str:
         normalized = (client_id or "anonymous").strip()[:_MAX_CLIENT_ID_LEN] or "anonymous"
-        return _hash_digest(("canto-trial-v1", normalized))
+        return _trial_digest(("canto-trial-v1", normalized))
+
+    def _ip_key(self, client_ip: str | None) -> str | None:
+        canonical = _canonicalize_ip(client_ip)
+        if canonical is None:
+            return None
+        return _trial_digest(("canto-trial-ip-v1", canonical))
 
     def _evict_locked(self) -> None:
-        while len(self._counts) > self._max_entries:
-            oldest_key, _ = self._counts.popitem(last=False)
-            self._inflight.pop(oldest_key, None)
+        if len(self._counts) <= self._max_entries:
+            return
+        # Never drop keys with active in-flight reservations, or concurrent calls could overshoot limits.
+        for candidate in list(self._counts):
+            if len(self._counts) <= self._max_entries:
+                break
+            if self._inflight.get(candidate, 0) > 0:
+                continue
+            self._counts.pop(candidate, None)
+
+    def _db_get_used(self, keys: list[str]) -> dict[str, int]:
+        if self._db_path is None or not keys:
+            return {}
+        placeholders = ",".join("?" for _ in keys)
+        with contextlib.closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"SELECT key_hash, used FROM trial_usage WHERE key_hash IN ({placeholders})",
+                keys,
+            ).fetchall()
+        return {str(k): int(v) for k, v in rows}
+
+    def _db_increment(self, keys: list[str]) -> dict[str, int]:
+        if self._db_path is None or not keys:
+            return {}
+        now = time.time()
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for k in keys:
+                    conn.execute(
+                        """
+                        INSERT INTO trial_usage (key_hash, used, updated_at)
+                        VALUES (?, 1, ?)
+                        ON CONFLICT(key_hash) DO UPDATE SET
+                            used = used + 1,
+                            updated_at = excluded.updated_at
+                        """,
+                        (k, now),
+                    )
+                conn.execute(
+                    """
+                    DELETE FROM trial_usage
+                    WHERE key_hash NOT IN (
+                        SELECT key_hash FROM trial_usage
+                        ORDER BY updated_at DESC, rowid DESC
+                        LIMIT ?
+                    )
+                    """,
+                    (self._max_entries,),
+                )
+                placeholders = ",".join("?" for _ in keys)
+                rows = conn.execute(
+                    f"SELECT key_hash, used FROM trial_usage WHERE key_hash IN ({placeholders})",
+                    keys,
+                ).fetchall()
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.execute("ROLLBACK")
+                raise
+        return {str(k): int(v) for k, v in rows}
+
+    def _get_committed_locked(self, key: str) -> int:
+        if self._db_path is not None:
+            return self._db_get_used([key]).get(key, 0)
+        return self._counts.get(key, 0)
+
+    def _inc_committed_locked(self, keys: list[str]) -> dict[str, int]:
+        if self._db_path is not None:
+            updated = self._db_increment(keys)
+            for k, v in updated.items():
+                self._counts[k] = v
+                self._counts.move_to_end(k)
+            self._evict_locked()
+            return updated
+        out: dict[str, int] = {}
+        for k in keys:
+            next_count = self._counts.get(k, 0) + 1
+            self._counts[k] = next_count
+            self._counts.move_to_end(k)
+            out[k] = next_count
+        self._evict_locked()
+        return out
 
     def get_used(self, client_id: str) -> int:
         key = self._key(client_id)
         with self._lock:
-            return self._counts.get(key, 0)
+            return self._get_committed_locked(key)
 
-    def remaining(self, client_id: str, limit: int) -> int:
+    def get_ip_used(self, client_ip: str | None) -> int:
+        ip_key = self._ip_key(client_ip)
+        if ip_key is None:
+            return 0
+        with self._lock:
+            return self._get_committed_locked(ip_key)
+
+    def status(
+        self,
+        client_id: str,
+        limit: int,
+        *,
+        client_ip: str | None = None,
+        ip_limit: int | None = None,
+    ) -> tuple[int, int]:
+        """Return ``(client_used, effective_remaining)`` in a single locked read."""
         safe_limit = max(0, limit)
         key = self._key(client_id)
+        ip_key = self._ip_key(client_ip) if (ip_limit is not None and ip_limit > 0) else None
         with self._lock:
-            committed = self._counts.get(key, 0)
-            reserved = self._inflight.get(key, 0)
-            return max(0, safe_limit - (committed + reserved))
+            if self._db_path is not None:
+                lookup = [key] + ([ip_key] if ip_key and ip_key != key else [])
+                db_counts = self._db_get_used(lookup)
+                client_committed = db_counts.get(key, 0)
+                ip_committed = db_counts.get(ip_key, 0) if ip_key else 0
+            else:
+                client_committed = self._counts.get(key, 0)
+                ip_committed = self._counts.get(ip_key, 0) if ip_key else 0
+            client_rem = max(0, safe_limit - (client_committed + self._inflight.get(key, 0)))
+            if ip_key is None or ip_limit is None:
+                return client_committed, client_rem
+            ip_rem = max(0, ip_limit - (ip_committed + self._inflight.get(ip_key, 0)))
+            return client_committed, min(client_rem, ip_rem)
 
-    def reserve(self, client_id: str, limit: int) -> bool:
-        """Atomically reserve one trial slot if ``used + inflight < limit``."""
+    def remaining(
+        self,
+        client_id: str,
+        limit: int,
+        *,
+        client_ip: str | None = None,
+        ip_limit: int | None = None,
+    ) -> int:
+        _used, rem = self.status(client_id, limit, client_ip=client_ip, ip_limit=ip_limit)
+        return rem
+
+    def reserve(
+        self,
+        client_id: str,
+        limit: int,
+        *,
+        client_ip: str | None = None,
+        ip_limit: int | None = None,
+    ) -> bool:
+        """Atomically reserve one trial slot if both client and optional IP budgets allow."""
         safe_limit = max(0, limit)
         key = self._key(client_id)
+        ip_key = self._ip_key(client_ip) if (ip_limit is not None and ip_limit > 0) else None
         with self._lock:
-            committed = self._counts.get(key, 0)
-            reserved = self._inflight.get(key, 0)
-            if committed + reserved >= safe_limit:
+            if self._db_path is not None:
+                lookup = [key] + ([ip_key] if ip_key and ip_key != key else [])
+                db_counts = self._db_get_used(lookup)
+                client_committed = db_counts.get(key, 0)
+                ip_committed = db_counts.get(ip_key, 0) if ip_key else 0
+            else:
+                client_committed = self._counts.get(key, 0)
+                ip_committed = self._counts.get(ip_key, 0) if ip_key else 0
+            client_reserved = self._inflight.get(key, 0)
+            if client_committed + client_reserved >= safe_limit:
                 return False
+            if ip_key is not None and ip_limit is not None:
+                ip_reserved = self._inflight.get(ip_key, 0)
+                if ip_committed + ip_reserved >= ip_limit:
+                    return False
             if key not in self._counts:
-                self._counts[key] = 0
+                self._counts[key] = client_committed
             self._counts.move_to_end(key)
-            self._inflight[key] = reserved + 1
+            self._inflight[key] = client_reserved + 1
+            if ip_key is not None and ip_key != key:
+                if ip_key not in self._counts:
+                    self._counts[ip_key] = ip_committed
+                self._counts.move_to_end(ip_key)
+                self._inflight[ip_key] = self._inflight.get(ip_key, 0) + 1
             self._evict_locked()
             return True
 
-    def commit_reservation(self, client_id: str) -> int:
+    def _dec_inflight_locked(self, key: str) -> None:
+        reserved = self._inflight.get(key, 0)
+        if reserved > 1:
+            self._inflight[key] = reserved - 1
+        elif reserved == 1:
+            self._inflight.pop(key, None)
+
+    def commit_reservation(
+        self,
+        client_id: str,
+        *,
+        client_ip: str | None = None,
+    ) -> int:
         """Promote one in-flight reservation into a completed trial run."""
         key = self._key(client_id)
+        ip_key = self._ip_key(client_ip)
+        keys = [key] + ([ip_key] if ip_key and ip_key != key else [])
         with self._lock:
-            reserved = self._inflight.get(key, 0)
-            if reserved > 1:
-                self._inflight[key] = reserved - 1
-            elif reserved == 1:
-                self._inflight.pop(key, None)
-            next_count = self._counts.get(key, 0) + 1
-            self._counts[key] = next_count
-            self._counts.move_to_end(key)
-            self._evict_locked()
-            return next_count
+            for k in keys:
+                self._dec_inflight_locked(k)
+            updated = self._inc_committed_locked(keys)
+            return updated.get(key, 0)
 
-    def release_reservation(self, client_id: str) -> None:
+    def release_reservation(
+        self,
+        client_id: str,
+        *,
+        client_ip: str | None = None,
+    ) -> None:
         """Release one in-flight reservation without consuming a trial run."""
         key = self._key(client_id)
+        ip_key = self._ip_key(client_ip)
         with self._lock:
-            reserved = self._inflight.get(key, 0)
-            if reserved > 1:
-                self._inflight[key] = reserved - 1
-            else:
-                self._inflight.pop(key, None)
+            self._dec_inflight_locked(key)
+            if ip_key and ip_key != key:
+                self._dec_inflight_locked(ip_key)
 
-    def record_run(self, client_id: str) -> int:
+    def record_run(
+        self,
+        client_id: str,
+        *,
+        client_ip: str | None = None,
+    ) -> int:
         key = self._key(client_id)
+        ip_key = self._ip_key(client_ip)
+        keys = [key] + ([ip_key] if ip_key and ip_key != key else [])
         with self._lock:
-            next_count = self._counts.get(key, 0) + 1
-            self._counts[key] = next_count
-            self._counts.move_to_end(key)
-            self._evict_locked()
-            return next_count
+            updated = self._inc_committed_locked(keys)
+            return updated.get(key, 0)
 
     def reset(self) -> None:
         with self._lock:
             self._counts.clear()
             self._inflight.clear()
+            if self._db_path is not None and self._db_path.exists():
+                with contextlib.closing(self._connect()) as conn:
+                    conn.execute("DELETE FROM trial_usage")
 
 
-_DEFAULT_TRIAL_TRACKER = TrialUsageTracker()
+_TRACKER_LOCK = threading.Lock()
+_DEFAULT_TRIAL_TRACKER: TrialUsageTracker | None = None
+_DEFAULT_TRIAL_DB_PATH: str | None = None
 
 
 def default_trial_tracker() -> TrialUsageTracker:
-    """Return the process-wide trial usage tracker."""
-    return _DEFAULT_TRIAL_TRACKER
+    """Return the process-wide trial usage tracker matching ``POLAR_TRIAL_DB_PATH``."""
+    global _DEFAULT_TRIAL_TRACKER, _DEFAULT_TRIAL_DB_PATH
+    desired_path = _parse_trial_db_path(os.environ.get("POLAR_TRIAL_DB_PATH", ""))
+    normalized = str(Path(desired_path).resolve()) if desired_path is not None else None
+    with _TRACKER_LOCK:
+        if _DEFAULT_TRIAL_TRACKER is None or _DEFAULT_TRIAL_DB_PATH != normalized:
+            _DEFAULT_TRIAL_TRACKER = TrialUsageTracker(db_path=desired_path)
+            _DEFAULT_TRIAL_DB_PATH = normalized
+        return _DEFAULT_TRIAL_TRACKER
 
 
 def reset_trial_tracker() -> None:
     """Reset the process-wide trial usage tracker."""
-    _DEFAULT_TRIAL_TRACKER.reset()
+    global _DEFAULT_TRIAL_TRACKER, _DEFAULT_TRIAL_DB_PATH
+    with _TRACKER_LOCK:
+        if _DEFAULT_TRIAL_TRACKER is not None:
+            _DEFAULT_TRIAL_TRACKER.reset()
+        _DEFAULT_TRIAL_TRACKER = None
+        _DEFAULT_TRIAL_DB_PATH = None
