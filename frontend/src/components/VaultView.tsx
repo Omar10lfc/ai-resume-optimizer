@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState, type FC, type FormEvent, type RefObject } from "react";
-import { MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/react";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { Tabs } from "@base-ui/react/tabs";
+import { CaretRight, MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/react";
 import { createVaultItem, deleteVaultItem, fetchVaultItems, updateVaultItem } from "../api";
 import { formatInt, formatTimestamp, isValidTimestamp, plural } from "../lib/format";
 import { dedupeSkillsList } from "../lib/gaps";
 import type { ProofItem, StoryLens } from "../types";
 import { InlineAlert } from "./InlineAlert";
+import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
 export interface VaultViewProps {
   initialDraftSkill?: string | null;
@@ -38,6 +41,15 @@ type PendingFocus =
 const TITLE_MAX = 120;
 const STORY_MAX = 4000;
 const SKILL_TAG_MAX = 20;
+
+type LensFilter = "all" | Exclude<StoryLens, "">;
+
+const LENS_FILTER_TABS: ReadonlyArray<{ id: LensFilter; label: string }> = [
+  { id: "all", label: "All lenses" },
+  { id: "success", label: "Success" },
+  { id: "failure", label: "Failure" },
+  { id: "leadership", label: "Leadership" },
+];
 
 const STORY_LENS_OPTIONS: ReadonlyArray<{ id: StoryLens; label: string }> = [
   { id: "", label: "General" },
@@ -173,17 +185,14 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
     }
   };
 
-  const handleTogglePrompts = () => {
-    setPromptsOpen((open) => {
-      const next = !open;
-      if (next) {
-        setPromptDrafts((prev) => {
-          const parsed = parsePromptLinesFromStory(story).values;
-          return Object.keys(parsed).length > 0 ? { ...prev, ...parsed } : prev;
-        });
-      }
-      return next;
-    });
+  const handleOpenChangePrompts = (nextOpen: boolean) => {
+    setPromptsOpen(nextOpen);
+    if (nextOpen) {
+      setPromptDrafts((prev) => {
+        const parsed = parsePromptLinesFromStory(story).values;
+        return Object.keys(parsed).length > 0 ? { ...prev, ...parsed } : prev;
+      });
+    }
   };
 
   const handleApplyPrompts = () => {
@@ -310,21 +319,26 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
         </div>
       </div>
 
-      <div className="rounded-md2 border border-line bg-inset p-3 space-y-3">
-        <button
-          type="button"
-          aria-expanded={promptsOpen}
-          aria-controls={`${baseId}-prompts`}
-          onClick={handleTogglePrompts}
-          className="w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-medium text-ink cursor-pointer"
-        >
-          <span>Deepen for interviews (8 prompts)</span>
+      <Collapsible.Root
+        open={promptsOpen}
+        onOpenChange={handleOpenChangePrompts}
+        className="rounded-md2 border border-line bg-inset px-3 py-2"
+      >
+        <Collapsible.Trigger className="group w-full flex items-center justify-between gap-2 min-h-9 text-left text-[13px] font-medium text-ink cursor-pointer">
+          <span className="inline-flex items-center gap-1.5">
+            <CaretRight
+              weight="bold"
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
+            />
+            <span>Deepen for interviews (8 prompts)</span>
+          </span>
           <span className="text-ink-3 tabular-nums">
             {filledPromptCount > 0 ? `${filledPromptCount}/8 filled` : promptsOpen ? "Hide" : "Optional"}
           </span>
-        </button>
-        {promptsOpen && (
-          <div id={`${baseId}-prompts`} className="space-y-3 pt-1 border-t border-line">
+        </Collapsible.Trigger>
+        <CantoCollapsiblePanel id={`${baseId}-prompts`}>
+          <div className="space-y-3 pt-2.5 mt-2 border-t border-line pb-1">
             <p className="text-[13px] text-ink-2 leading-relaxed">
               Unpack one deep project once so it answers behavioural questions across different roles.
             </p>
@@ -363,8 +377,8 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
               </span>
             </div>
           </div>
-        )}
-      </div>
+        </CantoCollapsiblePanel>
+      </Collapsible.Root>
 
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
@@ -425,6 +439,7 @@ export const VaultView: FC<VaultViewProps> = ({
   onClearInitialDraftSkill,
   onVaultChanged,
 }) => {
+  const searchId = useId();
   const normalizedDraftSkill = (initialDraftSkill ?? "").trim().slice(0, TITLE_MAX);
 
   const [prevDraftSkill, setPrevDraftSkill] = useState(normalizedDraftSkill);
@@ -436,6 +451,7 @@ export const VaultView: FC<VaultViewProps> = ({
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
+  const [selectedLens, setSelectedLens] = useState<LensFilter>("all");
   const [hasFiltered, setHasFiltered] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -472,6 +488,7 @@ export const VaultView: FC<VaultViewProps> = ({
 
   const requestKey = `${debouncedQuery}\u0000${selectedSkill ?? ""}\u0000${reloadTick}`;
   const unmountedRef = useRef(false);
+  const isCreatingRef = useRef(false);
   const addTriggerRef = useRef<HTMLButtonElement>(null);
   const addFirstTriggerRef = useRef<HTMLButtonElement>(null);
   const createTitleRef = useRef<HTMLInputElement>(null);
@@ -557,7 +574,13 @@ export const VaultView: FC<VaultViewProps> = ({
 
   const isLoading = listState.key !== requestKey;
   const isInitialLoad = listState.key === null;
-  const hasActiveFilter = listState.isFiltered || Boolean(debouncedQuery || selectedSkill !== null);
+  const visibleItems =
+    selectedLens === "all"
+      ? listState.items
+      : listState.items.filter((item) => item.story_lens === selectedLens);
+  const hasActiveFilter =
+    listState.isFiltered ||
+    Boolean(debouncedQuery || selectedSkill !== null || selectedLens !== "all");
 
   const clearInitialDraft = () => {
     setDraftSeedSkill("");
@@ -589,6 +612,7 @@ export const VaultView: FC<VaultViewProps> = ({
   const clearFilters = () => {
     clearSearch();
     setSelectedSkill(null);
+    setSelectedLens("all");
     setArmedDeleteId(null);
   };
 
@@ -600,13 +624,22 @@ export const VaultView: FC<VaultViewProps> = ({
 
   const handleCreateStory = async (payload: StoryPayload) => {
     const hadFetchError = listState.error !== null;
-    const created = await createVaultItem(payload);
+    isCreatingRef.current = true;
+    let created: ProofItem;
+    try {
+      created = await createVaultItem(payload);
+    } finally {
+      isCreatingRef.current = false;
+    }
     if (unmountedRef.current) return;
 
-    const filterActive = Boolean(searchInput.trim() || debouncedQuery || selectedSkill !== null);
+    const filterActive = Boolean(
+      searchInput.trim() || debouncedQuery || selectedSkill !== null || selectedLens !== "all",
+    );
     if (filterActive || hadFetchError) {
       clearSearch();
       setSelectedSkill(null);
+      setSelectedLens("all");
     }
 
     setListState((prev) => {
@@ -716,8 +749,12 @@ export const VaultView: FC<VaultViewProps> = ({
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div role="search" className="relative flex-1 max-w-md flex items-center">
+            <label htmlFor={searchId} className="sr-only">
+              Search your proof vault
+            </label>
             <MagnifyingGlass weight="regular" className="w-4 h-4 text-ink-3 absolute left-3 pointer-events-none" aria-hidden="true" />
             <input
+              id={searchId}
               type="search"
               aria-label="Search your proof vault"
               value={searchInput}
@@ -742,13 +779,51 @@ export const VaultView: FC<VaultViewProps> = ({
             )}
           </div>
 
-          {!isInitialLoad && (listState.items.length > 0 || hasActiveFilter) && (
+          {!isInitialLoad && (visibleItems.length > 0 || hasActiveFilter) && (
             <p className="text-[13px] text-ink-3 tabular-nums">
-              {plural(listState.items.length, "story", "stories")}
+              {plural(visibleItems.length, "story", "stories")}
               {isLoading ? " (updating...)" : ""}
             </p>
           )}
         </div>
+
+        {!isInitialLoad && (listState.items.length > 0 || selectedLens !== "all") && (
+          <Tabs.Root value={selectedLens} onValueChange={(nextVal) => { setHasFiltered(true); setSelectedLens(nextVal as LensFilter); setArmedDeleteId(null); }}>
+            <div className="sm:border-b sm:border-line">
+              <Tabs.List
+                activateOnFocus
+                aria-label="Filter stories by interview lens"
+                className="flex flex-wrap items-center gap-1.5 sm:gap-1"
+              >
+                {LENS_FILTER_TABS.map((tab) => {
+                  const isSelected = selectedLens === tab.id;
+                  const count =
+                    tab.id === "all"
+                      ? listState.items.length
+                      : listState.items.filter((it) => it.story_lens === tab.id).length;
+                  return (
+                    <Tabs.Tab
+                      key={tab.id}
+                      id={`${searchId}-lens-${tab.id}`}
+                      value={tab.id}
+                      aria-controls={`${searchId}-vault-panel`}
+                      className={`min-h-9 px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-none cursor-pointer shrink-0 ${
+                        isSelected
+                          ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
+                          : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className={`tabular-nums text-[13px] ${isSelected ? "text-accent sm:text-ink-3" : "text-ink-3"}`}>
+                        {formatInt(count)}
+                      </span>
+                    </Tabs.Tab>
+                  );
+                })}
+              </Tabs.List>
+            </div>
+          </Tabs.Root>
+        )}
 
         {(listState.allSkills.length > 0 || selectedSkill !== null) && (
           <div role="group" aria-label="Filter stories by skill" className="flex flex-wrap items-center gap-1.5">
@@ -768,19 +843,25 @@ export const VaultView: FC<VaultViewProps> = ({
         )}
       </section>
 
-      {composerOpen && (
-        <section className="panel p-5 sm:p-6" aria-label="New proof story">
-          <VaultStoryForm
-            key={`create-${composerKeySeed}-${draftSeedSkill}`}
-            mode="create"
-            initialSkillsText={draftSeedSkill}
-            draftSkillBadge={draftSeedSkill}
-            titleInputRef={createTitleRef}
-            onCancel={closeCreateComposer}
-            onSubmit={handleCreateStory}
-          />
-        </section>
-      )}
+      <CantoDialog
+        open={composerOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isCreatingRef.current) closeCreateComposer();
+        }}
+        ariaLabel="New proof story"
+        initialFocus={createTitleRef}
+        popupClassName="p-5 sm:p-6 max-w-2xl w-[min(100vw-1.5rem,42rem)] max-h-[85dvh] overflow-y-auto overscroll-contain"
+      >
+        <VaultStoryForm
+          key={`create-${composerKeySeed}-${draftSeedSkill}`}
+          mode="create"
+          initialSkillsText={draftSeedSkill}
+          draftSkillBadge={draftSeedSkill}
+          titleInputRef={createTitleRef}
+          onCancel={closeCreateComposer}
+          onSubmit={handleCreateStory}
+        />
+      </CantoDialog>
 
       {!isInitialLoad && !hasActiveFilter && !listState.error && listState.items.length > 0 && (() => {
         const covered = {
@@ -819,7 +900,13 @@ export const VaultView: FC<VaultViewProps> = ({
       )}
 
       {isInitialLoad && !listState.error ? (
-        <div className="panel p-5 sm:p-6 space-y-5" role="status" aria-busy="true" aria-label="Loading Proof Vault stories">
+        <div
+          id={`${searchId}-vault-panel`}
+          role="status"
+          aria-busy="true"
+          aria-label="Loading Proof Vault stories"
+          className="panel p-5 sm:p-6 space-y-5"
+        >
           {[0, 1, 2].map((row) => (
             <div key={row} className="space-y-2.5">
               <div className="skeleton h-5 w-56" />
@@ -828,19 +915,24 @@ export const VaultView: FC<VaultViewProps> = ({
             </div>
           ))}
         </div>
-      ) : !listState.error && listState.items.length === 0 ? (
+      ) : !listState.error && visibleItems.length === 0 ? (
         hasActiveFilter ? (
-          <div className="panel p-6 sm:p-8 space-y-3">
+          <div
+            id={`${searchId}-vault-panel`}
+            role="tabpanel"
+            aria-labelledby={`${searchId}-lens-${selectedLens}`}
+            className="panel p-6 sm:p-8 space-y-3"
+          >
             <h2 className="font-serif text-[18px] font-semibold text-ink">No stories match your filter.</h2>
             <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
-              Try another search term or clear your active skill filter to see all saved proof.
+              Try another search term or clear your active skill or lens filter to see all saved proof.
             </p>
             <button type="button" onClick={clearFilters} className="btn btn-secondary min-h-9">
               Clear filters
             </button>
           </div>
         ) : (
-          <div className="panel p-6 sm:p-8 space-y-4">
+          <div id={`${searchId}-vault-panel`} className="panel p-6 sm:p-8 space-y-4">
             <div className="space-y-2">
               <h2 className="font-serif text-[18px] font-semibold text-ink">No stories in your Vault yet</h2>
               <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
@@ -861,10 +953,16 @@ export const VaultView: FC<VaultViewProps> = ({
             </button>
           </div>
         )
-      ) : listState.items.length > 0 ? (
-        <div className="panel" aria-busy={isLoading}>
+      ) : visibleItems.length > 0 ? (
+        <div
+          id={`${searchId}-vault-panel`}
+          role="tabpanel"
+          aria-labelledby={`${searchId}-lens-${selectedLens}`}
+          className="panel"
+          aria-busy={isLoading}
+        >
           <ul className="divide-y divide-line">
-            {listState.items.map((item, idx) => {
+            {visibleItems.map((item, idx) => {
               const isEditing = editingId === item.id;
               const isArmedDelete = armedDeleteId === item.id;
               const isDeleting = deletingIds.has(item.id);

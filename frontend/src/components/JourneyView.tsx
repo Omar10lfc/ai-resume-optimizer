@@ -5,12 +5,14 @@ import {
   useRef,
   useState,
   type FC,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { Tabs } from "@base-ui/react/tabs";
 import {
   Archive,
   ArrowCounterClockwise,
   ArrowRight,
+  CaretRight,
   Check,
   Copy,
   DownloadSimple,
@@ -47,8 +49,6 @@ import {
   formatConversionPct,
   restoreOverdueFollowup,
 } from "../lib/journeyFollowup";
-import { useFocusTrap } from "../lib/useFocusTrap";
-import { useModalClose } from "../lib/useModalClose";
 import type {
   ApplicationDetail,
   ApplicationSummary,
@@ -59,6 +59,7 @@ import type {
 } from "../types";
 import { InlineAlert } from "./InlineAlert";
 import { InterviewPocketModal } from "./InterviewPocketModal";
+import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
 export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
@@ -212,7 +213,6 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
   const titleId = useId();
   const subjectId = useId();
   const bodyId = useId();
-  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
@@ -223,9 +223,6 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const [announcement, setAnnouncement] = useState("");
-
-  const { leaving, requestClose } = useModalClose(onClose);
-  useFocusTrap(true, dialogRef, requestClose, closeBtnRef);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -269,22 +266,15 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        aria-hidden="true"
-        onClick={requestClose}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm"
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-panel relative z-10 max-w-lg w-full max-h-[85dvh] flex flex-col bg-surface border border-line rounded-lg2 shadow-pop overflow-hidden"
-      >
+    <CantoDialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      ariaLabelledBy={titleId}
+      initialFocus={closeBtnRef}
+      popupClassName="p-0 max-w-lg w-[min(100vw-1.5rem,32rem)] max-h-[85dvh] flex flex-col overflow-hidden"
+    >
         <div role="status" aria-live="polite" className="sr-only">
           {announcement}
         </div>
@@ -303,7 +293,7 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
           <button
             ref={closeBtnRef}
             type="button"
-            onClick={requestClose}
+            onClick={onClose}
             aria-label="Close follow-up draft"
             className="w-9 h-9 shrink-0 flex items-center justify-center rounded-sm2 text-ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer"
           >
@@ -347,7 +337,7 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
         <footer className="shrink-0 flex items-center justify-end gap-2 px-5 py-3 border-t border-line bg-surface">
           <button
             type="button"
-            onClick={requestClose}
+            onClick={onClose}
             className="btn btn-ghost btn-sm min-h-9"
           >
             Close
@@ -370,8 +360,7 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
             <span>{copied ? "Copied" : "Copy draft"}</span>
           </button>
         </footer>
-      </div>
-    </div>
+    </CantoDialog>
   );
 };
 
@@ -428,7 +417,6 @@ export const JourneyView: FC<JourneyViewProps> = ({
   const [pocketApp, setPocketApp] = useState<ApplicationDetail | null>(null);
   const [followupItem, setFollowupItem] = useState<OverdueFollowup | null>(null);
 
-  const tabRefs = useRef(new Map<JourneyFilter, HTMLButtonElement | null>());
   const detailCacheRef = useRef(new Map<number, ApplicationDetail>());
   const appsRequestKeyRef = useRef(appsRequestKey);
   const insightsSeqRef = useRef(0);
@@ -557,24 +545,6 @@ export const JourneyView: FC<JourneyViewProps> = ({
     setArmedDeleteId(null);
     setLoadMoreError(null);
   }, []);
-
-  const handleFilterTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") {
-      nextIdx = (idx + 1) % FILTER_TABS.length;
-    } else if (e.key === "ArrowLeft") {
-      nextIdx = (idx - 1 + FILTER_TABS.length) % FILTER_TABS.length;
-    } else if (e.key === "Home") {
-      nextIdx = 0;
-    } else if (e.key === "End") {
-      nextIdx = FILTER_TABS.length - 1;
-    }
-    if (nextIdx === null) return;
-    e.preventDefault();
-    const target = FILTER_TABS[nextIdx].id;
-    selectFilterTab(target);
-    tabRefs.current.get(target)?.focus();
-  };
 
   const triggerGoldSettle = useCallback((appId: number) => {
     setSettlingId(appId);
@@ -1087,50 +1057,44 @@ export const JourneyView: FC<JourneyViewProps> = ({
             Your chapters
           </h2>
 
-          <div className="sm:border-b sm:border-line">
-            <div
-              role="tablist"
-              aria-label="Filter chapters by stage"
-              className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-1 sm:overflow-x-auto"
-            >
-              {FILTER_TABS.map((tab, idx) => {
-                const isSelected = filter === tab.id;
-                const count = countForFilterTab(tab.id, insights, allLoadedTotal);
-                return (
-                  <button
-                    key={tab.id}
-                    id={`${baseId}-tab-${tab.id}`}
-                    ref={(el) => {
-                      tabRefs.current.set(tab.id, el);
-                    }}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    aria-controls="journey-chapters-panel"
-                    tabIndex={isSelected ? 0 : -1}
-                    onClick={() => selectFilterTab(tab.id)}
-                    onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
-                    className={`min-h-9 sm:min-h-10 px-2.5 sm:px-3 py-1.5 sm:py-2 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-none cursor-pointer shrink-0 ${
-                      isSelected
-                        ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
-                        : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    {count !== null && (
-                      <span
-                        className={`tabular-nums text-[13px] ${
-                          isSelected ? "text-accent sm:text-ink-3" : "text-ink-3"
-                        }`}
-                      >
-                        {formatInt(count)}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+          <Tabs.Root value={filter} onValueChange={(nextVal) => selectFilterTab(nextVal as JourneyFilter)}>
+            <div className="sm:border-b sm:border-line">
+              <Tabs.List
+                activateOnFocus
+                aria-label="Filter chapters by stage"
+                className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-1 sm:overflow-x-auto"
+              >
+                {FILTER_TABS.map((tab) => {
+                  const isSelected = filter === tab.id;
+                  const count = countForFilterTab(tab.id, insights, allLoadedTotal);
+                  return (
+                    <Tabs.Tab
+                      key={tab.id}
+                      id={`${baseId}-tab-${tab.id}`}
+                      value={tab.id}
+                      aria-controls="journey-chapters-panel"
+                      className={`min-h-9 sm:min-h-10 px-2.5 sm:px-3 py-1.5 sm:py-2 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap rounded-sm2 sm:rounded-none border sm:border-0 sm:border-b-2 transition-none cursor-pointer shrink-0 ${
+                        isSelected
+                          ? "bg-accent-tint border-accent/35 sm:bg-transparent sm:border-accent text-accent font-semibold"
+                          : "bg-raised border-line sm:bg-transparent sm:border-transparent text-ink-2 font-medium [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      {count !== null && (
+                        <span
+                          className={`tabular-nums text-[13px] ${
+                            isSelected ? "text-accent sm:text-ink-3" : "text-ink-3"
+                          }`}
+                        >
+                          {formatInt(count)}
+                        </span>
+                      )}
+                    </Tabs.Tab>
+                  );
+                })}
+              </Tabs.List>
             </div>
-          </div>
+          </Tabs.Root>
 
           <div
             id="journey-chapters-panel"
@@ -1260,19 +1224,23 @@ export const JourneyView: FC<JourneyViewProps> = ({
                         </div>
 
                         {/* Expandable Personal note */}
-                        <div className="space-y-2">
+                        <Collapsible.Root
+                          open={noteOpen}
+                          onOpenChange={(open) =>
+                            setOpenNotes((prev) => ({ ...prev, [app.id]: open }))
+                          }
+                          className="space-y-1"
+                        >
                           <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
-                            <button
-                              type="button"
-                              aria-expanded={noteOpen}
-                              onClick={() =>
-                                setOpenNotes((prev) => ({ ...prev, [app.id]: !prev[app.id] }))
-                              }
-                              className="inline-flex items-center gap-1.5 min-h-9 px-2 -ml-2 rounded-sm2 text-[13px] font-medium text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer shrink-0"
-                            >
+                            <Collapsible.Trigger className="group inline-flex items-center gap-1.5 min-h-9 px-2 -ml-2 rounded-sm2 text-[13px] font-medium text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink [@media(hover:hover)_and_(pointer:fine)]:hover:bg-raised-hover press-scale cursor-pointer shrink-0">
+                              <CaretRight
+                                weight="bold"
+                                aria-hidden="true"
+                                className="w-3.5 h-3.5 text-ink-3 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none group-aria-expanded:rotate-90"
+                              />
                               <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               <span>{noteOpen ? "Hide note" : "Personal note"}</span>
-                            </button>
+                            </Collapsible.Trigger>
                             {!noteOpen && savedNote.trim() && (
                               <p className="text-[13px] text-ink-3 leading-relaxed max-w-[65ch] line-clamp-2 [overflow-wrap:anywhere] pt-1.5">
                                 {savedNote}
@@ -1280,10 +1248,10 @@ export const JourneyView: FC<JourneyViewProps> = ({
                             )}
                           </div>
 
-                          {noteOpen && (
-                            <div className="space-y-2 max-w-[65ch]">
-                              <label htmlFor={noteInputId} className="sr-only">
-                                Personal note for {displayTitle}
+                          <CantoCollapsiblePanel>
+                            <div className="space-y-2 max-w-[65ch] pt-1.5">
+                              <label htmlFor={noteInputId} className="field-label mb-1">
+                                Personal note
                               </label>
                               <textarea
                                 id={noteInputId}
@@ -1316,8 +1284,8 @@ export const JourneyView: FC<JourneyViewProps> = ({
                                 </button>
                               </div>
                             </div>
-                          )}
-                        </div>
+                          </CantoCollapsiblePanel>
+                        </Collapsible.Root>
 
                         {/* Row actions */}
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">

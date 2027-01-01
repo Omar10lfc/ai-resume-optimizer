@@ -3551,8 +3551,11 @@ test("Task V2.2-3: JourneyView SSR renders stage conversion funnel, follow-up nu
     assert.equal(journeySrc.includes("ease-in"), false);
     assert.equal(journeySrc.includes("scale(0)"), false);
     assert.ok(journeySrc.includes("motion-reduce:transition-none"));
-    assert.ok(journeySrc.includes("useFocusTrap"));
-    assert.ok(journeySrc.includes("useModalClose"));
+    assert.ok(journeySrc.includes("CantoDialog"));
+    assert.ok(journeySrc.includes("@base-ui/react/tabs"));
+    assert.ok(journeySrc.includes("@base-ui/react/collapsible"));
+    assert.equal(journeySrc.includes("useFocusTrap"), false);
+    assert.equal(journeySrc.includes("useModalClose"), false);
     assert.ok(journeySrc.includes('aria-live="polite"'));
     assert.ok(journeySrc.includes('setAnnouncement("")'), "copy reset timer must clear live announcement");
     assert.ok(journeySrc.includes("restoreOverdueFollowup"), "rollback must restore overdue item");
@@ -4123,4 +4126,14 @@ test("Task UI-4 upgrades Craft flow with SpringCheck, neutral clipped inputs, fl
   } finally {
     await vite.close();
   }
+});
+
+test("Task UI-6 migrates JourneyView and VaultView to Base UI and retires useFocusTrap and useModalClose", () => {
+  const vaultSrc = fs.readFileSync(path.resolve("src/components/VaultView.tsx"), "utf-8");
+  assert.ok(vaultSrc.includes("CantoDialog"));
+  assert.ok(vaultSrc.includes("@base-ui/react/tabs"));
+  assert.ok(vaultSrc.includes("@base-ui/react/collapsible"));
+  assert.ok(vaultSrc.includes("CantoCollapsiblePanel"));
+  assert.equal(fs.existsSync(path.resolve("src/lib/useFocusTrap.ts")), false);
+  assert.equal(fs.existsSync(path.resolve("src/lib/useModalClose.ts")), false);
 });
