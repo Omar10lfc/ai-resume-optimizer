@@ -1,9 +1,8 @@
 import { useRef, useState, type ElementType, type FC } from "react";
 import { ArrowLeft, ArrowRight, MagnifyingGlass, ShieldCheck, WarningCircle, X } from "@phosphor-icons/react";
 import { CantoMark } from "./CantoMark";
+import { CantoDialog } from "./ui/CantoPrimitives";
 import { writeOnboarded } from "../lib/onboarding";
-import { useFocusTrap } from "../lib/useFocusTrap";
-import { useModalClose } from "../lib/useModalClose";
 import type { BackendStorageMode } from "../api";
 
 /**
@@ -66,14 +65,12 @@ const OnboardingDialog: FC<{ onDone: () => void; storageMode: BackendStorageMode
   storageMode,
 }) => {
   const [step, setStep] = useState(0);
-  const dialogRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
 
-  const { leaving, requestClose: finish } = useModalClose(onDone, () => {
+  const finish = () => {
     void writeOnboarded();
-  });
-
-  useFocusTrap(true, dialogRef, finish, primaryRef);
+    onDone();
+  };
 
   const steps = getOnboardingSteps(storageMode);
   const currentStep = steps[step];
@@ -81,85 +78,76 @@ const OnboardingDialog: FC<{ onDone: () => void; storageMode: BackendStorageMode
   const isLast = step === steps.length - 1;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label="Skip onboarding"
-        onClick={finish}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm cursor-default"
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="onboarding-title"
-        tabIndex={-1}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-panel relative z-10 panel w-full max-w-sm p-6 shadow-pop max-h-[90dvh] overflow-y-auto"
-      >
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-1.5" aria-hidden="true">
-            {steps.map((item, i) => (
-              <span
-                key={item.title}
-                className={`h-1 w-4 rounded-sm2 transition-colors duration-200 ${i === step ? "bg-accent" : "bg-line-strong"}`}
-              />
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={finish}
-            aria-label="Skip onboarding"
-            className="w-9 h-9 flex items-center justify-center rounded-sm2 text-ink-3 hover:text-ink hover:bg-raised-hover press-scale cursor-pointer"
-          >
-            <X weight="bold" className="w-4 h-4" />
-          </button>
+    <CantoDialog
+      open
+      onOpenChange={(next) => {
+        if (!next) finish();
+      }}
+      ariaLabelledBy="onboarding-title"
+      initialFocus={primaryRef}
+      backdropClassName="z-[65] backdrop-blur-sm"
+      popupClassName="z-[70] w-full max-w-sm p-6 max-h-[90dvh]"
+    >
+      <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center gap-1.5" aria-hidden="true">
+          {steps.map((item, i) => (
+            <span
+              key={item.title}
+              className={`h-1 w-4 rounded-sm2 transition-colors duration-200 ${i === step ? "bg-accent" : "bg-line-strong"}`}
+            />
+          ))}
         </div>
+        <button
+          type="button"
+          onClick={finish}
+          aria-label="Skip onboarding"
+          className="w-9 h-9 flex items-center justify-center rounded-sm2 text-ink-3 hover:text-ink hover:bg-raised-hover press-scale cursor-pointer"
+        >
+          <X weight="bold" className="w-4 h-4" />
+        </button>
+      </div>
 
-        {StepIcon ? (
-          <div className="w-10 h-10 rounded-md2 flex items-center justify-center mb-4 bg-accent-tint text-accent border border-line">
-            <StepIcon weight="bold" className="w-5 h-5" />
-          </div>
-        ) : (
-          <div className="mb-4 inline-flex items-center justify-center p-2 rounded-md2 bg-inset border border-line">
-            <CantoMark size={28} />
-          </div>
-        )}
+      {StepIcon ? (
+        <div className="w-10 h-10 rounded-md2 flex items-center justify-center mb-4 bg-accent-tint text-accent border border-line">
+          <StepIcon weight="bold" className="w-5 h-5" />
+        </div>
+      ) : (
+        <div className="mb-4 inline-flex items-center justify-center p-2 rounded-md2 bg-inset border border-line">
+          <CantoMark size={28} />
+        </div>
+      )}
 
-        <h2 id="onboarding-title" className="text-base font-semibold text-ink mb-1.5">
-          {currentStep.title}
-        </h2>
-        <p className="text-sm text-ink-2 leading-relaxed mb-6 max-w-[65ch]">{currentStep.body}</p>
+      <h2 id="onboarding-title" className="text-base font-semibold text-ink mb-1.5">
+        {currentStep.title}
+      </h2>
+      <p className="text-sm text-ink-2 leading-relaxed mb-6 max-w-[65ch]">{currentStep.body}</p>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" onClick={finish} className="btn btn-ghost btn-sm min-h-9">
-            Skip tour
-          </button>
-          <div className="flex items-center gap-2">
-            {step > 0 && (
-              <button
-                type="button"
-                onClick={() => setStep((s) => s - 1)}
-                className="btn btn-secondary min-h-9"
-              >
-                <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
-                <span>Back</span>
-              </button>
-            )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button type="button" onClick={finish} className="btn btn-ghost btn-sm min-h-9">
+          Skip tour
+        </button>
+        <div className="flex items-center gap-2">
+          {step > 0 && (
             <button
-              ref={primaryRef}
               type="button"
-              onClick={() => (isLast ? finish() : setStep((s) => s + 1))}
-              className="btn btn-primary min-h-9"
+              onClick={() => setStep((s) => s - 1)}
+              className="btn btn-secondary min-h-9"
             >
-              <span>{isLast ? "Get started" : "Next"}</span>
-              <ArrowRight weight="bold" className="w-3.5 h-3.5" />
+              <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
+              <span>Back</span>
             </button>
-          </div>
+          )}
+          <button
+            ref={primaryRef}
+            type="button"
+            onClick={() => (isLast ? finish() : setStep((s) => s + 1))}
+            className="btn btn-primary min-h-9"
+          >
+            <span>{isLast ? "Get started" : "Next"}</span>
+            <ArrowRight weight="bold" className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
-    </div>
+    </CantoDialog>
   );
 };

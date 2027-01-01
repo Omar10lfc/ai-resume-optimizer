@@ -3966,3 +3966,64 @@ test("Task UI-2 Header migrates workspace tabs and lazy ThemeMenuPopover to Base
     await vite.close();
   }
 });
+
+test("Task UI-3 migrates SettingsModal, Onboarding, and PrivacyTermsPage to CantoDialog, HoldButton, and KeyReveal", async () => {
+  for (const rel of [
+    "../src/components/SettingsModal.tsx",
+    "../src/components/Onboarding.tsx",
+    "../src/PrivacyTermsPage.tsx",
+  ]) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.ok(src.includes("CantoDialog"), `${rel} must use CantoDialog`);
+    assert.equal(src.includes("useFocusTrap"), false, `${rel} must not use useFocusTrap`);
+    assert.equal(src.includes("useModalClose"), false, `${rel} must not use useModalClose`);
+  }
+
+  const settingsSrc = fs.readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
+  const holdBtnSrc = fs.readFileSync(new URL("../src/components/ui/HoldButton.tsx", import.meta.url), "utf8");
+  const primitivesSrc = fs.readFileSync(new URL("../src/components/ui/CantoPrimitives.tsx", import.meta.url), "utf8");
+  assert.ok(settingsSrc.includes("@base-ui/react/tabs"));
+  assert.ok(settingsSrc.includes("HoldButton"));
+  assert.ok(settingsSrc.includes("KeyReveal"));
+  assert.equal(settingsSrc.includes("local SQLite mode"), false);
+  assert.ok(holdBtnSrc.includes("e.nativeEvent.stopImmediatePropagation()"));
+  assert.ok(holdBtnSrc.includes("if (e.repeat) return;"));
+  assert.ok(holdBtnSrc.includes("onPointerLeave={() => cancelHold(true)}"));
+  assert.ok(primitivesSrc.includes('aria-modal="true"'));
+
+  const vite = await createServer({
+    root: path.resolve("."),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  });
+  try {
+    const { SettingsModal } = await vite.ssrLoadModule("/src/components/SettingsModal.tsx");
+    const { Onboarding } = await vite.ssrLoadModule("/src/components/Onboarding.tsx");
+    const { PrivacyTermsPage } = await vite.ssrLoadModule("/src/PrivacyTermsPage.tsx");
+
+    const settingsHtml = renderToStaticMarkup(
+      React.createElement(SettingsModal, { isOpen: true, onClose() {}, storageMode: "stateless" }),
+    );
+    assert.ok(settingsHtml.includes('role="dialog"'));
+    assert.ok(settingsHtml.includes('aria-modal="true"'));
+    assert.ok(settingsHtml.includes('id="settings-llm-key"'));
+    assert.ok(settingsHtml.includes('aria-pressed="false"'));
+    assert.ok(settingsHtml.includes("Forget local data"));
+    assert.ok(settingsHtml.includes("automatic crash-safe backups") || settingsHtml.includes("Browser-local storage active"));
+
+    const onboardingHtml = renderToStaticMarkup(
+      React.createElement(Onboarding, { open: true, onDone() {}, storageMode: "local_sqlite" }),
+    );
+    assert.ok(onboardingHtml.includes('role="dialog"'));
+    assert.ok(onboardingHtml.includes('id="onboarding-title"'));
+
+    const privacyHtml = renderToStaticMarkup(
+      React.createElement(PrivacyTermsPage, { onClose() {} }),
+    );
+    assert.ok(privacyHtml.includes('role="dialog"'));
+    assert.ok(privacyHtml.includes('id="privacy-title"'));
+  } finally {
+    await vite.close();
+  }
+});

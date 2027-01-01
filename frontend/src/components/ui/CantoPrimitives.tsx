@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Switch } from "@base-ui/react/switch";
 import { Popover } from "@base-ui/react/popover";
@@ -6,6 +6,70 @@ import { Collapsible } from "@base-ui/react/collapsible";
 
 function joinClasses(base: string, extra?: string): string {
   return extra && extra.trim() ? `${base} ${extra}` : base;
+}
+
+export interface CantoDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  ariaLabelledBy?: string;
+  ariaLabel?: string;
+  initialFocus?: ComponentProps<typeof Dialog.Popup>["initialFocus"];
+  popupClassName?: string;
+  backdropClassName?: string;
+  children: ReactNode;
+}
+
+/**
+ * SSR-safe Base UI Dialog wrapper.
+ * In Node SSR (`typeof document === "undefined"`), `<Dialog.Portal>` emits an empty string;
+ * render the equivalent semantic backdrop + dialog shell so SSR contract tests inspect content.
+ */
+export function CantoDialog({
+  open,
+  onOpenChange,
+  ariaLabelledBy,
+  ariaLabel,
+  initialFocus,
+  popupClassName,
+  backdropClassName,
+  children,
+}: CantoDialogProps) {
+  if (!open) return null;
+  if (typeof document === "undefined") {
+    return (
+      <>
+        <div
+          aria-hidden="true"
+          className={joinClasses("base-backdrop", backdropClassName)}
+        />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={ariaLabelledBy}
+          aria-label={ariaLabel}
+          className={joinClasses("base-dialog-popup", popupClassName)}
+        >
+          {children}
+        </div>
+      </>
+    );
+  }
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <CantoDialogBackdrop className={backdropClassName} />
+        <CantoDialogPopup
+          aria-modal="true"
+          aria-labelledby={ariaLabelledBy}
+          aria-label={ariaLabel}
+          initialFocus={initialFocus}
+          className={popupClassName}
+        >
+          {children}
+        </CantoDialogPopup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 
 export function CantoDialogBackdrop({

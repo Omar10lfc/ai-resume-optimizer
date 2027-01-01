@@ -5,10 +5,8 @@ import {
   useState,
   type FC,
   type FormEvent as ReactFormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
+import { Tabs } from "@base-ui/react/tabs";
 import {
   ArrowClockwise,
   Check,
@@ -47,8 +45,9 @@ import type {
 import { LLM_PROVIDER_OPTIONS, getProviderOption } from "../lib/llmProviders";
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
-import { useFocusTrap } from "../lib/useFocusTrap";
-import { useModalClose } from "../lib/useModalClose";
+import { CantoDialog } from "./ui/CantoPrimitives";
+import { HoldButton } from "./ui/HoldButton";
+import { KeyReveal } from "./ui/KeyReveal";
 
 /**
  * Connection settings and local/server data controls.
@@ -141,8 +140,6 @@ const SettingsDialog: FC<{
   const [licenseBusy, setLicenseBusy] = useState(false);
   const [licenseError, setLicenseError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
-  const [holding, setHolding] = useState(false);
-  const [keyboardArmed, setKeyboardArmed] = useState(false);
   const [eraseDone, setEraseDone] = useState(false);
   const [deleteAllText, setDeleteAllText] = useState("");
   const [deleteAllBusy, setDeleteAllBusy] = useState(false);
@@ -153,17 +150,13 @@ const SettingsDialog: FC<{
   const [backupError, setBackupError] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
 
-  const dialogRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const pointerInteractionRef = useRef(false);
   const unmountedRef = useRef(false);
   const licenseKeyRef = useRef("");
   const testSeqRef = useRef(0);
 
   const saveTimerRef = useRef<number | null>(null);
-  const holdTimerRef = useRef<number | null>(null);
   const eraseDoneTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -196,21 +189,11 @@ const SettingsDialog: FC<{
     return () => {
       unmountedRef.current = true;
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
       if (eraseDoneTimerRef.current !== null) window.clearTimeout(eraseDoneTimerRef.current);
     };
   }, []);
 
-  const { leaving, requestClose } = useModalClose(onClose, () => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    setHolding(false);
-    setKeyboardArmed(false);
-  });
-
-  useFocusTrap(true, dialogRef, requestClose, firstInputRef);
+  const requestClose = onClose;
 
   const clearConnectionProbe = (resetServerLocal = false) => {
     testSeqRef.current += 1;
@@ -357,7 +340,6 @@ const SettingsDialog: FC<{
     );
     await clearActiveSession();
     if (unmountedRef.current) return;
-    setKeyboardArmed(false);
     setEraseDone(true);
     if (eraseDoneTimerRef.current !== null) {
       window.clearTimeout(eraseDoneTimerRef.current);
@@ -370,73 +352,6 @@ const SettingsDialog: FC<{
     }, 4000);
     onLocalDataErased?.();
   }, [onLocalDataErased]);
-
-  const cancelHold = useCallback((clearPointer = false) => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    if (clearPointer) {
-      pointerInteractionRef.current = false;
-    }
-    setHolding(false);
-  }, []);
-
-  const handleHoldStart = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (!(e.button === 0 || e.pointerType !== "mouse")) return;
-    pointerInteractionRef.current = true;
-    setKeyboardArmed(false);
-    cancelHold(false);
-    setHolding(true);
-    holdTimerRef.current = window.setTimeout(() => {
-      holdTimerRef.current = null;
-      setHolding(false);
-      void runLocalErase();
-    }, 1500);
-  };
-
-  const handleHoldKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "Escape" && keyboardArmed) {
-      e.preventDefault();
-      e.stopPropagation();
-      setKeyboardArmed(false);
-      return;
-    }
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      if (keyboardArmed) {
-        setKeyboardArmed(false);
-        void runLocalErase();
-      } else {
-        setKeyboardArmed(true);
-      }
-    }
-  };
-
-  const handleHoldClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
-    if (pointerInteractionRef.current || e.detail !== 0) {
-      pointerInteractionRef.current = false;
-      return;
-    }
-    if (keyboardArmed) {
-      setKeyboardArmed(false);
-      void runLocalErase();
-    } else {
-      setKeyboardArmed(true);
-    }
-  };
-
-  const handleSettingsTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex: number | null = null;
-    if (e.key === "ArrowRight") nextIndex = (index + 1) % SETTINGS_TABS.length;
-    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
-    else if (e.key === "Home") nextIndex = 0;
-    else if (e.key === "End") nextIndex = SETTINGS_TABS.length - 1;
-    if (nextIndex === null) return;
-    e.preventDefault();
-    setSettingsTab(SETTINGS_TABS[nextIndex].id);
-    tabRefs.current[nextIndex]?.focus();
-  };
 
   const isStateless = storageMode === "stateless";
 
@@ -534,24 +449,16 @@ const SettingsDialog: FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label="Close settings"
-        onClick={requestClose}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm cursor-default"
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-title"
-        tabIndex={-1}
-        data-leaving={leaving ? "true" : undefined}
-        className="modal-panel relative z-10 panel w-full max-w-md shadow-pop max-h-[90dvh] flex flex-col overflow-hidden"
-      >
+    <CantoDialog
+      open
+      onOpenChange={(next) => {
+        if (!next) requestClose();
+      }}
+      ariaLabelledBy="settings-title"
+      initialFocus={firstInputRef}
+      backdropClassName="backdrop-blur-sm"
+      popupClassName="w-full max-w-md p-0 max-h-[90dvh] flex flex-col overflow-hidden"
+    >
         <div className="shrink-0 flex items-center justify-between px-5 pt-5 pb-3 border-b border-line">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-md2 bg-accent-tint text-accent border border-accent/20">
@@ -574,38 +481,39 @@ const SettingsDialog: FC<{
           </button>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Settings sections"
-          className="shrink-0 grid grid-cols-3 gap-1 px-5 pt-2.5 border-b border-line bg-surface"
+        <Tabs.Root
+          value={settingsTab}
+          onValueChange={(val) => {
+            if (val === "connection" || val === "preferences" || val === "data") {
+              setSettingsTab(val);
+            }
+          }}
         >
-          {SETTINGS_TABS.map((tab, idx) => {
-            const isSelected = settingsTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[idx] = el;
-                }}
-                id={`settings-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                aria-controls={`settings-panel-${tab.id}`}
-                tabIndex={isSelected ? 0 : -1}
-                onClick={() => setSettingsTab(tab.id)}
-                onKeyDown={(e) => handleSettingsTabKeyDown(e, idx)}
-                className={`min-h-9 px-2 pb-2 text-[13px] whitespace-nowrap border-b-2 cursor-pointer transition-colors duration-150 motion-reduce:transition-none ${
-                  isSelected
-                    ? "border-accent text-accent font-semibold"
-                    : "border-transparent text-ink-2 font-medium hover:text-ink"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+          <Tabs.List
+            activateOnFocus
+            aria-label="Settings sections"
+            className="shrink-0 grid grid-cols-3 gap-1 px-5 pt-2.5 border-b border-line bg-surface"
+          >
+            {SETTINGS_TABS.map((tab) => {
+              const isSelected = settingsTab === tab.id;
+              return (
+                <Tabs.Tab
+                  key={tab.id}
+                  id={`settings-tab-${tab.id}`}
+                  value={tab.id}
+                  aria-controls={`settings-panel-${tab.id}`}
+                  className={`min-h-9 px-2 pb-2 text-[13px] whitespace-nowrap border-b-2 cursor-pointer transition-colors duration-150 motion-reduce:transition-none ${
+                    isSelected
+                      ? "border-accent text-accent font-semibold"
+                      : "border-transparent text-ink-2 font-medium hover:text-ink"
+                  }`}
+                >
+                  {tab.label}
+                </Tabs.Tab>
+              );
+            })}
+          </Tabs.List>
+        </Tabs.Root>
 
         <form onSubmit={handleSave} className="flex flex-col flex-1 min-h-0">
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
@@ -683,14 +591,11 @@ const SettingsDialog: FC<{
                       ? `${activeProvider.label} API key`
                       : "Your Groq API key (optional)"}
                   </label>
-                  <input
+                  <KeyReveal
                     id="settings-llm-key"
-                    type="password"
-                    autoComplete="off"
-                    aria-describedby="settings-llm-key-hint"
+                    ariaDescribedBy="settings-llm-key-hint"
                     value={activeKeyValue}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
+                    onChange={(nextVal) => {
                       clearConnectionProbe(false);
                       setSettings((prev) => ({
                         ...prev,
@@ -702,7 +607,6 @@ const SettingsDialog: FC<{
                       }));
                     }}
                     placeholder={activeProvider.keyPlaceholder}
-                    className="input input-sm"
                   />
                   <p id="settings-llm-key-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                     Sent per request only. Stored locally in this browser or extension.
@@ -1079,38 +983,14 @@ const SettingsDialog: FC<{
                 active session, and onboarding flag. Connection settings stay saved.
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-holding={holding ? "true" : undefined}
-                  onPointerDown={handleHoldStart}
-                  onPointerUp={() => cancelHold(false)}
-                  onPointerLeave={(e) => cancelHold(e.pointerType === "mouse")}
-                  onPointerCancel={() => cancelHold(true)}
-                  onKeyDown={handleHoldKeyDown}
-                  onKeyUp={(e) => {
-                    if (e.key === " ") e.preventDefault();
-                  }}
-                  onBlur={() => setKeyboardArmed(false)}
-                  onClick={handleHoldClick}
-                  aria-describedby="forget-local-hint"
-                  className="btn btn-sm btn-secondary text-danger hold-confirm-btn select-none min-h-9"
-                >
-                  <span aria-hidden="true" className="hold-confirm-overlay bg-danger/20" />
-                  <span className="relative z-10">
-                    {keyboardArmed
-                      ? "Press Enter again to confirm erase"
-                      : eraseDone
-                        ? "Erased"
-                        : "Forget local data"}
-                  </span>
-                </button>
-                <span className="sr-only" aria-live="polite">
-                  {keyboardArmed
-                    ? "Press Enter again to confirm erase."
-                    : eraseDone
-                      ? "Local data cleared."
-                      : ""}
-                </span>
+                <HoldButton
+                  label="Forget local data"
+                  armedLabel="Press Enter again to confirm erase"
+                  doneLabel="Erased"
+                  done={eraseDone}
+                  describedBy="forget-local-hint"
+                  onConfirm={() => void runLocalErase()}
+                />
                 {eraseDone && (
                   <span className="flex items-center gap-1 text-xs text-ok">
                     <Check weight="bold" className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1126,7 +1006,7 @@ const SettingsDialog: FC<{
               <p className="text-xs text-ink-3 mb-2.5 max-w-[65ch] leading-relaxed">
                 {isStateless
                   ? "Browser-local storage active on this hosted backend. Chapters and Proof Vault stories stay in this browser; export a JSON backup to keep a copy or move devices."
-                  : "Export your Journey chapters and Proof Vault stories as JSON, or import chapter bookmarks, notes, company values, stages, and Vault stories (run snapshots and resume text are skipped in local SQLite mode; duplicates are skipped)."}
+                  : "Export your Journey chapters and Proof Vault stories as JSON, or import chapter bookmarks, notes, company values, stages, and Vault stories (saved locally on this computer with automatic crash-safe backups; run snapshots and resume text are skipped; duplicates are skipped)."}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1288,7 +1168,6 @@ const SettingsDialog: FC<{
             </div>
           </div>
         </form>
-      </div>
-    </div>
+    </CantoDialog>
   );
 };
