@@ -74,7 +74,8 @@ export const Header: FC<HeaderProps> = ({
       id="theme-menu-trigger"
       type="button"
       aria-haspopup="dialog"
-      aria-expanded={themeOpen}
+      aria-expanded={false}
+      aria-busy={themeOpen || undefined}
       aria-label={`Color theme (${pref})`}
       title="Color theme"
       onPointerEnter={() => void loadThemeMenuPopover()}

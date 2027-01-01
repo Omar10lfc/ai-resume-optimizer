@@ -14,6 +14,7 @@ export interface CantoDialogProps {
   ariaLabelledBy?: string;
   ariaLabel?: string;
   initialFocus?: ComponentProps<typeof Dialog.Popup>["initialFocus"];
+  disablePointerDismissal?: boolean;
   popupClassName?: string;
   backdropClassName?: string;
   children: ReactNode;
@@ -30,12 +31,13 @@ export function CantoDialog({
   ariaLabelledBy,
   ariaLabel,
   initialFocus,
+  disablePointerDismissal,
   popupClassName,
   backdropClassName,
   children,
 }: CantoDialogProps) {
-  if (!open) return null;
   if (typeof document === "undefined") {
+    if (!open) return null;
     return (
       <>
         <div
@@ -55,7 +57,11 @@ export function CantoDialog({
     );
   }
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={onOpenChange}
+      disablePointerDismissal={disablePointerDismissal}
+    >
       <Dialog.Portal>
         <CantoDialogBackdrop className={backdropClassName} />
         <CantoDialogPopup

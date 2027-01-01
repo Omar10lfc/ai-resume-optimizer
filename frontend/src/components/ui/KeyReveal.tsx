@@ -23,7 +23,6 @@ export function KeyReveal({
   placeholder,
   ariaDescribedBy,
   revealLabel = "Show API key",
-  hideLabel = "Hide API key",
   className,
 }: KeyRevealProps) {
   const [revealed, setRevealed] = useState(false);
@@ -39,15 +38,15 @@ export function KeyReveal({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={className ? `input input-sm pr-10 ${className}` : "input input-sm pr-10"}
+        className={className ? `input input-sm pr-11 ${className}` : "input input-sm pr-11"}
       />
       <button
         type="button"
-        aria-label={revealed ? hideLabel : revealLabel}
+        aria-label={revealLabel}
         aria-pressed={revealed}
         aria-controls={id}
         onClick={() => setRevealed((prev) => !prev)}
-        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-8 min-w-8 inline-flex items-center justify-center rounded-sm2 text-ink-3 hover:text-ink hover:bg-raised-hover cursor-pointer"
+        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-9 min-w-9 inline-flex items-center justify-center rounded-sm2 text-ink-3 hover:text-ink hover:bg-raised-hover cursor-pointer"
       >
         {revealed ? (
           <EyeSlash weight="regular" className="w-4 h-4" aria-hidden="true" />

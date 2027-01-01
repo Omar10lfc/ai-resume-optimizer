@@ -23,7 +23,7 @@ export const PrivacyTermsPage: FC<{ onClose: () => void }> = ({ onClose }) => {
       ariaLabelledBy="privacy-title"
       initialFocus={closeBtnRef}
       backdropClassName="backdrop-blur-sm"
-      popupClassName="w-full max-w-2xl p-5 max-h-[90dvh]"
+      popupClassName="w-[min(100vw-1.5rem,42rem)] max-w-2xl p-5 max-h-[90dvh]"
     >
       <div className="flex items-center justify-between pb-3 border-b border-line mb-4">
         <h2 id="privacy-title" className="text-[15px] font-semibold text-ink">

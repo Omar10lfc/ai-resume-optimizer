@@ -30,6 +30,7 @@ interface VaultStoryFormProps {
   initialStoryLens?: StoryLens;
   draftSkillBadge?: string;
   titleInputRef?: RefObject<HTMLInputElement | null>;
+  onDirtyChange?: (dirty: boolean) => void;
   onCancel: () => void;
   onSubmit: (payload: StoryPayload) => Promise<void>;
 }
@@ -153,6 +154,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   initialStoryLens = "",
   draftSkillBadge = "",
   titleInputRef,
+  onDirtyChange,
   onCancel,
   onSubmit,
 }) => {
@@ -177,6 +179,17 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   const uniqueSkillCount = new Set(rawSkillEntries.map((s) => s.slice(0, TITLE_MAX).toLowerCase())).size;
   const parsedSkills = dedupeSkillsList(rawSkillEntries);
   const filledPromptCount = STORY_PROMPTS.filter((p) => Boolean((promptDrafts[p.key] ?? "").trim())).length;
+  const isDirty = Boolean(
+    title !== initialTitle ||
+      story !== initialStory ||
+      skillsText !== initialSkillsText ||
+      storyLens !== initialStoryLens ||
+      filledPromptCount > 0,
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const clearFieldError = (field: "title" | "story") => {
     if (invalidField === field) {
@@ -444,6 +457,8 @@ export const VaultView: FC<VaultViewProps> = ({
 
   const [prevDraftSkill, setPrevDraftSkill] = useState(normalizedDraftSkill);
   const [composerOpen, setComposerOpen] = useState(Boolean(normalizedDraftSkill));
+  const [composerDirty, setComposerDirty] = useState(false);
+  const [draftNotice, setDraftNotice] = useState("");
   const [draftSeedSkill, setDraftSeedSkill] = useState(normalizedDraftSkill);
   const [composerKeySeed, setComposerKeySeed] = useState(0);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -600,6 +615,8 @@ export const VaultView: FC<VaultViewProps> = ({
   const closeCreateComposer = () => {
     pendingFocusRef.current = { kind: createOriginRef.current === "first" ? "first-trigger" : "add-trigger" };
     setComposerOpen(false);
+    setComposerDirty(false);
+    setDraftNotice("");
     clearInitialDraft();
   };
 
@@ -657,6 +674,8 @@ export const VaultView: FC<VaultViewProps> = ({
     }
     pendingFocusRef.current = { kind: "add-trigger" };
     setComposerOpen(false);
+    setComposerDirty(false);
+    setDraftNotice("");
     clearInitialDraft();
     onVaultChanged?.();
   };
@@ -845,19 +864,35 @@ export const VaultView: FC<VaultViewProps> = ({
 
       <CantoDialog
         open={composerOpen}
+        disablePointerDismissal={composerDirty}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && !isCreatingRef.current) closeCreateComposer();
+          if (!nextOpen && !isCreatingRef.current) {
+            if (composerDirty) {
+              setDraftNotice("Unsaved story draft. Click Cancel to discard it.");
+              return;
+            }
+            closeCreateComposer();
+          }
         }}
         ariaLabel="New proof story"
         initialFocus={createTitleRef}
         popupClassName="p-5 sm:p-6 max-w-2xl w-[min(100vw-1.5rem,42rem)] max-h-[85dvh] overflow-y-auto overscroll-contain"
       >
+        {draftNotice && (
+          <p role="status" aria-live="polite" className="mb-3 rounded-md2 bg-warn-tint border border-warn/25 px-3 py-2 text-[13px] text-warn">
+            {draftNotice}
+          </p>
+        )}
         <VaultStoryForm
           key={`create-${composerKeySeed}-${draftSeedSkill}`}
           mode="create"
           initialSkillsText={draftSeedSkill}
           draftSkillBadge={draftSeedSkill}
           titleInputRef={createTitleRef}
+          onDirtyChange={(dirty) => {
+            setComposerDirty(dirty);
+            if (!dirty && draftNotice) setDraftNotice("");
+          }}
           onCancel={closeCreateComposer}
           onSubmit={handleCreateStory}
         />

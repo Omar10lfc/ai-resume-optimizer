@@ -63,6 +63,13 @@ export function HoldButton({
     };
   }, []);
 
+  useEffect(() => {
+    if (!holding) return;
+    const onWindowBlur = () => cancelHold(true);
+    window.addEventListener("blur", onWindowBlur);
+    return () => window.removeEventListener("blur", onWindowBlur);
+  }, [holding, cancelHold]);
+
   const handlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (!(e.button === 0 || e.pointerType !== "mouse")) return;
     pointerActiveRef.current = true;
@@ -71,6 +78,7 @@ export function HoldButton({
     setHolding(true);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      pointerActiveRef.current = false;
       setHolding(false);
       onConfirmRef.current();
     }, holdMs);
@@ -88,9 +96,11 @@ export function HoldButton({
       e.preventDefault();
       if (e.repeat) return;
       if (keyboardArmed) {
+        cancelHold(true);
         setKeyboardArmed(false);
         onConfirmRef.current();
       } else {
+        cancelHold(true);
         setKeyboardArmed(true);
       }
     }
@@ -125,7 +135,10 @@ export function HoldButton({
         onKeyUp={(e) => {
           if (e.key === " ") e.preventDefault();
         }}
-        onBlur={() => setKeyboardArmed(false)}
+        onBlur={() => {
+          cancelHold(true);
+          setKeyboardArmed(false);
+        }}
         onClick={handleClick}
         aria-describedby={describedBy}
         className={className ? `${baseClass} ${className}` : baseClass}

@@ -3923,7 +3923,8 @@ test("Task UI-2 Header migrates workspace tabs and lazy ThemeMenuPopover to Base
   assert.ok(headerSrc.includes("w-(--active-tab-width)"));
   assert.ok(headerSrc.includes("translate-x-(--active-tab-left)"));
   assert.ok(headerSrc.includes("./ThemeMenuPopover"));
-  assert.ok(headerSrc.includes("aria-expanded={themeOpen}"));
+  assert.ok(headerSrc.includes("aria-expanded={false}"));
+  assert.ok(headerSrc.includes("aria-busy={themeOpen || undefined}"));
   assert.equal(headerSrc.includes("closeTimerRef"), false);
   assert.equal(headerSrc.includes('addEventListener("pointerdown"'), false);
   assert.equal(headerSrc.includes("focus:outline-none"), false);

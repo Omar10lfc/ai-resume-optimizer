@@ -457,7 +457,7 @@ const SettingsDialog: FC<{
       ariaLabelledBy="settings-title"
       initialFocus={firstInputRef}
       backdropClassName="backdrop-blur-sm"
-      popupClassName="w-full max-w-md p-0 max-h-[90dvh] flex flex-col overflow-hidden"
+      popupClassName="w-[min(100vw-1.5rem,28rem)] max-w-md p-0 max-h-[90dvh] flex flex-col overflow-hidden"
     >
         <div className="shrink-0 flex items-center justify-between px-5 pt-5 pb-3 border-b border-line">
           <div className="flex items-center gap-2.5">

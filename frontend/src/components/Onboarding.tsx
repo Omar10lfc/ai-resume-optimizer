@@ -86,7 +86,7 @@ const OnboardingDialog: FC<{ onDone: () => void; storageMode: BackendStorageMode
       ariaLabelledBy="onboarding-title"
       initialFocus={primaryRef}
       backdropClassName="z-[65] backdrop-blur-sm"
-      popupClassName="z-[70] w-full max-w-sm p-6 max-h-[90dvh]"
+      popupClassName="z-[70] w-[min(100vw-1.5rem,24rem)] max-w-sm p-6 max-h-[90dvh]"
     >
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-1.5" aria-hidden="true">
