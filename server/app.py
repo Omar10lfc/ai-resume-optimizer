@@ -32,7 +32,7 @@ import traceback
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Iterator
+from typing import Any, AsyncIterator, Callable, Iterator, Literal
 from uuid import UUID, uuid4
 
 import anyio
@@ -92,13 +92,19 @@ from server.schemas import (
     ClassifyNotesRequest,
     ClassifyNotesResponse,
     CreateApplicationRequest,
+    DebriefCreateRequest,
+    DebriefListResponse,
+    DebriefQuestionCategory,
+    DebriefUpdateRequest,
     DeleteAllDataResponse,
     DeleteApplicationResponse,
+    DeleteDebriefResponse,
     DeleteProofItemResponse,
     HealthResponse,
     InsightsAnalyticsResponse,
     InsightsBucket,
     InsightsRange,
+    InterviewDebriefResponse,
     JourneyInsightsResponse,
     LicenseStatusResponse,
     LicenseValidateRequest,
@@ -106,6 +112,7 @@ from server.schemas import (
     ProofItemListResponse,
     ProofItemResponse,
     ProofItemUpdateRequest,
+    QuestionBankResponse,
     RunStatusResponse,
     TriagePreferencesModel,
     UpdateApplicationRequest,
@@ -483,6 +490,41 @@ def _client_llm_override(request: Request) -> ProviderOverride | None:
             exc.message,
             code=exc.code,
         ) from None
+
+
+def _parse_weak_spot_questions(raw_json: str) -> list[str]:
+    text = (raw_json or "").strip()
+    if not text:
+        return []
+    if len(text) > 4000:
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            "weak_spot_questions_json exceeds size limit.",
+            code="VALIDATION_ERROR",
+        )
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            "weak_spot_questions_json must be a JSON array of strings.",
+            code="VALIDATION_ERROR",
+        ) from None
+    if not isinstance(parsed, list):
+        raise APIHTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            "weak_spot_questions_json must be a JSON array of strings.",
+            code="VALIDATION_ERROR",
+        )
+    out: list[str] = []
+    for item in parsed:
+        if isinstance(item, str):
+            cleaned = item.strip()[:240]
+            if cleaned:
+                out.append(cleaned)
+                if len(out) >= 5:
+                    break
+    return out
 
 
 def _client_license_key(request: Request) -> str | None:
@@ -1490,7 +1532,8 @@ def create_app() -> FastAPI:
               include_diff_form: str = Form("", alias="include_diff"),
               vault_item_ids: str = Form(""),
               application_id: int | None = Form(None),
-              company_values: str = Form("")) -> StreamingResponse:
+              company_values: str = Form(""),
+              weak_spot_questions_json: str = Form("")) -> StreamingResponse:
         # BB1 Phase B (PB3): include_diff=original (accepted via query OR form
         # so multipart clients never drift) asks the server to echo the PARSED
         # original resume in the result payload.
@@ -1561,6 +1604,7 @@ def create_app() -> FastAPI:
                     code="INVALID_REVIEW_DECISIONS",
                 ) from None
             parsed_vault_ids = _parse_vault_item_ids(vault_item_ids)
+            parsed_weak_spots = _parse_weak_spot_questions(weak_spot_questions_json)
             if application_id is not None and (
                 application_id < 1 or application_id > _MAX_SQLITE_INT
             ):
@@ -1587,6 +1631,8 @@ def create_app() -> FastAPI:
                     step2_hash_fields["application_id"] = application_id
                 if effective_company_values:
                     step2_hash_fields["company_values"] = effective_company_values
+                if parsed_weak_spots:
+                    step2_hash_fields["weak_spot_questions"] = parsed_weak_spots
                 if effective_paper_size and effective_paper_size != DEFAULT_PAPER_SIZE:
                     step2_hash_fields["paper_size"] = effective_paper_size
                 if effective_latex_template and effective_latex_template != DEFAULT_LATEX_TEMPLATE:
@@ -1632,6 +1678,8 @@ def create_app() -> FastAPI:
                 stream_kwargs["application_id"] = application_id
             if "company_values" in step2_params or accepts_varkw:
                 stream_kwargs["company_values"] = effective_company_values
+            if "weak_spot_questions" in step2_params or accepts_varkw:
+                stream_kwargs["weak_spot_questions"] = parsed_weak_spots
             if "llm_override" in step2_params or accepts_varkw:
                 stream_kwargs["llm_override"] = llm_override
             if "paper_size" in step2_params or accepts_varkw:
@@ -1901,6 +1949,113 @@ def create_app() -> FastAPI:
                 HTTP_404_NOT_FOUND, "Unknown proof item.", code="UNKNOWN_PROOF_ITEM"
             )
         return {"deleted": item_id}
+
+    @app.get(
+        "/api/v1/applications/{app_id}/debriefs",
+        response_model=DebriefListResponse,
+    )
+    def list_application_debriefs(
+        app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """List post-interview debriefs for a chapter newest-first."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        return {"debriefs": store.list_debriefs(app_id)}
+
+    @app.post(
+        "/api/v1/applications/{app_id}/debriefs",
+        status_code=HTTP_201_CREATED,
+        response_model=InterviewDebriefResponse,
+    )
+    def create_application_debrief(
+        payload: DebriefCreateRequest,
+        app_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Log a post-interview debrief with questions and raw thoughts."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            return store.create_debrief(
+                app_id,
+                round_label=payload.round_label,
+                interviewed_at=payload.interviewed_at,
+                interviewer_names=payload.interviewer_names,
+                raw_thoughts=payload.raw_thoughts,
+                questions=[q.model_dump() for q in payload.questions],
+                landed_vault_ids=payload.landed_vault_ids,
+                flat_vault_ids=payload.flat_vault_ids,
+                next_step_note=payload.next_step_note,
+            )
+        except LookupError:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            ) from None
+
+    @app.patch(
+        "/api/v1/debriefs/{debrief_id}",
+        response_model=InterviewDebriefResponse,
+    )
+    def update_application_debrief(
+        payload: DebriefUpdateRequest,
+        debrief_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Partially update an existing post-interview debrief."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        fields_set = payload.model_fields_set
+        row = store.update_debrief(
+            debrief_id,
+            round_label=payload.round_label if "round_label" in fields_set else None,
+            interviewed_at=payload.interviewed_at if "interviewed_at" in fields_set else None,
+            clear_interviewed_at=("interviewed_at" in fields_set and payload.interviewed_at is None),
+            interviewer_names=payload.interviewer_names if "interviewer_names" in fields_set else None,
+            raw_thoughts=payload.raw_thoughts if "raw_thoughts" in fields_set else None,
+            questions=[q.model_dump() for q in payload.questions] if ("questions" in fields_set and payload.questions is not None) else None,
+            landed_vault_ids=payload.landed_vault_ids if "landed_vault_ids" in fields_set else None,
+            flat_vault_ids=payload.flat_vault_ids if "flat_vault_ids" in fields_set else None,
+            next_step_note=payload.next_step_note if "next_step_note" in fields_set else None,
+        )
+        if row is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown debrief.", code="UNKNOWN_DEBRIEF"
+            )
+        return row
+
+    @app.delete(
+        "/api/v1/debriefs/{debrief_id}",
+        response_model=DeleteDebriefResponse,
+    )
+    def delete_application_debrief(
+        debrief_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Delete one post-interview debrief."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if not store.delete_debrief(debrief_id):
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown debrief.", code="UNKNOWN_DEBRIEF"
+            )
+        return {"deleted": True}
+
+    @app.get(
+        "/api/v1/debriefs/questions",
+        response_model=QuestionBankResponse,
+    )
+    def list_question_bank(
+        stumped_only: bool = Query(default=False),
+        category: DebriefQuestionCategory | Literal[""] = Query(default=""),
+        q: str = Query(default="", max_length=200),
+    ) -> dict:
+        """Return Personal Question Bank entries across all chapters."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        return {
+            "questions": store.list_debrief_questions(
+                stumped_only=stumped_only,
+                category=category,
+                q=q,
+            )
+        }
 
     @app.delete("/api/v1/data", response_model=DeleteAllDataResponse)
     def delete_all_data() -> dict:

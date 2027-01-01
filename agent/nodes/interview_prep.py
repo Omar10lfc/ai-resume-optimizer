@@ -12,7 +12,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 # @2: adds Section 6 Bullet Talking Points and spoken human voice rules.
 # @3: adds Vault story & company values inputs, R-STAR-L Reflection/Link back,
 #     Section 7 "Why This Company & Role?" answers, and one-shot prose retry.
-INTERVIEW_PREP_PROMPT_VERSION = "interview-prep@3"
+# @4: adds bounded untrusted past-interview weak-spot questions from debriefs.
+INTERVIEW_PREP_PROMPT_VERSION = "interview-prep@4"
 
 _TALKING_POINTS_HEADING_RE = re.compile(
     r"^\s*#{2,3}\s+Bullet Talking Points\b.*$",
@@ -72,12 +73,31 @@ def _build_interview_prep_prompt(state: AgentState) -> str:
         f"\n    {_untrusted('COMPANY VALUES & CULTURE PRINCIPLES (user-provided)', company_values)}\n"
         if company_values else ""
     )
+    raw_weak_spots = state.get("weak_spot_questions") or []
+    cleaned_weak_spots: list[str] = []
+    if isinstance(raw_weak_spots, list):
+        for item in raw_weak_spots:
+            collapsed = " ".join(str(item or "").split())
+            neutralized = collapsed.replace("---", "- - -").strip()[:240]
+            if neutralized:
+                cleaned_weak_spots.append(neutralized)
+            if len(cleaned_weak_spots) >= 5:
+                break
+    weak_spots_block = (
+        "\n    "
+        + _untrusted(
+            "PAST INTERVIEW WEAK-SPOT QUESTIONS (user-logged from debriefs)",
+            "\n".join(f"- {q}" for q in cleaned_weak_spots),
+        )
+        + "\n    Work at least one of these real weak-spot areas into Section 1 or Section 3 using ONLY verified resume or user-note facts; never fabricate tools, metrics, or stories.\n"
+        if cleaned_weak_spots else ""
+    )
     return f"""
     You are a senior hiring manager preparing interview prep for this candidate.
 
     {_untrusted('ROLE BRIEF (from job description)', _job_brief(state['job_text']))}
 
-    {_untrusted('CANDIDATE RESUME', state['optimized_resume'])}{context_block}{values_block}
+    {_untrusted('CANDIDATE RESUME', state['optimized_resume'])}{context_block}{values_block}{weak_spots_block}
     Skills that were identified as gaps: {state.get('missing_skills', 'None identified')}
 
     SECTION 1 - ## Top 7 Likely Interview Questions (numbered list, exactly 7).

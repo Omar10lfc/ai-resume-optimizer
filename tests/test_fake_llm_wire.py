@@ -64,7 +64,7 @@ EXPECTED_PROMPT_VERSIONS = {
     "reviewer": "reviewer@2",
     "ats-semantic": "ats-semantic@1",
     "cover-letter": "cover-letter@3",
-    "interview-prep": "interview-prep@3",
+    "interview-prep": "interview-prep@4",
 }
 
 # Deterministic first segment of a FRESH step-2 run (no session): the gate sees

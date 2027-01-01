@@ -172,6 +172,7 @@ export function App() {
   const pendingStep2MetaRef = useRef<HumanReviewSubmitMeta | null>(null);
   const [vaultDraftSkill, setVaultDraftSkill] = useState<string | null>(null);
   const [journeyRefreshToken, setJourneyRefreshToken] = useState<number>(0);
+  const [openQuestionBankToken, setOpenQuestionBankToken] = useState<number>(0);
   const [journeyCount, setJourneyCount] = useState<number | undefined>(undefined);
   const [vaultCount, setVaultCount] = useState<number | undefined>(undefined);
   const [healthBannerDismissed, setHealthBannerDismissed] = useState<boolean>(false);
@@ -685,6 +686,9 @@ export function App() {
 
   const handleSelectSpace = (space: WorkspaceSpace) => {
     userActedRef.current = true;
+    if (space !== "journey") {
+      setOpenQuestionBankToken(0);
+    }
     setActiveSpace(space);
   };
 
@@ -1426,6 +1430,7 @@ export function App() {
                 onNotify={push}
                 onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}
                 refreshToken={journeyRefreshToken}
+                openQuestionBankToken={openQuestionBankToken}
                 storageMode={storageMode}
               />
             </Suspense>
@@ -1445,7 +1450,12 @@ export function App() {
           {activeSpace === "insights" && (
             <Suspense fallback={<SpaceSkeleton label="Loading career insights" />}>
               <InsightsView
-                onNavigateSpace={setActiveSpace}
+                onNavigateSpace={handleSelectSpace}
+                onOpenQuestionBank={() => {
+                  userActedRef.current = true;
+                  setActiveSpace("journey");
+                  setOpenQuestionBankToken((n) => n + 1);
+                }}
                 refreshToken={journeyRefreshToken}
               />
             </Suspense>

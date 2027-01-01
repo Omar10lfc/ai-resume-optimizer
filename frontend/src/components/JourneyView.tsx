@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useId,
@@ -61,12 +63,20 @@ import { InlineAlert } from "./InlineAlert";
 import { InterviewPocketModal } from "./InterviewPocketModal";
 import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
+const InterviewDebriefModal = lazy(() =>
+  import("./InterviewDebriefModal").then((m) => ({ default: m.InterviewDebriefModal })),
+);
+const QuestionBankDrawer = lazy(() =>
+  import("./QuestionBankDrawer").then((m) => ({ default: m.QuestionBankDrawer })),
+);
+
 export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
   onAddProofForSkill: (skill: string) => void;
   onNotify?: (tone: "info" | "success" | "warn" | "danger", message: string) => void;
   onJourneyChanged?: () => void;
   refreshToken?: number;
+  openQuestionBankToken?: number;
   initialInsights?: JourneyInsights | null;
   storageMode?: BackendStorageMode;
 }
@@ -370,6 +380,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
   onNotify,
   onJourneyChanged,
   refreshToken = 0,
+  openQuestionBankToken = 0,
   initialInsights = null,
   storageMode = "local_sqlite",
 }) => {
@@ -415,7 +426,17 @@ export const JourneyView: FC<JourneyViewProps> = ({
   const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
   const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
   const [pocketApp, setPocketApp] = useState<ApplicationDetail | null>(null);
+  const [debriefApp, setDebriefApp] = useState<ApplicationDetail | null>(null);
+  const [questionBankOpen, setQuestionBankOpen] = useState<boolean>(openQuestionBankToken > 0);
   const [followupItem, setFollowupItem] = useState<OverdueFollowup | null>(null);
+  const lastQuestionBankTokenRef = useRef(openQuestionBankToken);
+
+  useEffect(() => {
+    if (openQuestionBankToken > 0 && openQuestionBankToken !== lastQuestionBankTokenRef.current) {
+      setQuestionBankOpen(true);
+    }
+    lastQuestionBankTokenRef.current = openQuestionBankToken;
+  }, [openQuestionBankToken]);
 
   const detailCacheRef = useRef(new Map<number, ApplicationDetail>());
   const appsRequestKeyRef = useRef(appsRequestKey);
@@ -856,6 +877,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
       detailCacheRef.current.delete(app.id);
       setArmedDeleteId(null);
       setPocketApp((cur) => (cur?.id === app.id ? null : cur));
+      setDebriefApp((cur) => (cur?.id === app.id ? null : cur));
       setAppsState((prev) => {
         if (prev.key !== requestKey || !prev.apps.some((item) => item.id === app.id)) {
           return prev;
@@ -979,11 +1001,21 @@ export const JourneyView: FC<JourneyViewProps> = ({
       <div className="space-y-8 animate-in">
         {/* 1. Header & Quiet Effort Pulse strip */}
         <section className="space-y-4" aria-label="Journey effort summary">
-          <div className="space-y-1.5">
-            <h1 className="canto-h1">Your journey</h1>
-            <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
-              Every try sharpens the next chapter.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1.5">
+              <h1 className="canto-h1">Your journey</h1>
+              <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2">
+                Every try sharpens the next chapter.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuestionBankOpen(true)}
+              className="btn btn-secondary btn-sm min-h-9 self-start sm:self-end shrink-0 press-scale"
+            >
+              <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Question bank</span>
+            </button>
           </div>
 
           <dl
@@ -1352,6 +1384,26 @@ export const JourneyView: FC<JourneyViewProps> = ({
                             </>
                           )}
 
+                          <button
+                            type="button"
+                            disabled={busyActions.has(`debrief-${app.id}`)}
+                            onClick={() =>
+                              void runRowAction(
+                                app.id,
+                                `debrief-${app.id}`,
+                                "Could not open interview debrief.",
+                                (detail) => setDebriefApp(detail),
+                              )
+                            }
+                            aria-label={`Log debrief for ${displayTitle}`}
+                            className="btn btn-secondary btn-sm min-h-9 press-scale"
+                          >
+                            <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              {busyActions.has(`debrief-${app.id}`) ? "Opening..." : "Log debrief"}
+                            </span>
+                          </button>
+
                           {overdueInfo && (
                             <button
                               type="button"
@@ -1574,6 +1626,10 @@ export const JourneyView: FC<JourneyViewProps> = ({
       <InterviewPocketModal
         app={pocketApp}
         onClose={() => setPocketApp(null)}
+        onOpenDebrief={(detail) => {
+          setPocketApp(null);
+          setDebriefApp(detail);
+        }}
         onApplicationUpdated={(updated) => {
           setAppsState((prev) => ({
             ...prev,
@@ -1598,6 +1654,39 @@ export const JourneyView: FC<JourneyViewProps> = ({
           );
         }}
       />
+
+      {debriefApp && (
+        <Suspense fallback={null}>
+          <InterviewDebriefModal
+            app={debriefApp}
+            onClose={() => setDebriefApp(null)}
+            onDebriefsChanged={() => {
+              if (onJourneyChanged) {
+                onJourneyChanged();
+              } else {
+                void refreshInsightsQuietly();
+              }
+            }}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+
+      {questionBankOpen && (
+        <Suspense fallback={null}>
+          <QuestionBankDrawer
+            open={questionBankOpen}
+            onClose={() => setQuestionBankOpen(false)}
+            onQuestionsUpdated={() => {
+              if (onJourneyChanged) {
+                onJourneyChanged();
+              } else {
+                void refreshInsightsQuietly();
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {followupItem && (
         <FollowupDraftModal

@@ -43,6 +43,8 @@ const QUESTION_CATEGORY_LABELS: Record<string, string> = {
   technical: "Technical",
   behavioral: "Behavioral",
   system_design: "System design",
+  domain: "Domain & product",
+  curveball: "Curveball",
   product: "Product & strategy",
   culture: "Culture & values",
   other: "Other",
@@ -79,6 +81,7 @@ export interface InsightsSourceDebriefQuestion {
   category?: string | null;
   stumped_me?: boolean | null;
   better_answer?: string | null;
+  better_next_time?: string | null;
 }
 
 export interface InsightsSourceDebrief {
@@ -468,7 +471,7 @@ export function computeInsightsAnalytics(
       const cur = catStats.get(cat) ?? { total: 0, stumped: 0, recovered: 0 };
       cur.total += 1;
       if (q.stumped_me) cur.stumped += 1;
-      else if (q.better_answer) cur.recovered += 1;
+      else if (q.better_next_time || q.better_answer) cur.recovered += 1;
       catStats.set(cat, cur);
     }
   }

@@ -7,13 +7,19 @@ import type {
   ApplicationSummary,
   Artifact,
   ChapterStage,
+  DebriefCreatePayload,
+  DebriefQuestionCategory,
+  DebriefQuestionEntry,
+  DebriefUpdatePayload,
   InsightsAnalyticsResponse,
   InsightsBucket,
   InsightsRange,
+  InterviewDebrief,
   JourneyInsights,
   OptimizationResult,
   PaginatedApplicationsResponse,
   ProofItem,
+  QuestionBankItem,
   StoryLens,
   VaultMatchHit,
 } from "../types.ts";
@@ -26,6 +32,7 @@ const IDB_RECORD_KEY = "workspace";
 export const MAX_LOCAL_APPLICATIONS = 200;
 export const MAX_RUNS_PER_APP = 10;
 export const MAX_LOCAL_PROOF_ITEMS = 200;
+export const MAX_LOCAL_DEBRIEFS = 400;
 export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 export const FOLLOWUP_NUDGE_DAYS = 7;
 export const MAX_OVERDUE_FOLLOWUPS = 10;
@@ -74,6 +81,13 @@ const ALLOWED_STATUSES = new Set<string>([
 ]);
 const MILESTONE_STATUSES = new Set<string>(["applied", "interviewing", "offer"]);
 const ALLOWED_LENSES = new Set<StoryLens>(["", "success", "failure", "leadership", "brag"]);
+const ALLOWED_DEBRIEF_CATEGORIES = new Set<DebriefQuestionCategory>([
+  "technical",
+  "behavioral",
+  "system_design",
+  "domain",
+  "curveball",
+]);
 const ALLOWED_ARTIFACT_KINDS = new Set<string>([
   "resume-pdf",
   "cover-pdf",
@@ -105,8 +119,10 @@ interface LocalWorkspaceState {
   nextAppId: number;
   nextRunId: number;
   nextProofId: number;
+  nextDebriefId: number;
   applications: StoredLocalApplication[];
   proof_items: ProofItem[];
+  debriefs: InterviewDebrief[];
 }
 
 export interface LocalStorageDriver {
@@ -155,8 +171,10 @@ function emptyState(): LocalWorkspaceState {
     nextAppId: 1,
     nextRunId: 1,
     nextProofId: 1,
+    nextDebriefId: 1,
     applications: [],
     proof_items: [],
+    debriefs: [],
   };
 }
 
@@ -344,13 +362,20 @@ function normalizeState(raw: unknown): LocalWorkspaceState {
   for (const p of proofs) {
     if (p?.id > maxProofId) maxProofId = p.id;
   }
+  const debriefs = Array.isArray(raw.debriefs) ? (raw.debriefs as InterviewDebrief[]) : [];
+  let maxDebriefId = 0;
+  for (const d of debriefs) {
+    if (d?.id > maxDebriefId) maxDebriefId = d.id;
+  }
   return {
     version: 1,
     nextAppId: Math.max(positiveIntOrNull(raw.nextAppId) ?? 1, maxAppId + 1),
     nextRunId: Math.max(positiveIntOrNull(raw.nextRunId) ?? 1, maxRunId + 1),
     nextProofId: Math.max(positiveIntOrNull(raw.nextProofId) ?? 1, maxProofId + 1),
+    nextDebriefId: Math.max(positiveIntOrNull(raw.nextDebriefId) ?? 1, maxDebriefId + 1),
     applications: apps.filter(isPlainRecord),
     proof_items: proofs.filter(isPlainRecord),
+    debriefs: debriefs.filter(isPlainRecord),
   };
 }
 
@@ -512,6 +537,7 @@ function pruneOldestApplications(state: LocalWorkspaceState): void {
       item.source_app_id = null;
     }
   }
+  state.debriefs = state.debriefs.filter((d) => !removedIds.has(d.application_id));
 }
 
 function pruneProofItems(state: LocalWorkspaceState): void {
@@ -642,6 +668,7 @@ export async function deleteLocalApplication(appId: number): Promise<boolean> {
     for (const item of state.proof_items) {
       if (item.source_app_id === appId) item.source_app_id = null;
     }
+    state.debriefs = state.debriefs.filter((d) => d.application_id !== appId);
     await activeDriver().write(state);
     return true;
   });
@@ -717,6 +744,9 @@ export async function recordLocalApplicationAttempt(
       if (collision && target.resume_hash === "") {
         for (const item of state.proof_items) {
           if (item.source_app_id === target.id) item.source_app_id = app.id;
+        }
+        for (const d of state.debriefs) {
+          if (d.application_id === target.id) d.application_id = app.id;
         }
         state.applications = state.applications.filter((a) => a.id !== target!.id);
       }
@@ -861,10 +891,222 @@ export async function getLocalInsightsAnalytics(
         effective_applied_at: effectiveAppliedAt(app),
       })),
       proof_items: state.proof_items,
+      debriefs: state.debriefs.map((d) => ({
+        created_at: d.created_at,
+        questions: d.questions.map((q) => ({
+          category: q.category,
+          stumped_me: q.stumped_me,
+          better_next_time: q.better_next_time,
+        })),
+      })),
     },
     range,
     bucket,
   );
+}
+
+function normalizeDebriefQuestions(raw: unknown): DebriefQuestionEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DebriefQuestionEntry[] = [];
+  for (let i = 0; i < Math.min(raw.length, 30); i += 1) {
+    const entry = raw[i];
+    if (!isPlainRecord(entry)) continue;
+    const prompt = cleanStr(entry.prompt, 500).trim();
+    if (!prompt) continue;
+    const rawCat = typeof entry.category === "string" ? entry.category.trim().toLowerCase() : "technical";
+    const category: DebriefQuestionCategory = ALLOWED_DEBRIEF_CATEGORIES.has(rawCat as DebriefQuestionCategory)
+      ? (rawCat as DebriefQuestionCategory)
+      : "technical";
+    const tagsRaw = Array.isArray(entry.tags) ? entry.tags : [];
+    const seenTags = new Set<string>();
+    const tags: string[] = [];
+    for (const t of tagsRaw) {
+      if (typeof t !== "string") continue;
+      const cleaned = t.trim().slice(0, 40);
+      if (cleaned && !seenTags.has(cleaned.toLowerCase())) {
+        seenTags.add(cleaned.toLowerCase());
+        tags.push(cleaned);
+        if (tags.length >= 8) break;
+      }
+    }
+    out.push({
+      id: cleanStr(entry.id, 64) || `q-${i + 1}`,
+      prompt,
+      category,
+      stumped_me: Boolean(entry.stumped_me),
+      my_answer: cleanStr(entry.my_answer, 2000),
+      better_next_time: cleanStr(entry.better_next_time, 2000),
+      tags,
+    });
+  }
+  return out;
+}
+
+function normalizeVaultIds(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const val of raw) {
+    const id = positiveIntOrNull(val);
+    if (id !== null && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+      if (out.length >= 30) break;
+    }
+  }
+  return out;
+}
+
+export async function listLocalDebriefs(appId: number): Promise<InterviewDebrief[]> {
+  const state = await readState();
+  return state.debriefs
+    .filter((d) => d.application_id === appId)
+    .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+}
+
+export async function createLocalDebrief(
+  appId: number,
+  payload: DebriefCreatePayload,
+): Promise<InterviewDebrief> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    if (!state.applications.some((a) => a.id === appId)) {
+      throw new LocalStoreError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+    }
+    const now = Date.now() / 1000;
+    const item: InterviewDebrief = {
+      id: state.nextDebriefId++,
+      application_id: appId,
+      round_label: cleanStr(payload.round_label, 80).trim(),
+      interviewed_at: positiveNumOrNull(payload.interviewed_at),
+      interviewer_names: cleanStr(payload.interviewer_names, 200).trim(),
+      raw_thoughts: cleanStr(payload.raw_thoughts, 6000).trim(),
+      questions: normalizeDebriefQuestions(payload.questions),
+      landed_vault_ids: normalizeVaultIds(payload.landed_vault_ids),
+      flat_vault_ids: normalizeVaultIds(payload.flat_vault_ids),
+      next_step_note: cleanStr(payload.next_step_note, 600).trim(),
+      created_at: now,
+      updated_at: now,
+    };
+    state.debriefs.push(item);
+    if (state.debriefs.length > MAX_LOCAL_DEBRIEFS) {
+      state.debriefs.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+      state.debriefs = state.debriefs.slice(0, MAX_LOCAL_DEBRIEFS);
+    }
+    await activeDriver().write(state);
+    return item;
+  });
+}
+
+export async function updateLocalDebrief(
+  debriefId: number,
+  patch: DebriefUpdatePayload,
+): Promise<InterviewDebrief | null> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const item = state.debriefs.find((d) => d.id === debriefId);
+    if (!item) return null;
+    if (patch.round_label !== undefined) item.round_label = cleanStr(patch.round_label, 80).trim();
+    if (patch.interviewed_at !== undefined) {
+      item.interviewed_at = positiveNumOrNull(patch.interviewed_at);
+    }
+    if (patch.interviewer_names !== undefined) {
+      item.interviewer_names = cleanStr(patch.interviewer_names, 200).trim();
+    }
+    if (patch.raw_thoughts !== undefined) item.raw_thoughts = cleanStr(patch.raw_thoughts, 6000).trim();
+    if (patch.questions !== undefined) item.questions = normalizeDebriefQuestions(patch.questions);
+    if (patch.landed_vault_ids !== undefined) {
+      item.landed_vault_ids = normalizeVaultIds(patch.landed_vault_ids);
+    }
+    if (patch.flat_vault_ids !== undefined) {
+      item.flat_vault_ids = normalizeVaultIds(patch.flat_vault_ids);
+    }
+    if (patch.next_step_note !== undefined) {
+      item.next_step_note = cleanStr(patch.next_step_note, 600).trim();
+    }
+    item.updated_at = Date.now() / 1000;
+    await activeDriver().write(state);
+    return item;
+  });
+}
+
+export async function deleteLocalDebrief(debriefId: number): Promise<boolean> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const idx = state.debriefs.findIndex((d) => d.id === debriefId);
+    if (idx === -1) return false;
+    state.debriefs.splice(idx, 1);
+    await activeDriver().write(state);
+    return true;
+  });
+}
+
+export async function listLocalDebriefQuestions(params?: {
+  stumped_only?: boolean;
+  category?: string;
+  q?: string;
+}): Promise<QuestionBankItem[]> {
+  const state = await readState();
+  const appTitles = new Map<number, string>();
+  for (const a of state.applications) {
+    appTitles.set(a.id, a.title.trim() || "Untitled chapter");
+  }
+  const catFilter = (params?.category || "").trim().toLowerCase();
+  const query = (params?.q || "").trim().toLowerCase();
+  const sorted = [...state.debriefs].sort(
+    (a, b) => b.updated_at - a.updated_at || b.id - a.id,
+  );
+  const out: QuestionBankItem[] = [];
+  for (const d of sorted) {
+    const appTitle = appTitles.get(d.application_id) ?? "Untitled chapter";
+    for (const entry of d.questions ?? []) {
+      const prompt = (entry.prompt || "").trim();
+      if (!prompt) continue;
+      if (params?.stumped_only && !entry.stumped_me) continue;
+      if (catFilter && entry.category !== catFilter) continue;
+      if (query) {
+        const hay = [
+          prompt,
+          entry.my_answer,
+          entry.better_next_time,
+          appTitle,
+          d.round_label,
+          ...(entry.tags ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(query)) continue;
+      }
+      out.push({
+        debrief_id: d.id,
+        application_id: d.application_id,
+        application_title: appTitle,
+        round_label: d.round_label,
+        interviewed_at: d.interviewed_at,
+        updated_at: d.updated_at,
+        ...entry,
+      });
+    }
+  }
+  return out;
+}
+
+export async function getLocalRecentWeakSpots(limit = 5): Promise<string[]> {
+  const cap = Math.max(0, Math.min(5, Math.floor(limit)));
+  if (cap === 0) return [];
+  const items = await listLocalDebriefQuestions({ stumped_only: true });
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const prompt = item.prompt.trim().slice(0, 240);
+    const key = prompt.toLowerCase();
+    if (prompt && !seen.has(key)) {
+      seen.add(key);
+      out.push(prompt);
+      if (out.length >= cap) break;
+    }
+  }
+  return out;
 }
 
 export async function listLocalVaultItems(params?: {

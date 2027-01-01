@@ -84,6 +84,18 @@ ALLOWED_APPLICATION_STATUSES = frozenset({
 })
 APPLIED_STAGE_STATUSES = frozenset({"applied", "interviewing", "offer"})
 ALLOWED_STORY_LENSES = frozenset({"", "success", "failure", "leadership", "brag"})
+ALLOWED_DEBRIEF_CATEGORIES = frozenset({
+    "technical",
+    "behavioral",
+    "system_design",
+    "domain",
+    "curveball",
+})
+MAX_DEBRIEF_QUESTIONS = 30
+MAX_DEBRIEF_RAW_THOUGHTS = 6000
+MAX_DEBRIEF_ROUND_LEN = 80
+MAX_DEBRIEF_INTERVIEWERS_LEN = 200
+MAX_DEBRIEF_NEXT_STEP_LEN = 600
 
 _APPLICATION_SUMMARY_SELECT = """
     SELECT a.id, a.title, a.status, a.note, a.company_values, a.applied_at,
@@ -140,6 +152,22 @@ CREATE TABLE IF NOT EXISTS proof_items (
 );
 CREATE INDEX IF NOT EXISTS idx_proof_items_updated
     ON proof_items(updated_at DESC);
+CREATE TABLE IF NOT EXISTS interview_debriefs (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id        INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    round_label           TEXT NOT NULL DEFAULT '',
+    interviewed_at        REAL,
+    interviewer_names     TEXT NOT NULL DEFAULT '',
+    raw_thoughts          TEXT NOT NULL DEFAULT '',
+    questions_json        TEXT NOT NULL DEFAULT '[]',
+    landed_vault_ids_json TEXT NOT NULL DEFAULT '[]',
+    flat_vault_ids_json   TEXT NOT NULL DEFAULT '[]',
+    next_step_note        TEXT NOT NULL DEFAULT '',
+    created_at            REAL NOT NULL,
+    updated_at            REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_debriefs_application
+    ON interview_debriefs(application_id, updated_at DESC);
 """
 
 
@@ -222,7 +250,7 @@ def _migrate_applications(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
-    """Idempotently upgrade legacy profile databases to schema v3."""
+    """Idempotently upgrade legacy profile databases to schema v4."""
     _migrate_applications(conn)
     proof_columns = {row[1] for row in conn.execute("PRAGMA table_info(proof_items)")}
     if "story_lens" not in proof_columns:
@@ -232,6 +260,28 @@ def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
             )
         except sqlite3.Error:
             pass
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS interview_debriefs (
+            id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+            application_id        INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+            round_label           TEXT NOT NULL DEFAULT '',
+            interviewed_at        REAL,
+            interviewer_names     TEXT NOT NULL DEFAULT '',
+            raw_thoughts          TEXT NOT NULL DEFAULT '',
+            questions_json        TEXT NOT NULL DEFAULT '[]',
+            landed_vault_ids_json TEXT NOT NULL DEFAULT '[]',
+            flat_vault_ids_json   TEXT NOT NULL DEFAULT '[]',
+            next_step_note        TEXT NOT NULL DEFAULT '',
+            created_at            REAL NOT NULL,
+            updated_at            REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_debriefs_application"
+        " ON interview_debriefs(application_id, updated_at DESC)"
+    )
 
 
 def _status_filter_clause(status: str | None) -> tuple[str, tuple]:
@@ -541,7 +591,7 @@ class WorkspaceStore:
         return connect_sqlite(
             self._profile_db_path(),
             _PROFILE_SCHEMA.split(";"),
-            schema_version=3,
+            schema_version=4,
             migrate_fn=_migrate_profile_schema,
             foreign_keys=True,
         )
@@ -1125,6 +1175,10 @@ class WorkspaceStore:
                     if collision is not None and target["resume_hash"] == "":
                         conn.execute(
                             "UPDATE proof_items SET source_app_id = ? WHERE source_app_id = ?",
+                            (app_id, target["id"]),
+                        )
+                        conn.execute(
+                            "UPDATE interview_debriefs SET application_id = ? WHERE application_id = ?",
                             (app_id, target["id"]),
                         )
                         conn.execute(
@@ -1763,6 +1817,347 @@ class WorkspaceStore:
         return matches
 
     # ------------------------------------------------------------------
+    # Post-Interview Debriefs & Personal Question Bank (V2.3-1)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_debrief_questions(questions: list[dict] | None) -> list[dict]:
+        if not questions:
+            return []
+        out: list[dict] = []
+        for idx, raw in enumerate(questions[:MAX_DEBRIEF_QUESTIONS]):
+            if not isinstance(raw, dict):
+                continue
+            prompt = str(raw.get("prompt") or "").strip()[:500]
+            if not prompt:
+                continue
+            qid = str(raw.get("id") or f"q-{idx + 1}").strip()[:64] or f"q-{idx + 1}"
+            cat = str(raw.get("category") or "technical").strip().lower()
+            if cat not in ALLOWED_DEBRIEF_CATEGORIES:
+                cat = "technical"
+            tags_raw = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+            tags: list[str] = []
+            seen_tags: set[str] = set()
+            for t in tags_raw:
+                cleaned = str(t or "").strip()[:40]
+                if cleaned and cleaned.lower() not in seen_tags:
+                    seen_tags.add(cleaned.lower())
+                    tags.append(cleaned)
+                    if len(tags) >= 8:
+                        break
+            out.append({
+                "id": qid,
+                "prompt": prompt,
+                "category": cat,
+                "stumped_me": bool(raw.get("stumped_me", False)),
+                "my_answer": str(raw.get("my_answer") or "").strip()[:2000],
+                "better_next_time": str(raw.get("better_next_time") or "").strip()[:2000],
+                "tags": tags,
+            })
+        return out
+
+    @staticmethod
+    def _normalize_vault_ids(ids: list[int] | None) -> list[int]:
+        if not ids:
+            return []
+        out: list[int] = []
+        seen: set[int] = set()
+        for raw in ids:
+            if isinstance(raw, bool):
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val > 0 and val not in seen:
+                seen.add(val)
+                out.append(val)
+                if len(out) >= 30:
+                    break
+        return out
+
+    @staticmethod
+    def _row_to_debrief(row: sqlite3.Row) -> dict:
+        questions = _decode_json(row["questions_json"])
+        landed = _decode_json(row["landed_vault_ids_json"])
+        flat = _decode_json(row["flat_vault_ids_json"])
+        return {
+            "id": int(row["id"]),
+            "application_id": int(row["application_id"]),
+            "round_label": str(row["round_label"] or ""),
+            "interviewed_at": _positive_float(row["interviewed_at"]),
+            "interviewer_names": str(row["interviewer_names"] or ""),
+            "raw_thoughts": str(row["raw_thoughts"] or ""),
+            "questions": questions if isinstance(questions, list) else [],
+            "landed_vault_ids": landed if isinstance(landed, list) else [],
+            "flat_vault_ids": flat if isinstance(flat, list) else [],
+            "next_step_note": str(row["next_step_note"] or ""),
+            "created_at": _finite_float(row["created_at"]),
+            "updated_at": _finite_float(row["updated_at"]),
+        }
+
+    def list_debriefs(self, app_id: int) -> list[dict]:
+        if not self._is_profile_enabled():
+            return []
+        conn = self.connect_profile()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM interview_debriefs WHERE application_id = ?"
+                " ORDER BY updated_at DESC, id DESC",
+                (int(app_id),),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [self._row_to_debrief(r) for r in rows]
+
+    def create_debrief(
+        self,
+        app_id: int,
+        *,
+        round_label: str = "",
+        interviewed_at: float | None = None,
+        interviewer_names: str = "",
+        raw_thoughts: str = "",
+        questions: list[dict] | None = None,
+        landed_vault_ids: list[int] | None = None,
+        flat_vault_ids: list[int] | None = None,
+        next_step_note: str = "",
+    ) -> dict:
+        if not self._is_profile_enabled():
+            raise RuntimeError("Profile storage is disabled.")
+        now = time.time()
+        clean_round = str(round_label or "").strip()[:MAX_DEBRIEF_ROUND_LEN]
+        clean_interviewed = _positive_float(interviewed_at)
+        clean_interviewers = str(interviewer_names or "").strip()[:MAX_DEBRIEF_INTERVIEWERS_LEN]
+        clean_thoughts = str(raw_thoughts or "").strip()[:MAX_DEBRIEF_RAW_THOUGHTS]
+        clean_questions = self._normalize_debrief_questions(questions)
+        clean_landed = self._normalize_vault_ids(landed_vault_ids)
+        clean_flat = self._normalize_vault_ids(flat_vault_ids)
+        clean_next = str(next_step_note or "").strip()[:MAX_DEBRIEF_NEXT_STEP_LEN]
+
+        with self._profile_write_tx() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM applications WHERE id = ?",
+                (int(app_id),),
+            ).fetchone()
+            if exists is None:
+                raise LookupError(f"Unknown application {app_id}")
+            cur = conn.execute(
+                """
+                INSERT INTO interview_debriefs (
+                    application_id, round_label, interviewed_at, interviewer_names,
+                    raw_thoughts, questions_json, landed_vault_ids_json,
+                    flat_vault_ids_json, next_step_note, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(app_id),
+                    clean_round,
+                    clean_interviewed,
+                    clean_interviewers,
+                    clean_thoughts,
+                    json.dumps(clean_questions, ensure_ascii=False),
+                    json.dumps(clean_landed),
+                    json.dumps(clean_flat),
+                    clean_next,
+                    now,
+                    now,
+                ),
+            )
+            new_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT * FROM interview_debriefs WHERE id = ?",
+                (new_id,),
+            ).fetchone()
+        return self._row_to_debrief(row)
+
+    def update_debrief(
+        self,
+        debrief_id: int,
+        *,
+        round_label: str | None = None,
+        interviewed_at: float | None = None,
+        clear_interviewed_at: bool = False,
+        interviewer_names: str | None = None,
+        raw_thoughts: str | None = None,
+        questions: list[dict] | None = None,
+        landed_vault_ids: list[int] | None = None,
+        flat_vault_ids: list[int] | None = None,
+        next_step_note: str | None = None,
+    ) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        with self._profile_write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM interview_debriefs WHERE id = ?",
+                (int(debrief_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            updates: list[str] = ["updated_at = ?"]
+            params: list[object] = [time.time()]
+            if round_label is not None:
+                updates.append("round_label = ?")
+                params.append(str(round_label).strip()[:MAX_DEBRIEF_ROUND_LEN])
+            if clear_interviewed_at:
+                updates.append("interviewed_at = NULL")
+            elif interviewed_at is not None:
+                updates.append("interviewed_at = ?")
+                params.append(_positive_float(interviewed_at))
+            if interviewer_names is not None:
+                updates.append("interviewer_names = ?")
+                params.append(str(interviewer_names).strip()[:MAX_DEBRIEF_INTERVIEWERS_LEN])
+            if raw_thoughts is not None:
+                updates.append("raw_thoughts = ?")
+                params.append(str(raw_thoughts).strip()[:MAX_DEBRIEF_RAW_THOUGHTS])
+            if questions is not None:
+                updates.append("questions_json = ?")
+                params.append(json.dumps(self._normalize_debrief_questions(questions), ensure_ascii=False))
+            if landed_vault_ids is not None:
+                updates.append("landed_vault_ids_json = ?")
+                params.append(json.dumps(self._normalize_vault_ids(landed_vault_ids)))
+            if flat_vault_ids is not None:
+                updates.append("flat_vault_ids_json = ?")
+                params.append(json.dumps(self._normalize_vault_ids(flat_vault_ids)))
+            if next_step_note is not None:
+                updates.append("next_step_note = ?")
+                params.append(str(next_step_note).strip()[:MAX_DEBRIEF_NEXT_STEP_LEN])
+            params.append(int(debrief_id))
+            conn.execute(
+                f"UPDATE interview_debriefs SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            updated = conn.execute(
+                "SELECT * FROM interview_debriefs WHERE id = ?",
+                (int(debrief_id),),
+            ).fetchone()
+        return self._row_to_debrief(updated) if updated is not None else None
+
+    def delete_debrief(self, debrief_id: int) -> bool:
+        if not self._is_profile_enabled():
+            return False
+        with self._profile_write_tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM interview_debriefs WHERE id = ?",
+                (int(debrief_id),),
+            )
+            checkpoint_wal(conn)
+        return bool(cur.rowcount and cur.rowcount > 0)
+
+    def wipe_debriefs(self) -> int:
+        if not self._is_profile_enabled():
+            return 0
+        try:
+            conn = self.connect_profile()
+            try:
+                with conn:
+                    cur = conn.execute("DELETE FROM interview_debriefs")
+                n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                checkpoint_wal(conn)
+            finally:
+                conn.close()
+            return int(n)
+        except Exception as exc:
+            print(f"[Profile] debrief wipe failed (non-fatal): {exc}")
+            return 0
+
+    def list_debrief_questions(
+        self,
+        *,
+        stumped_only: bool = False,
+        category: str = "",
+        q: str = "",
+    ) -> list[dict]:
+        if not self._is_profile_enabled():
+            return []
+        cat_filter = (category or "").strip().lower()
+        query = (q or "").strip().lower()
+        conn = self.connect_profile()
+        try:
+            rows = conn.execute(
+                """
+                SELECT d.id AS debrief_id, d.application_id, d.round_label,
+                       d.interviewed_at, d.updated_at, d.questions_json,
+                       a.title AS application_title
+                FROM interview_debriefs d
+                LEFT JOIN applications a ON a.id = d.application_id
+                ORDER BY d.updated_at DESC, d.id DESC
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+
+        items: list[dict] = []
+        for row in rows:
+            questions = _decode_json(row["questions_json"])
+            if not isinstance(questions, list):
+                continue
+            app_title = str(row["application_title"] or "").strip() or "Untitled chapter"
+            round_label = str(row["round_label"] or "").strip()
+            for q_entry in questions:
+                if not isinstance(q_entry, dict):
+                    continue
+                prompt = str(q_entry.get("prompt") or "").strip()
+                if not prompt:
+                    continue
+                raw_cat = str(q_entry.get("category") or "technical").strip().lower()
+                q_cat = raw_cat if raw_cat in ALLOWED_DEBRIEF_CATEGORIES else "technical"
+                is_stumped = bool(q_entry.get("stumped_me", False))
+                my_answer = str(q_entry.get("my_answer") or "").strip()
+                better = str(q_entry.get("better_next_time") or q_entry.get("better_answer") or "").strip()
+                tags = q_entry.get("tags") if isinstance(q_entry.get("tags"), list) else []
+                if stumped_only and not is_stumped:
+                    continue
+                if cat_filter and q_cat != cat_filter:
+                    continue
+                if query:
+                    hay = " ".join([
+                        prompt,
+                        my_answer,
+                        better,
+                        app_title,
+                        round_label,
+                        " ".join(str(t) for t in tags),
+                    ]).lower()
+                    if query not in hay:
+                        continue
+                items.append({
+                    "debrief_id": int(row["debrief_id"]),
+                    "application_id": int(row["application_id"]),
+                    "application_title": app_title,
+                    "round_label": round_label,
+                    "interviewed_at": _positive_float(row["interviewed_at"]),
+                    "updated_at": _finite_float(row["updated_at"]),
+                    "id": str(q_entry.get("id") or ""),
+                    "prompt": prompt,
+                    "category": q_cat,
+                    "stumped_me": is_stumped,
+                    "my_answer": my_answer,
+                    "better_next_time": better,
+                    "tags": [str(t) for t in tags if str(t).strip()],
+                })
+        return items
+
+    def get_recent_weak_spot_questions(self, limit: int = 5) -> list[str]:
+        if not self._is_profile_enabled():
+            return []
+        cap = max(0, min(5, int(limit)))
+        if cap == 0:
+            return []
+        items = self.list_debrief_questions(stumped_only=True)
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            prompt = str(item.get("prompt") or "").strip()[:240]
+            key = prompt.lower()
+            if prompt and key not in seen:
+                seen.add(key)
+                out.append(prompt)
+                if len(out) >= cap:
+                    break
+        return out
+
+    # ------------------------------------------------------------------
     # Unified 4-store privacy deletion (profile + runs + checkpoints + dirs)
     # ------------------------------------------------------------------
 
@@ -1837,7 +2232,8 @@ class WorkspaceStore:
             return False
 
     def delete_all_data(self) -> dict[str, int]:
-        """Delete all proof items, applications, ledger rows, checkpoint threads, and artifact dirs."""
+        """Delete all debriefs, proof items, applications, ledger rows, checkpoint threads, and artifact dirs."""
+        self.wipe_debriefs()
         proof_items = self.wipe_proof_items()
         apps = self.wipe_applications()
         ledger = self.delete_all_runs()
@@ -1872,6 +2268,8 @@ _QUESTION_CATEGORY_LABELS: dict[str, str] = {
     "technical": "Technical",
     "behavioral": "Behavioral",
     "system_design": "System design",
+    "domain": "Domain & product",
+    "curveball": "Curveball",
     "product": "Product & strategy",
     "culture": "Culture & values",
     "other": "Other",
@@ -2184,7 +2582,7 @@ def _compute_insights_analytics(
                 entry["total"] += 1
                 if q.get("stumped_me"):
                     entry["stumped"] += 1
-                elif q.get("better_answer"):
+                elif q.get("better_next_time") or q.get("better_answer"):
                     entry["recovered"] += 1
 
     question_breakdown = [

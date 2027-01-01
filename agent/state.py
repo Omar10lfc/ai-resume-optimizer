@@ -191,6 +191,9 @@ class AgentState(TypedDict):
     # Optional user-supplied company values / culture principles for
     # behavioural interview link-backs (never fabricated by the model).
     company_values: NotRequired[str]
+    # Optional user-logged weak-spot questions from past interview debriefs
+    # (capped at 5 entries, wrapped as untrusted data inside interview_prep).
+    weak_spot_questions: NotRequired[list[str]]
     # Round 14 preview surface: the ADOPTED page html persisted beside the
     # PDF by the HTML export path (the preview IS the printed document -
     # the Dossier's render architecture). Empty for the LaTeX/xhtml2pdf
@@ -286,6 +289,7 @@ STATE_FIELDS: tuple[StateFieldSpec, ...] = (
     # Human-review gate inputs (cleared during recovery before fresh notes injection)
     StateFieldSpec("missing_skills", "review_input", "", in_initial=True),
     StateFieldSpec("human_notes", "review_input", "", in_initial=True),
+    StateFieldSpec("weak_spot_questions", "review_input", list),
     # Reducer channels (never cleared; authoritative snapshot always wins)
     StateFieldSpec(
         "prompt_prevention_failures", "reducer", list,

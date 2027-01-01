@@ -5,22 +5,28 @@ import {
   buildWorkspaceBackupEnvelope,
   clearLocalWorkspace,
   createLocalApplicationBookmark,
+  createLocalDebrief,
   createLocalVaultItem,
   deleteLocalApplication,
+  deleteLocalDebrief,
   deleteLocalVaultItem,
   exportLocalWorkspaceBackup,
   getLocalApplication,
   getLocalInsightsAnalytics,
   getLocalJourneyInsights,
+  getLocalRecentWeakSpots,
   getLocalVaultItemsByIds,
   importLocalWorkspaceBackup,
   isSafeArtifactApiPath,
   listLocalApplicationsPage,
+  listLocalDebriefQuestions,
+  listLocalDebriefs,
   listLocalVaultItems,
   matchLocalVaultGaps,
   parseAndValidateWorkspaceBackup,
   recordLocalApplicationAttempt,
   updateLocalApplication,
+  updateLocalDebrief,
   updateLocalVaultItem,
 } from "./lib/localWorkspaceStore.ts";
 import type { WorkspaceBackupEnvelope } from "./lib/localWorkspaceStore.ts";
@@ -35,9 +41,12 @@ import type {
   ApplicationSummary,
   ChapterStage,
   ClassifiedNoteLine,
+  DebriefCreatePayload,
+  DebriefUpdatePayload,
   InsightsAnalyticsResponse,
   InsightsBucket,
   InsightsRange,
+  InterviewDebrief,
   JourneyInsights,
   LatexTemplate,
   LicenseStatus,
@@ -46,6 +55,7 @@ import type {
   PaginatedApplicationsResponse,
   PaperSize,
   ProofItem,
+  QuestionBankItem,
   RemotePreference,
   RunStatusSnapshot,
   Step1DonePayload,
@@ -836,6 +846,18 @@ export async function runStep2(
   callbacks: StreamCallbacks<OptimizationResult>,
   options?: StepRequestOptions,
 ) {
+  const settings = await getSettings();
+  const baseUrl = (settings.backendUrl || "").replace(/\/+$/, "");
+  if (isStatelessBackend(baseUrl) && !formData.has("weak_spot_questions_json")) {
+    try {
+      const weakSpots = await getLocalRecentWeakSpots(5);
+      if (weakSpots.length > 0) {
+        formData.set("weak_spot_questions_json", JSON.stringify(weakSpots));
+      }
+    } catch {
+      // Non-fatal: omit weak spots if local store read fails.
+    }
+  }
   const qs = options?.includeDiff === "original" ? "?include_diff=original" : "";
   return streamStep(`/api/v1/step2${qs}`, formData, callbacks, "result", options, true);
 }
@@ -1288,6 +1310,117 @@ export async function importWorkspaceBackup(
   }
 
   return { applications_added: applicationsAdded, proof_items_added: proofItemsAdded };
+}
+
+export async function fetchDebriefs(appId: number): Promise<InterviewDebrief[]> {
+  if (!Number.isSafeInteger(appId) || appId <= 0) {
+    throw new ApiError(400, "INVALID_INPUT", "Invalid application id.");
+  }
+  const { baseUrl, headers } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => listLocalDebriefs(appId),
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/applications/${appId}/debriefs`, { headers });
+      if (!res.ok) throw await parseApiError(res);
+      const data = (await res.json()) as { debriefs?: InterviewDebrief[] };
+      return Array.isArray(data?.debriefs) ? data.debriefs : [];
+    },
+  );
+}
+
+export async function createDebrief(
+  appId: number,
+  payload: DebriefCreatePayload,
+): Promise<InterviewDebrief> {
+  if (!Number.isSafeInteger(appId) || appId <= 0) {
+    throw new ApiError(400, "INVALID_INPUT", "Invalid application id.");
+  }
+  const { baseUrl, headers } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => createLocalDebrief(appId, payload),
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/applications/${appId}/debriefs`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw await parseApiError(res);
+      return (await res.json()) as InterviewDebrief;
+    },
+  );
+}
+
+export async function updateDebrief(
+  debriefId: number,
+  patch: DebriefUpdatePayload,
+): Promise<InterviewDebrief> {
+  if (!Number.isSafeInteger(debriefId) || debriefId <= 0) {
+    throw new ApiError(400, "INVALID_INPUT", "Invalid debrief id.");
+  }
+  const { baseUrl, headers } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    async () => {
+      const updated = await updateLocalDebrief(debriefId, patch);
+      if (!updated) throw new ApiError(404, "UNKNOWN_DEBRIEF", "Unknown debrief.");
+      return updated;
+    },
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/debriefs/${debriefId}`, {
+        method: "PATCH",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw await parseApiError(res);
+      return (await res.json()) as InterviewDebrief;
+    },
+  );
+}
+
+export async function deleteDebrief(debriefId: number): Promise<void> {
+  if (!Number.isSafeInteger(debriefId) || debriefId <= 0) {
+    throw new ApiError(400, "INVALID_INPUT", "Invalid debrief id.");
+  }
+  const { baseUrl, headers } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    async () => {
+      const ok = await deleteLocalDebrief(debriefId);
+      if (!ok) throw new ApiError(404, "UNKNOWN_DEBRIEF", "Unknown debrief.");
+    },
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/debriefs/${debriefId}`, {
+        method: "DELETE",
+        headers,
+      });
+      if (!res.ok) throw await parseApiError(res);
+    },
+  );
+}
+
+export async function fetchQuestionBank(params?: {
+  stumped_only?: boolean;
+  category?: string;
+  q?: string;
+}): Promise<QuestionBankItem[]> {
+  const { baseUrl, headers } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => listLocalDebriefQuestions(params),
+    async () => {
+      const qs = new URLSearchParams();
+      if (params?.stumped_only) qs.set("stumped_only", "true");
+      if (params?.category) qs.set("category", params.category);
+      if (params?.q?.trim()) qs.set("q", params.q.trim());
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await fetch(`${baseUrl}/api/v1/debriefs/questions${suffix}`, { headers });
+      if (!res.ok) throw await parseApiError(res);
+      const data = (await res.json()) as { questions?: QuestionBankItem[] };
+      return Array.isArray(data?.questions) ? data.questions : [];
+    },
+  );
 }
 
 /** Read current Polar license and trial status (uses 24h offline grace cache when unreachable). */

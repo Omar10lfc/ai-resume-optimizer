@@ -28,6 +28,7 @@ export type ApiErrorCode =
   | "UNKNOWN_APPLICATION"
   | "UNKNOWN_RUN"
   | "UNKNOWN_PROOF_ITEM"
+  | "UNKNOWN_DEBRIEF"
   | "REGENERATE_RATE_LIMITED"
   | "ARTIFACT_REGEN_UNAVAILABLE"
   | "LICENSE_REQUIRED"
@@ -398,6 +399,64 @@ export interface ApplicationDetail {
 }
 
 export type StoryLens = "" | "success" | "failure" | "leadership" | "brag";
+
+export type DebriefQuestionCategory =
+  | "technical"
+  | "behavioral"
+  | "system_design"
+  | "domain"
+  | "curveball";
+
+export interface DebriefQuestionEntry {
+  id: string;
+  prompt: string;
+  category: DebriefQuestionCategory;
+  stumped_me: boolean;
+  my_answer: string;
+  better_next_time: string;
+  tags: string[];
+}
+
+export interface InterviewDebrief {
+  id: number;
+  application_id: number;
+  round_label: string;
+  interviewed_at: number | null;
+  interviewer_names: string;
+  raw_thoughts: string;
+  questions: DebriefQuestionEntry[];
+  landed_vault_ids: number[];
+  flat_vault_ids: number[];
+  next_step_note: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DebriefCreatePayload {
+  round_label?: string;
+  interviewed_at?: number | null;
+  interviewer_names?: string;
+  raw_thoughts?: string;
+  questions?: DebriefQuestionEntry[];
+  landed_vault_ids?: number[];
+  flat_vault_ids?: number[];
+  next_step_note?: string;
+}
+
+export type DebriefUpdatePayload = Partial<DebriefCreatePayload>;
+
+export interface QuestionBankItem extends DebriefQuestionEntry {
+  debrief_id: number;
+  application_id: number;
+  application_title: string;
+  round_label: string;
+  interviewed_at: number | null;
+  updated_at: number;
+}
+
+export interface QuestionBankResponse {
+  questions: QuestionBankItem[];
+}
 
 export type WorkspaceSpace = "craft" | "journey" | "vault" | "insights";
 

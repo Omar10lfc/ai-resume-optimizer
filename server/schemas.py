@@ -523,6 +523,110 @@ class DeleteProofItemResponse(BaseModel):
     deleted: int
 
 
+DebriefQuestionCategory = Literal[
+    "technical",
+    "behavioral",
+    "system_design",
+    "domain",
+    "curveball",
+]
+
+
+class DebriefQuestionEntryModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(default="", max_length=64)
+    prompt: str = Field(..., min_length=1, max_length=500)
+    category: DebriefQuestionCategory = "technical"
+    stumped_me: bool = False
+    my_answer: str = Field(default="", max_length=2000)
+    better_next_time: str = Field(default="", max_length=2000)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+
+    @field_validator("prompt")
+    @classmethod
+    def _strip_prompt(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("Question prompt must not be empty.")
+        return trimmed
+
+
+class DebriefCreateRequest(BaseModel):
+    round_label: str = Field(default="", max_length=80)
+    interviewed_at: float | None = None
+    interviewer_names: str = Field(default="", max_length=200)
+    raw_thoughts: str = Field(default="", max_length=6000)
+    questions: list[DebriefQuestionEntryModel] = Field(default_factory=list, max_length=30)
+    landed_vault_ids: list[int] = Field(default_factory=list, max_length=30)
+    flat_vault_ids: list[int] = Field(default_factory=list, max_length=30)
+    next_step_note: str = Field(default="", max_length=600)
+
+
+class DebriefUpdateRequest(BaseModel):
+    round_label: str | None = Field(default=None, max_length=80)
+    interviewed_at: float | None = None
+    interviewer_names: str | None = Field(default=None, max_length=200)
+    raw_thoughts: str | None = Field(default=None, max_length=6000)
+    questions: list[DebriefQuestionEntryModel] | None = Field(default=None, max_length=30)
+    landed_vault_ids: list[int] | None = Field(default=None, max_length=30)
+    flat_vault_ids: list[int] | None = Field(default=None, max_length=30)
+    next_step_note: str | None = Field(default=None, max_length=600)
+
+
+class InterviewDebriefResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    application_id: int
+    round_label: str
+    interviewed_at: float | None = None
+    interviewer_names: str
+    raw_thoughts: str
+    questions: list[DebriefQuestionEntryModel] = Field(default_factory=list)
+    landed_vault_ids: list[int] = Field(default_factory=list)
+    flat_vault_ids: list[int] = Field(default_factory=list)
+    next_step_note: str
+    created_at: float
+    updated_at: float
+
+
+class DebriefListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    debriefs: list[InterviewDebriefResponse]
+
+
+class DeleteDebriefResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    deleted: bool
+
+
+class QuestionBankItemResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    debrief_id: int
+    application_id: int
+    application_title: str
+    round_label: str
+    interviewed_at: float | None = None
+    updated_at: float
+    id: str
+    prompt: str
+    category: DebriefQuestionCategory
+    stumped_me: bool
+    my_answer: str
+    better_next_time: str
+    tags: list[str] = Field(default_factory=list)
+
+
+class QuestionBankResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    questions: list[QuestionBankItemResponse]
+
+
 class VaultMatchRequest(BaseModel):
     gap_labels: list[str] = Field(default_factory=list, max_length=100)
 

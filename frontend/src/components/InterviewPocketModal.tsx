@@ -35,6 +35,7 @@ export interface InterviewPocketModalProps {
   app: ApplicationDetail | null;
   onClose: () => void;
   onApplicationUpdated?: (updated: { id: number; company_values?: string; updated_at: number }) => void;
+  onOpenDebrief?: (app: ApplicationDetail) => void;
 }
 
 interface WhyAnswerItem {
@@ -291,6 +292,7 @@ export const InterviewPocketModal: FC<InterviewPocketModalProps> = ({
   app,
   onClose,
   onApplicationUpdated,
+  onOpenDebrief,
 }) => {
   if (app === null) return null;
   return (
@@ -299,6 +301,7 @@ export const InterviewPocketModal: FC<InterviewPocketModalProps> = ({
       app={app}
       onClose={onClose}
       onApplicationUpdated={onApplicationUpdated}
+      onOpenDebrief={onOpenDebrief}
     />
   );
 };
@@ -307,7 +310,8 @@ const InterviewPocketDialog: FC<{
   app: ApplicationDetail;
   onClose: () => void;
   onApplicationUpdated?: (updated: { id: number; company_values?: string; updated_at: number }) => void;
-}> = ({ app, onClose, onApplicationUpdated }) => {
+  onOpenDebrief?: (app: ApplicationDetail) => void;
+}> = ({ app, onClose, onApplicationUpdated, onOpenDebrief }) => {
   const titleId = useId();
   const valuesId = useId();
   const [selectedRound, setSelectedRound] = useState<InterviewRound>("all");
@@ -875,7 +879,16 @@ const InterviewPocketDialog: FC<{
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2 ml-auto">
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          {onOpenDebrief && (
+            <button
+              type="button"
+              onClick={() => onOpenDebrief(app)}
+              className="btn btn-secondary min-h-10 px-3"
+            >
+              Post-interview notes
+            </button>
+          )}
           <button type="button" onClick={onClose} className="btn btn-ghost min-h-10 px-3">
             Close
           </button>

@@ -412,6 +412,17 @@ def _resolve_company_values(application_id: int | None) -> str:
     return str(app.get("company_values") or "").strip()[:1500]
 
 
+def _resolve_weak_spot_questions(explicit: list[str] | None = None) -> list[str]:
+    """Return up to 5 capped user-logged weak-spot prompts (explicit or store fallback)."""
+    if explicit:
+        return [str(q).strip()[:240] for q in explicit if str(q).strip()][:5]
+    try:
+        return default_workspace_store().get_recent_weak_spot_questions(limit=5)
+    except Exception as exc:
+        print(f"[Profile] weak-spot lookup skipped (non-fatal): {exc}")
+        return []
+
+
 def _resolve_vault_sources(vault_item_ids: list[int] | None) -> list[dict]:
     """Resolve Proof Vault items referenced by Step 2 into lightweight provenance."""
     if not vault_item_ids:
@@ -455,7 +466,8 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                   llm_override: ProviderOverride | None = None,
                   paper_size: str = DEFAULT_PAPER_SIZE,
                   latex_template: str = DEFAULT_LATEX_TEMPLATE,
-                  company_values: str = "") -> Iterator[dict]:
+                  company_values: str = "",
+                  weak_spot_questions: list[str] | None = None) -> Iterator[dict]:
     """Step 2: resumes the interrupted session (or starts fresh).
 
     groq_api_key (optional) honors a client-supplied Groq key - see stream_step1.
@@ -631,6 +643,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
             # the spread so they win over the reset's empty strings.
             page_override = {"target_pages": int(target_pages)} if target_pages in (1, 2) else {}
             chapter_values = (company_values or "").strip()[:1500] or _resolve_company_values(application_id)
+            chapter_weak_spots = _resolve_weak_spot_questions(weak_spot_questions)
             if rewound:
                 agent_app.update_state(config, {
                     **recovery_reset_state(),
@@ -643,6 +656,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     "paper_size": resolved_paper,
                     "latex_template": resolved_latex_tpl,
                     "company_values": chapter_values,
+                    "weak_spot_questions": chapter_weak_spots,
                     **page_override,
                 }, as_node="scanner")
             else:
@@ -653,6 +667,7 @@ def _stream_step2(job_description: str, resume_source: str, notes: str,
                     "paper_size": resolved_paper,
                     "latex_template": resolved_latex_tpl,
                     "company_values": chapter_values,
+                    "weak_spot_questions": chapter_weak_spots,
                     **page_override,
                 })
             _trace_notes_injection(session, evidence_lines, gap_lines)
