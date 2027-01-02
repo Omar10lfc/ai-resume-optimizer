@@ -106,8 +106,15 @@ from server.schemas import (
     DeleteAllDataResponse,
     DeleteApplicationResponse,
     DeleteDebriefResponse,
+    DeleteGapPlanResponse,
     DeleteProofItemResponse,
     DeleteResumeProfileResponse,
+    GapPlanCreateRequest,
+    GapPlanGraduateRequest,
+    GapPlanGraduateResponse,
+    GapPlanListResponse,
+    GapPlanResponse,
+    GapPlanUpdateRequest,
     HealthResponse,
     InsightsAnalyticsResponse,
     InsightsBucket,
@@ -2063,6 +2070,100 @@ def create_app() -> FastAPI:
                 HTTP_404_NOT_FOUND, "Unknown proof item.", code="UNKNOWN_PROOF_ITEM"
             )
         return {"deleted": item_id}
+
+    @app.get("/api/v1/gap-plans", response_model=GapPlanListResponse)
+    def list_gap_plans(skill: str = Query(default="", max_length=80)) -> dict:
+        """List saved Close-the-Gap skill plans newest-first, optionally filtered by exact skill."""
+        return {"plans": default_workspace_store().list_gap_plans(skill=skill)}
+
+    @app.post(
+        "/api/v1/gap-plans",
+        status_code=HTTP_201_CREATED,
+        response_model=GapPlanResponse,
+    )
+    def create_gap_plan(payload: GapPlanCreateRequest) -> dict:
+        """Create a mini-project gap plan for a target skill."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            return store.create_gap_plan(
+                payload.skill,
+                payload.project_title,
+                milestones=[m.model_dump() for m in payload.milestones],
+                status=payload.status,
+                evidence_url=payload.evidence_url,
+            )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
+
+    @app.patch("/api/v1/gap-plans/{plan_id}", response_model=GapPlanResponse)
+    def update_gap_plan(
+        payload: GapPlanUpdateRequest,
+        plan_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Update a gap plan's title, milestones, status, or evidence link."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            row = store.update_gap_plan(
+                plan_id,
+                skill=payload.skill,
+                project_title=payload.project_title,
+                milestones=[m.model_dump() for m in payload.milestones] if payload.milestones is not None else None,
+                status=payload.status,
+                evidence_url=payload.evidence_url,
+            )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
+        if row is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown gap plan.", code="UNKNOWN_GAP_PLAN"
+            )
+        return row
+
+    @app.delete("/api/v1/gap-plans/{plan_id}", response_model=DeleteGapPlanResponse)
+    def delete_gap_plan(plan_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT)) -> dict:
+        """Delete one gap plan."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if not store.delete_gap_plan(plan_id):
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown gap plan.", code="UNKNOWN_GAP_PLAN"
+            )
+        return {"deleted": plan_id}
+
+    @app.post(
+        "/api/v1/gap-plans/{plan_id}/graduate",
+        response_model=GapPlanGraduateResponse,
+    )
+    def graduate_gap_plan(
+        payload: GapPlanGraduateRequest,
+        plan_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Idempotently graduate a completed gap plan into a Proof Vault entry."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            result = store.graduate_gap_plan(
+                plan_id,
+                title=payload.title,
+                story=payload.story,
+                project_tag=payload.project_tag,
+                evidence_url=payload.evidence_url,
+            )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
+        if result is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown gap plan.", code="UNKNOWN_GAP_PLAN"
+            )
+        return result
 
     @app.get("/api/v1/profiles", response_model=ResumeProfileListResponse)
     def list_resume_profiles() -> dict:

@@ -700,3 +700,52 @@ export interface ResumeProfileSnapshotCreatePayload {
   label?: string;
   resume_text?: string;
 }
+
+export type GapPlanStatus = "planned" | "in_progress" | "completed";
+
+export interface GapMilestone {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface GapPlan {
+  id: number;
+  skill: string;
+  project_title: string;
+  milestones: GapMilestone[];
+  status: GapPlanStatus;
+  graduated_proof_id: number | null;
+  evidence_url: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface GapPlanCreatePayload {
+  skill: string;
+  project_title: string;
+  milestones?: GapMilestone[];
+  status?: GapPlanStatus;
+  evidence_url?: string;
+}
+
+export interface GapPlanUpdatePayload {
+  skill?: string;
+  project_title?: string;
+  milestones?: GapMilestone[];
+  status?: GapPlanStatus;
+  evidence_url?: string;
+}
+
+export interface GapPlanGraduatePayload {
+  title?: string;
+  story?: string;
+  project_tag?: string;
+  evidence_url?: string;
+}
+
+export interface GapPlanGraduateResult {
+  plan: GapPlan;
+  proof_item: ProofItem;
+  created: boolean;
+}

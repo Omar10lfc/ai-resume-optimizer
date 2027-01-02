@@ -11,11 +11,13 @@ import {
   clearLocalWorkspace,
   createLocalApplicationBookmark,
   createLocalDebrief,
+  createLocalGapPlan,
   createLocalResumeProfile,
   createLocalResumeProfileSnapshot,
   createLocalVaultItem,
   deleteLocalApplication,
   deleteLocalDebrief,
+  deleteLocalGapPlan,
   deleteLocalResumeProfile,
   deleteLocalVaultItem,
   exportLocalWorkspaceBackup,
@@ -24,11 +26,13 @@ import {
   getLocalJourneyInsights,
   getLocalRecentWeakSpots,
   getLocalVaultItemsByIds,
+  graduateLocalGapPlan,
   importLocalWorkspaceBackup,
   isSafeArtifactApiPath,
   listLocalApplicationsPage,
   listLocalDebriefQuestions,
   listLocalDebriefs,
+  listLocalGapPlans,
   listLocalResumeProfileSnapshots,
   listLocalResumeProfiles,
   listLocalVaultItems,
@@ -37,6 +41,7 @@ import {
   recordLocalApplicationAttempt,
   updateLocalApplication,
   updateLocalDebrief,
+  updateLocalGapPlan,
   updateLocalResumeProfile,
   updateLocalVaultItem,
 } from "./lib/localWorkspaceStore.ts";
@@ -54,6 +59,11 @@ import type {
   ClassifiedNoteLine,
   DebriefCreatePayload,
   DebriefUpdatePayload,
+  GapPlan,
+  GapPlanCreatePayload,
+  GapPlanGraduatePayload,
+  GapPlanGraduateResult,
+  GapPlanUpdatePayload,
   InsightsAnalyticsResponse,
   InsightsBucket,
   InsightsRange,
@@ -1733,6 +1743,108 @@ export async function createResumeProfileSnapshot(
         throw new ApiError(status, "INVALID_RESPONSE", "Unexpected create snapshot response.");
       }
       return data as unknown as ResumeProfileSnapshot;
+    },
+  );
+}
+
+function assertGapPlanPayload(data: unknown, status: number, message: string): GapPlan {
+  if (!isRecord(data) || typeof data.id !== "number" || typeof data.skill !== "string") {
+    throw new ApiError(status, "INVALID_RESPONSE", message);
+  }
+  return data as unknown as GapPlan;
+}
+
+/** List Close-the-Gap skill plans newest-first, optionally filtered by skill. */
+export async function fetchGapPlans(skill = ""): Promise<GapPlan[]> {
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => listLocalGapPlans(skill),
+    async () => {
+      const qs = skill.trim() ? `?skill=${encodeURIComponent(skill.trim())}` : "";
+      const { status, data } = await requestJson(`/api/v1/gap-plans${qs}`);
+      if (!isRecord(data) || !Array.isArray(data.plans)) {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected gap plans response.");
+      }
+      return data.plans as GapPlan[];
+    },
+  );
+}
+
+/** Create a Close-the-Gap mini-project plan. */
+export async function createGapPlan(payload: GapPlanCreatePayload): Promise<GapPlan> {
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => createLocalGapPlan(payload),
+    async () => {
+      const { status, data } = await requestJson("/api/v1/gap-plans", {
+        method: "POST",
+        body: payload,
+      });
+      return assertGapPlanPayload(data, status, "Unexpected create gap plan response.");
+    },
+  );
+}
+
+/** Update a gap plan's title, milestones, status, or evidence link. */
+export async function updateGapPlan(
+  planId: number,
+  patch: GapPlanUpdatePayload,
+): Promise<GapPlan> {
+  assertPositiveId(planId, "Gap plan");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => updateLocalGapPlan(planId, patch),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/gap-plans/${planId}`, {
+        method: "PATCH",
+        body: patch,
+      });
+      return assertGapPlanPayload(data, status, "Unexpected update gap plan response.");
+    },
+  );
+}
+
+/** Delete one gap plan. */
+export async function deleteGapPlan(planId: number): Promise<{ deleted: number }> {
+  assertPositiveId(planId, "Gap plan");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => deleteLocalGapPlan(planId),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/gap-plans/${planId}`, {
+        method: "DELETE",
+      });
+      if (!isRecord(data) || typeof data.deleted !== "number") {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected delete gap plan response.");
+      }
+      return data as { deleted: number };
+    },
+  );
+}
+
+/** Idempotently graduate a gap plan into a Proof Vault entry tagged with the skill. */
+export async function graduateGapPlan(
+  planId: number,
+  payload: GapPlanGraduatePayload = {},
+): Promise<GapPlanGraduateResult> {
+  assertPositiveId(planId, "Gap plan");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => graduateLocalGapPlan(planId, payload),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/gap-plans/${planId}/graduate`, {
+        method: "POST",
+        body: payload,
+      });
+      if (!isRecord(data) || !isRecord(data.plan) || !isRecord(data.proof_item) || typeof data.created !== "boolean") {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected graduate gap plan response.");
+      }
+      return data as unknown as GapPlanGraduateResult;
     },
   );
 }

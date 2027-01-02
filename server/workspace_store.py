@@ -148,6 +148,12 @@ MAX_PROFILE_NAME_LEN = 60
 MAX_PROFILE_TARGET_ROLE_LEN = 100
 MAX_PROFILE_RESUME_CHARS = 50_000
 MAX_SNAPSHOT_LABEL_LEN = 80
+MAX_GAP_PLANS = 50
+MAX_GAP_SKILL_LEN = 80
+MAX_GAP_PROJECT_TITLE_LEN = 120
+MAX_GAP_MILESTONES = 12
+MAX_GAP_MILESTONE_LABEL_LEN = 160
+ALLOWED_GAP_PLAN_STATUSES = frozenset({"planned", "in_progress", "completed"})
 
 _PROFILE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
@@ -235,6 +241,19 @@ CREATE TABLE IF NOT EXISTS resume_profile_snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_profile_snapshots_profile
     ON resume_profile_snapshots(profile_id, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS gap_plans (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    skill              TEXT NOT NULL,
+    project_title      TEXT NOT NULL,
+    milestones_json    TEXT NOT NULL DEFAULT '[]',
+    status             TEXT NOT NULL DEFAULT 'planned',
+    graduated_proof_id INTEGER REFERENCES proof_items(id) ON DELETE SET NULL,
+    evidence_url       TEXT NOT NULL DEFAULT '',
+    created_at         REAL NOT NULL,
+    updated_at         REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gap_plans_updated
+    ON gap_plans(updated_at DESC, id DESC);
 """
 
 
@@ -317,7 +336,7 @@ def _migrate_applications(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
-    """Idempotently upgrade legacy profile databases to schema v6."""
+    """Idempotently upgrade legacy profile databases to schema v7."""
     _migrate_applications(conn)
     proof_columns = {row[1] for row in conn.execute("PRAGMA table_info(proof_items)")}
     for col_name, col_def in (
@@ -391,6 +410,25 @@ def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_profile_snapshots_profile"
         " ON resume_profile_snapshots(profile_id, created_at DESC, id DESC)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS gap_plans (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            skill              TEXT NOT NULL,
+            project_title      TEXT NOT NULL,
+            milestones_json    TEXT NOT NULL DEFAULT '[]',
+            status             TEXT NOT NULL DEFAULT 'planned',
+            graduated_proof_id INTEGER REFERENCES proof_items(id) ON DELETE SET NULL,
+            evidence_url       TEXT NOT NULL DEFAULT '',
+            created_at         REAL NOT NULL,
+            updated_at         REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_gap_plans_updated"
+        " ON gap_plans(updated_at DESC, id DESC)"
     )
 
 
@@ -712,7 +750,7 @@ class WorkspaceStore:
         return connect_sqlite(
             self._profile_db_path(),
             _PROFILE_SCHEMA.split(";"),
-            schema_version=6,
+            schema_version=7,
             migrate_fn=_migrate_profile_schema,
             foreign_keys=True,
         )
@@ -3133,9 +3171,308 @@ class WorkspaceStore:
             print(f"[Profile] resume_profiles wipe failed (non-fatal): {exc}")
             return 0
 
+    @staticmethod
+    def _normalize_gap_milestones(raw_milestones: object) -> list[dict]:
+        if raw_milestones is None:
+            return []
+        if not isinstance(raw_milestones, list):
+            raise ValueError("Milestones must be a list.")
+        if len(raw_milestones) > MAX_GAP_MILESTONES:
+            raise ValueError(f"You can add up to {MAX_GAP_MILESTONES} milestones per plan.")
+        out: list[dict] = []
+        seen_ids: set[str] = set()
+        for idx, entry in enumerate(raw_milestones):
+            if not isinstance(entry, dict):
+                raise ValueError("Each milestone must be an object.")
+            label = str(entry.get("label") or "").strip()
+            if not label:
+                raise ValueError("Milestone label is required.")
+            if len(label) > MAX_GAP_MILESTONE_LABEL_LEN:
+                raise ValueError(f"Milestone label must be {MAX_GAP_MILESTONE_LABEL_LEN} characters or fewer.")
+            raw_id = str(entry.get("id") or "").strip()[:64] or f"m-{idx + 1}"
+            mid = raw_id
+            suffix = 1
+            while mid in seen_ids:
+                suffix += 1
+                mid = f"{raw_id[:58]}-{suffix}"
+            seen_ids.add(mid)
+            out.append({"id": mid, "label": label, "done": bool(entry.get("done"))})
+        return out
+
+    @staticmethod
+    def _derive_gap_plan_status(milestones: list[dict]) -> str:
+        if milestones and all(bool(m.get("done")) for m in milestones):
+            return "completed"
+        if any(bool(m.get("done")) for m in milestones):
+            return "in_progress"
+        return "planned"
+
+    @classmethod
+    def _row_to_gap_plan(cls, row: sqlite3.Row) -> dict:
+        raw_m = _decode_json(row["milestones_json"])
+        milestones = raw_m if isinstance(raw_m, list) else []
+        cleaned_m = []
+        for idx, m in enumerate(milestones[:MAX_GAP_MILESTONES]):
+            if isinstance(m, dict) and str(m.get("label") or "").strip():
+                cleaned_m.append({
+                    "id": str(m.get("id") or f"m-{idx + 1}")[:64],
+                    "label": str(m.get("label") or "").strip()[:MAX_GAP_MILESTONE_LABEL_LEN],
+                    "done": bool(m.get("done")),
+                })
+        raw_status = str(row["status"] or "planned")
+        status = raw_status if raw_status in ALLOWED_GAP_PLAN_STATUSES else "planned"
+        grad_id = row["graduated_proof_id"]
+        return {
+            "id": int(row["id"]),
+            "skill": str(row["skill"] or ""),
+            "project_title": str(row["project_title"] or ""),
+            "milestones": cleaned_m,
+            "status": status,
+            "graduated_proof_id": int(grad_id) if grad_id is not None else None,
+            "evidence_url": _sanitize_evidence_url(row["evidence_url"]),
+            "created_at": _finite_float(row["created_at"]),
+            "updated_at": _finite_float(row["updated_at"]),
+        }
+
+    def list_gap_plans(self, skill: str = "") -> list[dict]:
+        if not self._is_profile_enabled():
+            return []
+        skill_norm = (skill or "").strip().lower()
+        conn = self.connect_profile()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM gap_plans ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
+            items = [self._row_to_gap_plan(r) for r in rows]
+            if skill_norm:
+                items = [p for p in items if p["skill"].strip().lower() == skill_norm]
+            return items
+        finally:
+            conn.close()
+
+    def get_gap_plan(self, plan_id: int) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        conn = self.connect_profile()
+        try:
+            row = conn.execute("SELECT * FROM gap_plans WHERE id = ?", (int(plan_id),)).fetchone()
+            return self._row_to_gap_plan(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def create_gap_plan(
+        self,
+        skill: str,
+        project_title: str,
+        *,
+        milestones: list[dict] | None = None,
+        status: str | None = None,
+        evidence_url: str = "",
+    ) -> dict:
+        if not self._is_profile_enabled():
+            raise RuntimeError("Profile persistence is disabled.")
+        clean_skill = str(skill or "").strip()
+        if not clean_skill:
+            raise ValueError("Skill name is required.")
+        if len(clean_skill) > MAX_GAP_SKILL_LEN:
+            raise ValueError(f"Skill must be {MAX_GAP_SKILL_LEN} characters or fewer.")
+        clean_title = str(project_title or "").strip()
+        if not clean_title:
+            raise ValueError("Project title is required.")
+        if len(clean_title) > MAX_GAP_PROJECT_TITLE_LEN:
+            raise ValueError(f"Project title must be {MAX_GAP_PROJECT_TITLE_LEN} characters or fewer.")
+        clean_milestones = self._normalize_gap_milestones(milestones)
+        clean_url = _validate_evidence_url(evidence_url)
+        if status is not None:
+            if status not in ALLOWED_GAP_PLAN_STATUSES:
+                raise ValueError(f"Unsupported status: {status}")
+            clean_status = status
+        else:
+            clean_status = self._derive_gap_plan_status(clean_milestones)
+
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM gap_plans").fetchone()[0])
+            if total >= MAX_GAP_PLANS:
+                raise ValueError(f"You can keep up to {MAX_GAP_PLANS} gap plans.")
+            cur = conn.execute(
+                """INSERT INTO gap_plans (skill, project_title, milestones_json, status, graduated_proof_id, evidence_url, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?)""",
+                (
+                    clean_skill,
+                    clean_title,
+                    json.dumps(clean_milestones, ensure_ascii=False),
+                    clean_status,
+                    clean_url,
+                    now,
+                    now,
+                ),
+            )
+            pid = int(cur.lastrowid)
+            row = conn.execute("SELECT * FROM gap_plans WHERE id = ?", (pid,)).fetchone()
+        return self._row_to_gap_plan(row)
+
+    def update_gap_plan(
+        self,
+        plan_id: int,
+        *,
+        skill: str | None = None,
+        project_title: str | None = None,
+        milestones: list[dict] | None = None,
+        status: str | None = None,
+        evidence_url: str | None = None,
+    ) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            existing = conn.execute("SELECT * FROM gap_plans WHERE id = ?", (int(plan_id),)).fetchone()
+            if existing is None:
+                return None
+            updates: list[str] = ["updated_at = ?"]
+            params: list[object] = [now]
+            if skill is not None:
+                clean_skill = str(skill).strip()
+                if not clean_skill:
+                    raise ValueError("Skill name cannot be blank.")
+                if len(clean_skill) > MAX_GAP_SKILL_LEN:
+                    raise ValueError(f"Skill must be {MAX_GAP_SKILL_LEN} characters or fewer.")
+                updates.append("skill = ?")
+                params.append(clean_skill)
+            if project_title is not None:
+                clean_title = str(project_title).strip()
+                if not clean_title:
+                    raise ValueError("Project title cannot be blank.")
+                if len(clean_title) > MAX_GAP_PROJECT_TITLE_LEN:
+                    raise ValueError(f"Project title must be {MAX_GAP_PROJECT_TITLE_LEN} characters or fewer.")
+                updates.append("project_title = ?")
+                params.append(clean_title)
+            clean_milestones: list[dict] | None = None
+            if milestones is not None:
+                clean_milestones = self._normalize_gap_milestones(milestones)
+                updates.append("milestones_json = ?")
+                params.append(json.dumps(clean_milestones, ensure_ascii=False))
+            if evidence_url is not None:
+                updates.append("evidence_url = ?")
+                params.append(_validate_evidence_url(evidence_url))
+            if status is not None:
+                if status not in ALLOWED_GAP_PLAN_STATUSES:
+                    raise ValueError(f"Unsupported status: {status}")
+                updates.append("status = ?")
+                params.append(status)
+            elif clean_milestones is not None:
+                updates.append("status = ?")
+                params.append(self._derive_gap_plan_status(clean_milestones))
+            params.append(int(plan_id))
+            conn.execute(f"UPDATE gap_plans SET {', '.join(updates)} WHERE id = ?", params)
+            row = conn.execute("SELECT * FROM gap_plans WHERE id = ?", (int(plan_id),)).fetchone()
+        return self._row_to_gap_plan(row) if row is not None else None
+
+    def delete_gap_plan(self, plan_id: int) -> bool:
+        if not self._is_profile_enabled():
+            return False
+        with self._profile_write_tx() as conn:
+            cur = conn.execute("DELETE FROM gap_plans WHERE id = ?", (int(plan_id),))
+            checkpoint_wal(conn)
+        return bool(cur.rowcount and cur.rowcount > 0)
+
+    def graduate_gap_plan(
+        self,
+        plan_id: int,
+        *,
+        title: str = "",
+        story: str = "",
+        project_tag: str = "",
+        evidence_url: str | None = None,
+    ) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            row = conn.execute("SELECT * FROM gap_plans WHERE id = ?", (int(plan_id),)).fetchone()
+            if row is None:
+                return None
+            plan = self._row_to_gap_plan(row)
+            existing_proof_id = plan["graduated_proof_id"]
+            if existing_proof_id is not None:
+                proof_row = conn.execute(
+                    "SELECT * FROM proof_items WHERE id = ?",
+                    (int(existing_proof_id),),
+                ).fetchone()
+                if proof_row is not None:
+                    return {
+                        "plan": plan,
+                        "proof_item": _proof_row_to_dict(proof_row),
+                        "created": False,
+                    }
+
+            if evidence_url is None:
+                clean_url = plan["evidence_url"]
+            else:
+                clean_url = _validate_evidence_url(evidence_url)
+            proof_title = (str(title or "").strip() or plan["project_title"])[:120]
+            done_labels = [m["label"] for m in plan["milestones"] if m.get("done")]
+            if str(story or "").strip():
+                proof_story = str(story).strip()[:4000]
+            elif done_labels:
+                proof_story = (
+                    f"Completed hands-on {plan['skill']} project: {plan['project_title']}. "
+                    f"Milestones completed: {'; '.join(done_labels)}."
+                )[:4000]
+            else:
+                proof_story = f"Completed hands-on {plan['skill']} project: {plan['project_title']}."[:4000]
+            clean_tag = (str(project_tag or "").strip() or plan["skill"])[:MAX_PROOF_PROJECT_TAG_LEN]
+            skills = _normalize_skills([plan["skill"]])
+            cur = conn.execute(
+                """INSERT INTO proof_items (title, story, skills_json, story_lens, happened_at, project_tag, evidence_url, source_app_id, created_at, updated_at)
+                   VALUES (?, ?, ?, 'brag', ?, ?, ?, NULL, ?, ?)""",
+                (
+                    proof_title,
+                    proof_story,
+                    json.dumps(skills, ensure_ascii=False),
+                    now,
+                    clean_tag,
+                    clean_url,
+                    now,
+                    now,
+                ),
+            )
+            new_proof_id = int(cur.lastrowid)
+            conn.execute(
+                """UPDATE gap_plans
+                   SET graduated_proof_id = ?, status = 'completed', evidence_url = ?, updated_at = ?
+                   WHERE id = ?""",
+                (new_proof_id, clean_url, now, int(plan_id)),
+            )
+            updated_plan = conn.execute("SELECT * FROM gap_plans WHERE id = ?", (int(plan_id),)).fetchone()
+            new_proof = conn.execute("SELECT * FROM proof_items WHERE id = ?", (new_proof_id,)).fetchone()
+        return {
+            "plan": self._row_to_gap_plan(updated_plan),
+            "proof_item": _proof_row_to_dict(new_proof),
+            "created": True,
+        }
+
+    def wipe_gap_plans(self) -> int:
+        if not self._is_profile_enabled():
+            return 0
+        try:
+            conn = self.connect_profile()
+            try:
+                with conn:
+                    cur = conn.execute("DELETE FROM gap_plans")
+                n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                checkpoint_wal(conn)
+            finally:
+                conn.close()
+            return int(n)
+        except Exception as exc:
+            print(f"[Profile] gap_plans wipe failed (non-fatal): {exc}")
+            return 0
+
     def delete_all_data(self) -> dict[str, int]:
-        """Delete all debriefs, proof items, resume profiles, applications, ledger rows, checkpoint threads, and artifact dirs."""
+        """Delete all debriefs, gap plans, proof items, resume profiles, applications, ledger rows, checkpoint threads, and artifact dirs."""
         self.wipe_debriefs()
+        self.wipe_gap_plans()
         self.wipe_resume_profiles()
         proof_items = self.wipe_proof_items()
         apps = self.wipe_applications()

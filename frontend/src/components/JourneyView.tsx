@@ -71,6 +71,7 @@ const InterviewDebriefModal = lazy(() =>
 const QuestionBankDrawer = lazy(() =>
   import("./QuestionBankDrawer").then((m) => ({ default: m.QuestionBankDrawer })),
 );
+const GapPlannerDrawer = lazy(() => import("./GapPlannerDrawer"));
 
 export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
@@ -435,6 +436,11 @@ export const JourneyView: FC<JourneyViewProps> = ({
   const [pocketApp, setPocketApp] = useState<ApplicationDetail | null>(null);
   const [debriefApp, setDebriefApp] = useState<ApplicationDetail | null>(null);
   const [questionBankOpen, setQuestionBankOpen] = useState<boolean>(openQuestionBankToken > 0);
+  const [gapPlannerState, setGapPlannerState] = useState<{
+    open: boolean;
+    skill: string | null;
+    exampleRoles: string[];
+  }>({ open: false, skill: null, exampleRoles: [] });
   const [followupItem, setFollowupItem] = useState<OverdueFollowup | null>(null);
   const lastQuestionBankTokenRef = useRef(openQuestionBankToken);
 
@@ -1613,13 +1619,22 @@ export const JourneyView: FC<JourneyViewProps> = ({
 
         {/* 2. What your field is asking for */}
         <section className="space-y-4" aria-labelledby={`${baseId}-field-gaps`}>
-          <div className="space-y-1">
-            <h2 id={`${baseId}-field-gaps`} className="font-serif text-[18px] font-semibold text-ink">
-              What your field is asking for
-            </h2>
-            <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
-              Skills that come up most often across your target roles, checked against your Proof Vault.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+            <div className="space-y-1">
+              <h2 id={`${baseId}-field-gaps`} className="font-serif text-[18px] font-semibold text-ink">
+                What your field is asking for
+              </h2>
+              <p className="max-w-[65ch] text-[13px] leading-relaxed text-ink-2">
+                Skills that come up most often across your target roles, checked against your Proof Vault.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGapPlannerState({ open: true, skill: null, exampleRoles: [] })}
+              className="btn btn-secondary btn-sm min-h-9 self-start sm:self-end shrink-0"
+            >
+              <span>Skill planner</span>
+            </button>
           </div>
 
           {fieldGaps.length === 0 ? (
@@ -1674,14 +1689,30 @@ export const JourneyView: FC<JourneyViewProps> = ({
                           <span>Covered in your Vault</span>
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => onAddProofForSkill(gap.skill)}
-                          className="btn btn-secondary btn-sm min-h-9"
-                        >
-                          <Plus weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>Add proof to Vault</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGapPlannerState({
+                                open: true,
+                                skill: gap.skill,
+                                exampleRoles,
+                              })
+                            }
+                            aria-label={`Plan project for ${gap.skill}`}
+                            className="btn btn-primary btn-sm min-h-9"
+                          >
+                            <span>Plan project</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onAddProofForSkill(gap.skill)}
+                            className="btn btn-secondary btn-sm min-h-9"
+                          >
+                            <Plus weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Add proof to Vault</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   </li>
@@ -1748,6 +1779,24 @@ export const JourneyView: FC<JourneyViewProps> = ({
             open={questionBankOpen}
             onClose={() => setQuestionBankOpen(false)}
             onQuestionsUpdated={() => {
+              if (onJourneyChanged) {
+                onJourneyChanged();
+              } else {
+                void refreshInsightsQuietly();
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {gapPlannerState.open && (
+        <Suspense fallback={null}>
+          <GapPlannerDrawer
+            open
+            initialSkill={gapPlannerState.skill}
+            initialExampleRoles={gapPlannerState.exampleRoles}
+            onClose={() => setGapPlannerState({ open: false, skill: null, exampleRoles: [] })}
+            onPlanGraduated={() => {
               if (onJourneyChanged) {
                 onJourneyChanged();
               } else {

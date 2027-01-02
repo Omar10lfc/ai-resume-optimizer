@@ -13,6 +13,13 @@ import type {
   DebriefQuestionCategory,
   DebriefQuestionEntry,
   DebriefUpdatePayload,
+  GapMilestone,
+  GapPlan,
+  GapPlanCreatePayload,
+  GapPlanGraduatePayload,
+  GapPlanGraduateResult,
+  GapPlanStatus,
+  GapPlanUpdatePayload,
   InsightsAnalyticsResponse,
   InsightsBucket,
   InsightsRange,
@@ -48,6 +55,12 @@ export const MAX_PROFILE_NAME_LEN = 60;
 export const MAX_PROFILE_TARGET_ROLE_LEN = 100;
 export const MAX_PROFILE_RESUME_CHARS = 50_000;
 export const MAX_SNAPSHOT_LABEL_LEN = 80;
+export const MAX_GAP_PLANS = 50;
+export const MAX_GAP_SKILL_LEN = 80;
+export const MAX_GAP_PROJECT_TITLE_LEN = 120;
+export const MAX_GAP_MILESTONES = 12;
+export const MAX_GAP_MILESTONE_LABEL_LEN = 160;
+const ALLOWED_GAP_STATUSES = new Set<GapPlanStatus>(["planned", "in_progress", "completed"]);
 export const MAX_BACKUP_BYTES = 15 * 1024 * 1024;
 export const FOLLOWUP_NUDGE_DAYS = 7;
 export const MAX_OVERDUE_FOLLOWUPS = 10;
@@ -137,11 +150,13 @@ interface LocalWorkspaceState {
   nextDebriefId: number;
   nextProfileId: number;
   nextSnapshotId: number;
+  nextGapPlanId: number;
   applications: StoredLocalApplication[];
   proof_items: ProofItem[];
   debriefs: InterviewDebrief[];
   resume_profiles: Omit<ResumeProfile, "snapshot_count">[];
   resume_profile_snapshots: ResumeProfileSnapshot[];
+  gap_plans: GapPlan[];
 }
 
 export interface LocalStorageDriver {
@@ -194,11 +209,13 @@ function emptyState(): LocalWorkspaceState {
     nextDebriefId: 1,
     nextProfileId: 1,
     nextSnapshotId: 1,
+    nextGapPlanId: 1,
     applications: [],
     proof_items: [],
     debriefs: [],
     resume_profiles: [],
     resume_profile_snapshots: [],
+    gap_plans: [],
   };
 }
 
@@ -414,6 +431,13 @@ function normalizeState(raw: unknown): LocalWorkspaceState {
   for (const s of snapshots) {
     if (s?.id > maxSnapshotId) maxSnapshotId = s.id;
   }
+  const gapPlans = Array.isArray(raw.gap_plans)
+    ? (raw.gap_plans as GapPlan[]).filter(isPlainRecord)
+    : [];
+  let maxGapPlanId = 0;
+  for (const gp of gapPlans) {
+    if (gp?.id > maxGapPlanId) maxGapPlanId = gp.id;
+  }
   return {
     version: 1,
     nextAppId: Math.max(positiveIntOrNull(raw.nextAppId) ?? 1, maxAppId + 1),
@@ -422,11 +446,13 @@ function normalizeState(raw: unknown): LocalWorkspaceState {
     nextDebriefId: Math.max(positiveIntOrNull(raw.nextDebriefId) ?? 1, maxDebriefId + 1),
     nextProfileId: Math.max(positiveIntOrNull(raw.nextProfileId) ?? 1, maxProfileId + 1),
     nextSnapshotId: Math.max(positiveIntOrNull(raw.nextSnapshotId) ?? 1, maxSnapshotId + 1),
+    nextGapPlanId: Math.max(positiveIntOrNull(raw.nextGapPlanId) ?? 1, maxGapPlanId + 1),
     applications: apps.filter(isPlainRecord),
     proof_items: proofs.filter(isPlainRecord),
     debriefs: debriefs.filter(isPlainRecord),
     resume_profiles: profiles,
     resume_profile_snapshots: snapshots,
+    gap_plans: gapPlans,
   };
 }
 
@@ -594,7 +620,13 @@ function pruneOldestApplications(state: LocalWorkspaceState): void {
 function pruneProofItems(state: LocalWorkspaceState): void {
   if (state.proof_items.length <= MAX_LOCAL_PROOF_ITEMS) return;
   state.proof_items.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
-  state.proof_items.length = MAX_LOCAL_PROOF_ITEMS;
+  const removed = state.proof_items.splice(MAX_LOCAL_PROOF_ITEMS);
+  const removedIds = new Set(removed.map((p) => p.id));
+  for (const plan of state.gap_plans) {
+    if (plan.graduated_proof_id !== null && removedIds.has(plan.graduated_proof_id)) {
+      plan.graduated_proof_id = null;
+    }
+  }
 }
 
 export async function listLocalApplicationsPage(params?: {
@@ -1347,6 +1379,11 @@ export async function deleteLocalVaultItem(itemId: number): Promise<boolean> {
     const idx = state.proof_items.findIndex((p) => p.id === itemId);
     if (idx === -1) return false;
     state.proof_items.splice(idx, 1);
+    for (const plan of state.gap_plans) {
+      if (plan.graduated_proof_id === itemId) {
+        plan.graduated_proof_id = null;
+      }
+    }
     await activeDriver().write(state);
     return true;
   });
@@ -2009,5 +2046,249 @@ export async function createLocalResumeProfileSnapshot(
     pruneLocalProfileSnapshots(state, profileId);
     await activeDriver().write(state);
     return snap;
+  });
+}
+
+function normalizeGapMilestones(raw: unknown): GapMilestone[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new LocalStoreError(422, "VALIDATION_ERROR", "Milestones must be a list.");
+  }
+  if (raw.length > MAX_GAP_MILESTONES) {
+    throw new LocalStoreError(
+      422,
+      "VALIDATION_ERROR",
+      `You can add up to ${MAX_GAP_MILESTONES} milestones per plan.`,
+    );
+  }
+  const out: GapMilestone[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (!isPlainRecord(entry)) {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", "Each milestone must be an object.");
+    }
+    if (entry.id !== undefined && typeof entry.id !== "string") {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", "Milestone id must be a string.");
+    }
+    if (entry.done !== undefined && typeof entry.done !== "boolean") {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", "Milestone done must be a boolean.");
+    }
+    const label = String(entry.label ?? "").trim();
+    if (!label) {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", "Milestone label is required.");
+    }
+    if (label.length > MAX_GAP_MILESTONE_LABEL_LEN) {
+      throw new LocalStoreError(
+        422,
+        "VALIDATION_ERROR",
+        `Milestone label must be ${MAX_GAP_MILESTONE_LABEL_LEN} characters or fewer.`,
+      );
+    }
+    const baseId = String(entry.id ?? "").trim().slice(0, 64) || `m-${i + 1}`;
+    let mid = baseId;
+    let suffix = 1;
+    while (seenIds.has(mid)) {
+      suffix += 1;
+      mid = `${baseId.slice(0, 58)}-${suffix}`;
+    }
+    seenIds.add(mid);
+    out.push({ id: mid, label, done: Boolean(entry.done) });
+  }
+  return out;
+}
+
+function deriveGapPlanStatus(milestones: ReadonlyArray<GapMilestone>): GapPlanStatus {
+  if (milestones.length > 0 && milestones.every((m) => m.done)) return "completed";
+  if (milestones.some((m) => m.done)) return "in_progress";
+  return "planned";
+}
+
+export async function listLocalGapPlans(skill = ""): Promise<GapPlan[]> {
+  const state = await readState();
+  const skillNorm = (skill || "").trim().toLowerCase();
+  const sorted = [...state.gap_plans].sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+  return skillNorm ? sorted.filter((p) => p.skill.trim().toLowerCase() === skillNorm) : sorted;
+}
+
+export async function createLocalGapPlan(payload: GapPlanCreatePayload): Promise<GapPlan> {
+  const skill = String(payload.skill ?? "").trim();
+  if (!skill) throw new LocalStoreError(422, "VALIDATION_ERROR", "Skill name is required.");
+  if (skill.length > MAX_GAP_SKILL_LEN) {
+    throw new LocalStoreError(422, "VALIDATION_ERROR", `Skill must be ${MAX_GAP_SKILL_LEN} characters or fewer.`);
+  }
+  const projectTitle = String(payload.project_title ?? "").trim();
+  if (!projectTitle) throw new LocalStoreError(422, "VALIDATION_ERROR", "Project title is required.");
+  if (projectTitle.length > MAX_GAP_PROJECT_TITLE_LEN) {
+    throw new LocalStoreError(
+      422,
+      "VALIDATION_ERROR",
+      `Project title must be ${MAX_GAP_PROJECT_TITLE_LEN} characters or fewer.`,
+    );
+  }
+  const milestones = normalizeGapMilestones(payload.milestones);
+  const urlCheck = validateEvidenceUrl(payload.evidence_url ?? "");
+  if (!urlCheck.ok) {
+    throw new LocalStoreError(422, "VALIDATION_ERROR", urlCheck.error);
+  }
+  let status: GapPlanStatus;
+  if (payload.status !== undefined) {
+    if (!ALLOWED_GAP_STATUSES.has(payload.status)) {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", `Unsupported status: ${payload.status}`);
+    }
+    status = payload.status;
+  } else {
+    status = deriveGapPlanStatus(milestones);
+  }
+
+  return withWriteLock(async () => {
+    const state = await readState();
+    if (state.gap_plans.length >= MAX_GAP_PLANS) {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", `You can keep up to ${MAX_GAP_PLANS} gap plans.`);
+    }
+    const now = Date.now() / 1000;
+    const plan: GapPlan = {
+      id: state.nextGapPlanId++,
+      skill,
+      project_title: projectTitle,
+      milestones,
+      status,
+      graduated_proof_id: null,
+      evidence_url: urlCheck.url,
+      created_at: now,
+      updated_at: now,
+    };
+    state.gap_plans.push(plan);
+    await activeDriver().write(state);
+    return plan;
+  });
+}
+
+export async function updateLocalGapPlan(
+  planId: number,
+  patch: GapPlanUpdatePayload,
+): Promise<GapPlan> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const existing = state.gap_plans.find((p) => p.id === planId);
+    if (!existing) {
+      throw new LocalStoreError(404, "UNKNOWN_GAP_PLAN", "Unknown gap plan.");
+    }
+    if (patch.skill !== undefined) {
+      const skill = String(patch.skill).trim();
+      if (!skill) throw new LocalStoreError(422, "VALIDATION_ERROR", "Skill name cannot be blank.");
+      if (skill.length > MAX_GAP_SKILL_LEN) {
+        throw new LocalStoreError(422, "VALIDATION_ERROR", `Skill must be ${MAX_GAP_SKILL_LEN} characters or fewer.`);
+      }
+      existing.skill = skill;
+    }
+    if (patch.project_title !== undefined) {
+      const title = String(patch.project_title).trim();
+      if (!title) throw new LocalStoreError(422, "VALIDATION_ERROR", "Project title cannot be blank.");
+      if (title.length > MAX_GAP_PROJECT_TITLE_LEN) {
+        throw new LocalStoreError(
+          422,
+          "VALIDATION_ERROR",
+          `Project title must be ${MAX_GAP_PROJECT_TITLE_LEN} characters or fewer.`,
+        );
+      }
+      existing.project_title = title;
+    }
+    let updatedMilestones: GapMilestone[] | null = null;
+    if (patch.milestones !== undefined) {
+      updatedMilestones = normalizeGapMilestones(patch.milestones);
+      existing.milestones = updatedMilestones;
+    }
+    if (patch.evidence_url !== undefined) {
+      const urlCheck = validateEvidenceUrl(patch.evidence_url);
+      if (!urlCheck.ok) {
+        throw new LocalStoreError(422, "VALIDATION_ERROR", urlCheck.error);
+      }
+      existing.evidence_url = urlCheck.url;
+    }
+    if (patch.status !== undefined) {
+      if (!ALLOWED_GAP_STATUSES.has(patch.status)) {
+        throw new LocalStoreError(422, "VALIDATION_ERROR", `Unsupported status: ${patch.status}`);
+      }
+      existing.status = patch.status;
+    } else if (updatedMilestones !== null) {
+      existing.status = deriveGapPlanStatus(updatedMilestones);
+    }
+    existing.updated_at = Date.now() / 1000;
+    await activeDriver().write(state);
+    return { ...existing };
+  });
+}
+
+export async function deleteLocalGapPlan(planId: number): Promise<{ deleted: number }> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const idx = state.gap_plans.findIndex((p) => p.id === planId);
+    if (idx < 0) {
+      throw new LocalStoreError(404, "UNKNOWN_GAP_PLAN", "Unknown gap plan.");
+    }
+    state.gap_plans.splice(idx, 1);
+    await activeDriver().write(state);
+    return { deleted: planId };
+  });
+}
+
+export async function graduateLocalGapPlan(
+  planId: number,
+  payload: GapPlanGraduatePayload = {},
+): Promise<GapPlanGraduateResult> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const plan = state.gap_plans.find((p) => p.id === planId);
+    if (!plan) {
+      throw new LocalStoreError(404, "UNKNOWN_GAP_PLAN", "Unknown gap plan.");
+    }
+    if (plan.graduated_proof_id !== null) {
+      const existingProof = state.proof_items.find((p) => p.id === plan.graduated_proof_id);
+      if (existingProof) {
+        return { plan: { ...plan }, proof_item: { ...existingProof }, created: false };
+      }
+    }
+
+    let evidenceUrl = plan.evidence_url;
+    if (payload.evidence_url !== undefined) {
+      const urlCheck = validateEvidenceUrl(payload.evidence_url);
+      if (!urlCheck.ok) {
+        throw new LocalStoreError(422, "VALIDATION_ERROR", urlCheck.error);
+      }
+      evidenceUrl = urlCheck.url;
+    }
+    const title = (String(payload.title ?? "").trim() || plan.project_title).slice(0, 120);
+    const doneLabels = plan.milestones.filter((m) => m.done).map((m) => m.label);
+    const rawStory = String(payload.story ?? "").trim();
+    const story = (
+      rawStory ||
+      (doneLabels.length > 0
+        ? `Completed hands-on ${plan.skill} project: ${plan.project_title}. Milestones completed: ${doneLabels.join("; ")}.`
+        : `Completed hands-on ${plan.skill} project: ${plan.project_title}.`)
+    ).slice(0, 4000);
+    const projectTag = (String(payload.project_tag ?? "").trim() || plan.skill).slice(0, MAX_PROJECT_TAG_LEN);
+    const now = Date.now() / 1000;
+    const proofItem: ProofItem = {
+      id: state.nextProofId++,
+      title,
+      story,
+      skills: [plan.skill],
+      story_lens: "brag",
+      happened_at: now,
+      project_tag: projectTag,
+      evidence_url: evidenceUrl,
+      source_app_id: null,
+      created_at: now,
+      updated_at: now,
+    };
+    state.proof_items.push(proofItem);
+    pruneProofItems(state);
+    plan.graduated_proof_id = proofItem.id;
+    plan.status = "completed";
+    plan.evidence_url = evidenceUrl;
+    plan.updated_at = now;
+    await activeDriver().write(state);
+    return { plan: { ...plan }, proof_item: { ...proofItem }, created: true };
   });
 }

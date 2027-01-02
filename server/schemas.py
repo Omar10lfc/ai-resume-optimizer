@@ -43,6 +43,7 @@ ErrorCode = Literal[
     "UNKNOWN_PROOF_ITEM",
     "UNKNOWN_DEBRIEF",
     "UNKNOWN_PROFILE",
+    "UNKNOWN_GAP_PLAN",
     "REGENERATE_RATE_LIMITED",
     "ARTIFACT_REGEN_UNAVAILABLE",
     "LICENSE_REQUIRED",
@@ -1059,4 +1060,163 @@ class ResumeProfileSnapshotListResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     snapshots: list[ResumeProfileSnapshotResponse] = Field(default_factory=list)
+
+
+GapPlanStatus = Literal["planned", "in_progress", "completed"]
+
+MAX_GAP_SKILL_LEN = 80
+MAX_GAP_PROJECT_TITLE_LEN = 120
+MAX_GAP_MILESTONES = 12
+MAX_GAP_MILESTONE_ID_LEN = 64
+MAX_GAP_MILESTONE_LABEL_LEN = 160
+MAX_GAP_EVIDENCE_URL_LEN = 500
+MAX_GAP_GRADUATE_STORY_LEN = 4000
+
+
+class GapMilestoneModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(default="", max_length=MAX_GAP_MILESTONE_ID_LEN)
+    label: str
+    done: bool = False
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, v: str) -> str:
+        return (v or "").strip()[:MAX_GAP_MILESTONE_ID_LEN]
+
+    @field_validator("label")
+    @classmethod
+    def _validate_label(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean:
+            raise ValueError("Milestone label is required.")
+        if len(clean) > MAX_GAP_MILESTONE_LABEL_LEN:
+            raise ValueError(f"Milestone label must be {MAX_GAP_MILESTONE_LABEL_LEN} characters or fewer.")
+        return clean
+
+
+class GapPlanCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    skill: str
+    project_title: str
+    milestones: list[GapMilestoneModel] = Field(default_factory=list, max_length=MAX_GAP_MILESTONES)
+    status: GapPlanStatus | None = None
+    evidence_url: str = Field(default="", max_length=MAX_GAP_EVIDENCE_URL_LEN)
+
+    @field_validator("skill")
+    @classmethod
+    def _validate_skill(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean:
+            raise ValueError("Skill name is required.")
+        if len(clean) > MAX_GAP_SKILL_LEN:
+            raise ValueError(f"Skill must be {MAX_GAP_SKILL_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("project_title")
+    @classmethod
+    def _validate_title(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean:
+            raise ValueError("Project title is required.")
+        if len(clean) > MAX_GAP_PROJECT_TITLE_LEN:
+            raise ValueError(f"Project title must be {MAX_GAP_PROJECT_TITLE_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("evidence_url")
+    @classmethod
+    def _validate_evidence_url(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if len(clean) > MAX_GAP_EVIDENCE_URL_LEN:
+            raise ValueError(f"Evidence link must be {MAX_GAP_EVIDENCE_URL_LEN} characters or fewer.")
+        return clean
+
+
+class GapPlanUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    skill: str | None = None
+    project_title: str | None = None
+    milestones: list[GapMilestoneModel] | None = Field(default=None, max_length=MAX_GAP_MILESTONES)
+    status: GapPlanStatus | None = None
+    evidence_url: str | None = Field(default=None, max_length=MAX_GAP_EVIDENCE_URL_LEN)
+
+    @field_validator("skill")
+    @classmethod
+    def _validate_skill(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Skill name cannot be blank.")
+        if len(clean) > MAX_GAP_SKILL_LEN:
+            raise ValueError(f"Skill must be {MAX_GAP_SKILL_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("project_title")
+    @classmethod
+    def _validate_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Project title cannot be blank.")
+        if len(clean) > MAX_GAP_PROJECT_TITLE_LEN:
+            raise ValueError(f"Project title must be {MAX_GAP_PROJECT_TITLE_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("evidence_url")
+    @classmethod
+    def _validate_evidence_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if len(clean) > MAX_GAP_EVIDENCE_URL_LEN:
+            raise ValueError(f"Evidence link must be {MAX_GAP_EVIDENCE_URL_LEN} characters or fewer.")
+        return clean
+
+
+class GapPlanResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    skill: str
+    project_title: str
+    milestones: list[GapMilestoneModel] = Field(default_factory=list)
+    status: GapPlanStatus = "planned"
+    graduated_proof_id: int | None = None
+    evidence_url: str = ""
+    created_at: float
+    updated_at: float
+
+
+class GapPlanListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    plans: list[GapPlanResponse] = Field(default_factory=list)
+
+
+class DeleteGapPlanResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    deleted: int
+
+
+class GapPlanGraduateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(default="", max_length=120)
+    story: str = Field(default="", max_length=MAX_GAP_GRADUATE_STORY_LEN)
+    project_tag: str = Field(default="", max_length=60)
+    evidence_url: str | None = Field(default=None, max_length=MAX_GAP_EVIDENCE_URL_LEN)
+
+
+class GapPlanGraduateResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    plan: GapPlanResponse
+    proof_item: ProofItemResponse
+    created: bool
 

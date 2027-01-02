@@ -74,6 +74,7 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 | `UNKNOWN_PROOF_ITEM` | HTTP `404` | Proof Vault item id does not exist |
 | `UNKNOWN_DEBRIEF` | HTTP `404` | Interview debrief id does not exist |
 | `UNKNOWN_PROFILE` | HTTP `404` | Master Resume profile id does not exist |
+| `UNKNOWN_GAP_PLAN` | HTTP `404` | Close-the-Gap skill plan id does not exist |
 | `UNKNOWN_ARTIFACT_KIND` | HTTP `404` | Unsupported artifact kind |
 | `ARTIFACT_NOT_AVAILABLE` | HTTP `404` | Artifact file missing or path traversal rejected |
 | `ARTIFACT_REGEN_UNAVAILABLE` | HTTP `404` | Stored run has no exportable text for the requested artifact |
@@ -119,6 +120,11 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 | `DELETE /api/v1/profiles/{profile_id}` | Fails `404` on second delete | Path `profile_id` | `DeleteResumeProfileResponse`: `{ deleted: profile_id }` (cascades snapshots; promotes next most recent profile if default deleted; `404 UNKNOWN_PROFILE` if missing) |
 | `GET /api/v1/profiles/{profile_id}/snapshots` | Yes (`GET`) | Path `profile_id` | `ResumeProfileSnapshotListResponse`: `{ snapshots: ResumeProfileSnapshotResponse[] }` (newest-first; `404 UNKNOWN_PROFILE` if missing) |
 | `POST /api/v1/profiles/{profile_id}/snapshots` | No | Path `profile_id`; `ResumeProfileSnapshotCreateRequest`: `{ label? (<=80), resume_text? (1..50000 trimmed) }` | `ResumeProfileSnapshotResponse` (`201`; defaults `resume_text` to current profile body; prunes oldest above `20`; `404 UNKNOWN_PROFILE` if missing) |
+| `GET /api/v1/gap-plans` | Yes (`GET`) | Query `skill?` (`<= 80` chars) | `GapPlanListResponse`: `{ plans: GapPlanResponse[] }` (newest-first) |
+| `POST /api/v1/gap-plans` | No | `GapPlanCreateRequest`: `{ skill (1..80 trimmed), project_title (1..120 trimmed), milestones? (<=12 `{ id, label, done }`), status?, evidence_url? (HTTPS-only, <=500) }` | `GapPlanResponse` (`201`; max `50` plans; auto-derives status from milestones when omitted; `409 CONFLICT` if profile storage is disabled) |
+| `PATCH /api/v1/gap-plans/{plan_id}` | Yes (partial update) | Path `plan_id`; `GapPlanUpdateRequest` | `GapPlanResponse` (`404 UNKNOWN_GAP_PLAN` if missing) |
+| `DELETE /api/v1/gap-plans/{plan_id}` | Fails `404` on second delete | Path `plan_id` | `DeleteGapPlanResponse`: `{ deleted: plan_id }` (`404 UNKNOWN_GAP_PLAN` if missing) |
+| `POST /api/v1/gap-plans/{plan_id}/graduate` | Yes (idempotent while proof exists) | Path `plan_id`; `GapPlanGraduateRequest`: `{ title?, story?, project_tag?, evidence_url? }` | `GapPlanGraduateResponse`: `{ plan, proof_item, created }` (creates `brag` Proof Vault item tagged with `skill`, links `graduated_proof_id`, sets `status: "completed"`; returns `created: false` on repeat calls) |
 | `GET /api/v1/applications/{app_id}/debriefs` | Yes (`GET`) | Path `app_id` (`1..9223372036854775807`) | `DebriefListResponse`: `{ debriefs: InterviewDebriefResponse[] }` (newest-first; `404 UNKNOWN_APPLICATION` if missing; `409 CONFLICT` if profile storage is disabled) |
 | `POST /api/v1/applications/{app_id}/debriefs` | No | `DebriefCreateRequest`: `{ round_label (<=80), interviewed_at?, interviewer_names (<=200), raw_thoughts (<=6000), questions (<=30), landed_vault_ids (<=30), flat_vault_ids (<=30), next_step_note (<=600) }` | `InterviewDebriefResponse` (`201`; `404 UNKNOWN_APPLICATION` if missing; `409 CONFLICT` if profile storage is disabled) |
 | `PATCH /api/v1/debriefs/{debrief_id}` | Yes (partial update) | Path `debrief_id`; `DebriefUpdateRequest` | `InterviewDebriefResponse` (`404 UNKNOWN_DEBRIEF` if missing; `409 CONFLICT` if profile storage is disabled) |
