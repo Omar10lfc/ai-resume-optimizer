@@ -25,6 +25,7 @@ import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 const LinkedInPositioningModal = lazy(() => import("./LinkedInPositioningModal"));
 const TrackFitModal = lazy(() => import("./TrackFitModal"));
 const ReviewPacketModal = lazy(() => import("./ReviewPacketModal"));
+const CaseStudyExportModal = lazy(() => import("./CaseStudyExportModal"));
 const PromoteToProfileModal = lazy(() =>
   import("./MasterProfilesPanel").then((m) => ({ default: m.PromoteToProfileModal })),
 );
@@ -597,6 +598,7 @@ export const VaultView: FC<VaultViewProps> = ({
     }
   }
   const [linkedInOpen, setLinkedInOpen] = useState(false);
+  const [caseStudyOpen, setCaseStudyOpen] = useState(false);
   const [promoteItem, setPromoteItem] = useState<ProofItem | null>(null);
   const [linkedInPrefill, setLinkedInPrefill] = useState<{ targetRole: string; targetJd: string }>({
     targetRole: "",
@@ -1010,6 +1012,14 @@ export const VaultView: FC<VaultViewProps> = ({
               className="btn btn-secondary min-h-10 shrink-0"
             >
               <span>Review packet</span>
+            </button>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={() => setCaseStudyOpen(true)}
+              className="btn btn-secondary min-h-10 shrink-0"
+            >
+              <span>Export case study</span>
             </button>
             <button
               type="button"
@@ -1714,6 +1724,16 @@ export const VaultView: FC<VaultViewProps> = ({
               setReviewPacketRange(null);
               onClearInitialReviewPacketRange?.();
             }}
+            vaultItems={listState.allItems}
+          />
+        </Suspense>
+      )}
+
+      {caseStudyOpen && (
+        <Suspense fallback={null}>
+          <CaseStudyExportModal
+            open={caseStudyOpen}
+            onClose={() => setCaseStudyOpen(false)}
             vaultItems={listState.allItems}
           />
         </Suspense>
