@@ -40,7 +40,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Path as FastAPI
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
@@ -63,7 +63,14 @@ from agent.llm_gateway import (
     SUPPORTED_CLIENT_PROVIDERS,
     check_models_status,
     check_provider_health,
+    provider_override,
     validate_client_provider_override,
+)
+from agent.docx_render import render_review_packet_docx_bytes
+from agent.review_packet import (
+    build_review_packet,
+    build_review_packet_filename,
+    polish_review_packet_with_llm,
 )
 from agent.document_export import (
     DEFAULT_LATEX_TEMPLATE,
@@ -113,6 +120,8 @@ from server.schemas import (
     ProofItemResponse,
     ProofItemUpdateRequest,
     QuestionBankResponse,
+    ReviewPacketRequest,
+    ReviewPacketResponse,
     RunStatusResponse,
     TriagePreferencesModel,
     UpdateApplicationRequest,
@@ -1926,6 +1935,79 @@ def create_app() -> FastAPI:
                 payload.gap_labels
             )
         }
+
+    @app.post("/api/v1/vault/review-packet", response_model=ReviewPacketResponse)
+    def compile_vault_review_packet(request: Request, payload: ReviewPacketRequest) -> dict:
+        """Compile Proof Vault / Career Log items into a grounded review packet."""
+        source_items = (
+            [item.model_dump() for item in payload.items]
+            if payload.items is not None
+            else default_workspace_store().list_proof_items()
+        )
+        packet = build_review_packet(
+            source_items,
+            mode=payload.mode,
+            date_from=payload.date_from,
+            date_to=payload.date_to,
+            project_tags=payload.project_tags,
+            author_name=payload.author_name,
+        )
+        if payload.polish and packet["markdown"]:
+            override = _client_llm_override(request)
+            client_has_key = bool(override and (override.api_key or override.provider in LOCAL_CLIENT_PROVIDERS))
+            if not client_has_key and not agent_config.server_has_llm_key():
+                raise APIHTTPException(
+                    HTTP_400_BAD_REQUEST,
+                    "Add your API key in Settings to polish wording, or use the deterministic draft.",
+                    code="API_KEY_REQUIRED",
+                )
+            with provider_override(override):
+                packet = polish_review_packet_with_llm(packet, source_items, mode=payload.mode)
+        return packet
+
+    @app.post("/api/v1/vault/review-packet/docx")
+    def export_vault_review_packet_docx(payload: ReviewPacketRequest) -> Response:
+        """Export a review packet as pure-Python DOCX (zero pandoc, stateless-safe)."""
+        if payload.markdown and payload.markdown.strip():
+            markdown = payload.markdown.strip()
+            title = {
+                "self_review": "Performance Self-Review",
+                "promotion_packet": "Promotion Packet",
+                "quarterly_summary": "Quarterly Impact Summary",
+            }[payload.mode]
+            period_label = ""
+        else:
+            source_items = (
+                [item.model_dump() for item in payload.items]
+                if payload.items is not None
+                else default_workspace_store().list_proof_items()
+            )
+            packet = build_review_packet(
+                source_items,
+                mode=payload.mode,
+                date_from=payload.date_from,
+                date_to=payload.date_to,
+                project_tags=payload.project_tags,
+                author_name=payload.author_name,
+            )
+            markdown = packet["markdown"] or f"# {packet['title']}\n\nNo entries matched this date range."
+            title = packet["title"]
+            period_label = packet["period_label"]
+
+        raw = render_review_packet_docx_bytes(
+            markdown,
+            title=title,
+            author_name=payload.author_name,
+            period_label=period_label,
+            paper_size=payload.paper_size,
+            latex_template=payload.latex_template,
+        )
+        filename = build_review_packet_filename(payload.author_name, payload.mode, "docx")
+        return Response(
+            content=raw,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": build_content_disposition(filename)},
+        )
 
     @app.patch("/api/v1/vault/{item_id}", response_model=ProofItemResponse)
     def update_vault_item(

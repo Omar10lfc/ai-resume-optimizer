@@ -60,6 +60,7 @@ import {
 import { classifyError, type ErrorInfo } from "./lib/errors";
 import type {
   ApplicationDetail,
+  InsightsRange,
   PipelineStage,
   OptimizationResult,
   GapTriageItem,
@@ -180,6 +181,7 @@ export function App() {
   const createdVaultDraftRef = useRef<CreatedVaultDraftRef | null>(null);
   const pendingStep2MetaRef = useRef<HumanReviewSubmitMeta | null>(null);
   const [vaultDraftSkill, setVaultDraftSkill] = useState<string | null>(null);
+  const [reviewPacketRange, setReviewPacketRange] = useState<InsightsRange | null>(null);
   const [journeyRefreshToken, setJourneyRefreshToken] = useState<number>(0);
   const [openQuestionBankToken, setOpenQuestionBankToken] = useState<number>(0);
   const [reminderState, setReminderState] = useState<CareerLogReminderState | null>(null);
@@ -1548,6 +1550,8 @@ export function App() {
               <VaultView
                 initialDraftSkill={vaultDraftSkill}
                 onClearInitialDraftSkill={() => setVaultDraftSkill(null)}
+                initialReviewPacketRange={reviewPacketRange}
+                onClearInitialReviewPacketRange={() => setReviewPacketRange(null)}
                 onVaultChanged={() => {
                   setJourneyRefreshToken((n) => n + 1);
                   setReminderReloadTick((n) => n + 1);
@@ -1562,6 +1566,11 @@ export function App() {
               <InsightsView
                 onNavigateSpace={handleSelectSpace}
                 onOpenSettings={() => setIsSettingsOpen(true)}
+                onOpenReviewPacket={(range) => {
+                  userActedRef.current = true;
+                  setReviewPacketRange(range);
+                  setActiveSpace("vault");
+                }}
                 onOpenQuestionBank={() => {
                   userActedRef.current = true;
                   setActiveSpace("journey");

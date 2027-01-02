@@ -837,3 +837,52 @@ class InsightsAnalyticsResponse(BaseModel):
     diagnostic: FunnelDiagnosticResponse
     question_breakdown: list[QuestionBreakdownItemResponse] = Field(default_factory=list)
     vault_by_lens: VaultByLensCountsResponse
+
+
+ReviewPacketMode = Literal["self_review", "promotion_packet", "quarterly_summary"]
+
+
+class ReviewPacketProofItemInput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int | None = None
+    title: str = Field(default="", max_length=120)
+    story: str = Field(default="", max_length=4000)
+    skills: list[str] = Field(default_factory=list, max_length=20)
+    story_lens: StoryLens = ""
+    happened_at: float | None = Field(default=None, gt=0)
+    project_tag: str = Field(default="", max_length=60)
+    evidence_url: str = Field(default="", max_length=500)
+    created_at: float | None = Field(default=None, ge=0)
+
+
+class ReviewPacketRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    mode: ReviewPacketMode = "self_review"
+    date_from: float | None = Field(default=None, gt=0)
+    date_to: float | None = Field(default=None, gt=0)
+    project_tags: list[str] = Field(default_factory=list, max_length=20)
+    author_name: str = Field(default="", max_length=80)
+    polish: bool = False
+    items: list[ReviewPacketProofItemInput] | None = Field(default=None, max_length=500)
+    markdown: str | None = Field(default=None, max_length=60000)
+    paper_size: Literal["letter", "a4"] = "letter"
+    latex_template: Literal["jake", "r3sume-classic", "r3sume-modern"] = "jake"
+
+
+class ReviewPacketResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    mode: ReviewPacketMode
+    title: str
+    period_label: str
+    markdown: str
+    entry_count: int = 0
+    project_count: int = 0
+    metrics_found: list[str] = Field(default_factory=list)
+    zero_metric_titles: list[str] = Field(default_factory=list)
+    prose_hits: list[str] = Field(default_factory=list)
+    polished: bool = False
+    polish_note: str = ""
+

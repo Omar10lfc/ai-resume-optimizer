@@ -684,3 +684,205 @@ def export_resume_docx_python(
         doc.save(str(produced))
         shutil.copyfile(produced, dest)
     return str(dest)
+
+
+def _append_strict_packet_runs(paragraph, text: str, style: _DocxStyle, *, size_pt: float) -> None:
+    """Render inline packet text allowing ONLY strict https:// credential-free links."""
+    from .review_packet import _safe_evidence_url
+
+    pos = 0
+    for match in _INLINE_TOKEN_RE.finditer(text or ""):
+        if match.start() > pos:
+            _add_styled_run(paragraph, text[pos:match.start()], style, size_pt=size_pt)
+        if match.group("link"):
+            label = match.group("link_label")
+            safe_url = _safe_evidence_url(match.group("link_url"))
+            if safe_url:
+                _add_hyperlink(paragraph, display_url_text(label), safe_url, style, size_pt=size_pt)
+            else:
+                _add_styled_run(paragraph, label, style, size_pt=size_pt)
+        elif match.group("bold_italic"):
+            _add_styled_run(paragraph, match.group("bold_italic_text"), style, size_pt=size_pt, bold=True, italic=True)
+        elif match.group("bold"):
+            _add_styled_run(paragraph, match.group("bold_text"), style, size_pt=size_pt, bold=True)
+        elif match.group("italic"):
+            _add_styled_run(paragraph, match.group("italic_text"), style, size_pt=size_pt, italic=True)
+        elif match.group("code"):
+            _add_styled_run(paragraph, match.group("code_text"), style, size_pt=size_pt)
+        elif match.group("url"):
+            raw_url, trail = _strip_url_trail(match.group("url"))
+            safe_url = _safe_evidence_url(raw_url)
+            if safe_url:
+                _add_hyperlink(paragraph, display_url_text(raw_url), safe_url, style, size_pt=size_pt)
+            else:
+                _add_styled_run(paragraph, raw_url, style, size_pt=size_pt)
+            if trail:
+                _add_styled_run(paragraph, trail, style, size_pt=size_pt)
+        pos = match.end()
+    if pos < len(text or ""):
+        _add_styled_run(paragraph, (text or "")[pos:], style, size_pt=size_pt)
+
+
+def _build_review_packet_document(
+    markdown: str,
+    *,
+    title: str = "Performance Review Packet",
+    author_name: str = "",
+    period_label: str = "",
+    paper_size: str = "letter",
+    latex_template: str = "jake",
+):
+    from docx import Document
+    from docx.shared import Inches, Mm, Pt
+
+    style = _resolve_style(latex_template)
+    doc = Document()
+    sec = doc.sections[0]
+    if (paper_size or "").strip().lower() == "a4":
+        sec.page_width = Mm(210)
+        sec.page_height = Mm(297)
+    else:
+        sec.page_width = Inches(8.5)
+        sec.page_height = Inches(11.0)
+    sec.top_margin = Inches(0.65)
+    sec.bottom_margin = Inches(0.65)
+    sec.left_margin = Inches(0.75)
+    sec.right_margin = Inches(0.75)
+
+    lines = (markdown or "").splitlines()
+    has_h1 = any(raw.strip().startswith("# ") for raw in lines)
+    if not has_h1 and title:
+        p = doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(4)
+        _add_styled_run(p, title, style, size_pt=17.0, bold=True, color_hex=style.name_color)
+        _set_bottom_border(p, style)
+        meta = " | ".join(part for part in (author_name.strip(), period_label.strip()) if part)
+        if meta:
+            mp = doc.add_paragraph()
+            mp.paragraph_format.space_before = Pt(0)
+            mp.paragraph_format.space_after = Pt(4)
+            _add_styled_run(mp, meta, style, size_pt=9.5, color_hex=style.accent)
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("# "):
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(4)
+            _add_styled_run(
+                p,
+                strip_inline(stripped[2:].strip()),
+                style,
+                size_pt=17.0,
+                bold=True,
+                color_hex=style.name_color,
+            )
+            _set_bottom_border(p, style)
+            continue
+        if stripped.startswith("## "):
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(11)
+            p.paragraph_format.space_after = Pt(3)
+            p.paragraph_format.keep_with_next = True
+            _add_styled_run(
+                p,
+                strip_inline(stripped[3:].strip()),
+                style,
+                size_pt=12.0,
+                bold=True,
+                color_hex=style.accent,
+                small_caps=True,
+            )
+            _set_bottom_border(p, style)
+            continue
+        if stripped.startswith("### "):
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(6)
+            p.paragraph_format.space_after = Pt(1.5)
+            p.paragraph_format.keep_with_next = True
+            _add_styled_run(
+                p,
+                strip_inline(stripped[4:].strip()),
+                style,
+                size_pt=10.5,
+                bold=True,
+                color_hex=style.ink,
+            )
+            continue
+        if _LIST_MARKER_RE.match(raw_line):
+            body = _LIST_MARKER_RE.sub("", raw_line).strip()
+            p = doc.add_paragraph(style="List Bullet")
+            _style_bullet(p)
+            _append_strict_packet_runs(p, body, style, size_pt=9.75)
+            continue
+        p = doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(2.5)
+        p.paragraph_format.line_spacing = 1.12
+        _append_strict_packet_runs(p, stripped, style, size_pt=9.75)
+
+    return doc
+
+
+def render_review_packet_docx_bytes(
+    markdown: str,
+    *,
+    title: str = "Performance Review Packet",
+    author_name: str = "",
+    period_label: str = "",
+    paper_size: str = "letter",
+    latex_template: str = "jake",
+) -> bytes:
+    """Render a review packet Markdown string to in-memory OOXML DOCX bytes."""
+    import io
+
+    doc = _build_review_packet_document(
+        markdown,
+        title=title,
+        author_name=author_name,
+        period_label=period_label,
+        paper_size=paper_size,
+        latex_template=latex_template,
+    )
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def export_review_packet_docx(
+    markdown: str,
+    output_dir: Path,
+    filename: str = "Review-Packet.docx",
+    *,
+    title: str = "Performance Review Packet",
+    author_name: str = "",
+    period_label: str = "",
+    paper_size: str = "letter",
+    latex_template: str = "jake",
+) -> Optional[str]:
+    """Write a pure-Python ``python-docx`` review packet into ``output_dir``."""
+    if not filename or Path(filename).name != filename or "/" in filename or "\\" in filename:
+        logger.error("Review packet DOCX export rejected invalid filename: %r", filename)
+        return None
+    output_dir = Path(output_dir)
+    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dest = (output_dir / filename).resolve()
+    if dest.parent != output_dir.resolve():
+        logger.error("Review packet DOCX export rejected escaping path: %r", filename)
+        return None
+    raw = render_review_packet_docx_bytes(
+        markdown,
+        title=title,
+        author_name=author_name,
+        period_label=period_label,
+        paper_size=paper_size,
+        latex_template=latex_template,
+    )
+    with tempfile.TemporaryDirectory(prefix="review_packet_docx_") as tmp:
+        produced = Path(tmp) / "packet.docx"
+        produced.write_bytes(raw)
+        shutil.copyfile(produced, dest)
+    return str(dest)

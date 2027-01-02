@@ -18,18 +18,21 @@ import {
 } from "../lib/bragTimeline";
 import { formatInt, formatTimestamp, isValidTimestamp, plural } from "../lib/format";
 import { dedupeSkillsList } from "../lib/gaps";
-import type { ProofItem, StoryLens } from "../types";
+import type { InsightsRange, ProofItem, StoryLens } from "../types";
 import { InlineAlert } from "./InlineAlert";
 import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
 const LinkedInPositioningModal = lazy(() => import("./LinkedInPositioningModal"));
 const TrackFitModal = lazy(() => import("./TrackFitModal"));
+const ReviewPacketModal = lazy(() => import("./ReviewPacketModal"));
 
 export interface VaultViewProps {
   initialDraftSkill?: string | null;
   onClearInitialDraftSkill?: () => void;
   onVaultChanged?: () => void;
   baseResumeText?: string;
+  initialReviewPacketRange?: InsightsRange | null;
+  onClearInitialReviewPacketRange?: () => void;
 }
 
 interface StoryPayload {
@@ -558,6 +561,8 @@ export const VaultView: FC<VaultViewProps> = ({
   onClearInitialDraftSkill,
   onVaultChanged,
   baseResumeText = "",
+  initialReviewPacketRange = null,
+  onClearInitialReviewPacketRange,
 }) => {
   const searchId = useId();
   const normalizedDraftSkill = (initialDraftSkill ?? "").trim().slice(0, TITLE_MAX);
@@ -570,6 +575,20 @@ export const VaultView: FC<VaultViewProps> = ({
   const [composerKeySeed, setComposerKeySeed] = useState(0);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [trackFitOpen, setTrackFitOpen] = useState(false);
+  const [reviewPacketOpen, setReviewPacketOpen] = useState(Boolean(initialReviewPacketRange));
+  const [reviewPacketRange, setReviewPacketRange] = useState<InsightsRange | null>(
+    initialReviewPacketRange,
+  );
+  const [prevReviewPacketRange, setPrevReviewPacketRange] = useState<InsightsRange | null>(
+    initialReviewPacketRange,
+  );
+  if (initialReviewPacketRange !== prevReviewPacketRange) {
+    setPrevReviewPacketRange(initialReviewPacketRange);
+    if (initialReviewPacketRange) {
+      setReviewPacketRange(initialReviewPacketRange);
+      setReviewPacketOpen(true);
+    }
+  }
   const [linkedInOpen, setLinkedInOpen] = useState(false);
   const [linkedInPrefill, setLinkedInPrefill] = useState<{ targetRole: string; targetJd: string }>({
     targetRole: "",
@@ -973,6 +992,17 @@ export const VaultView: FC<VaultViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setReviewPacketRange(null);
+                setReviewPacketOpen(true);
+              }}
+              className="btn btn-secondary min-h-10 shrink-0"
+            >
+              <span>Review packet</span>
+            </button>
             <button
               type="button"
               onClick={() => setTrackFitOpen(true)}
@@ -1647,6 +1677,21 @@ export const VaultView: FC<VaultViewProps> = ({
           </ul>
         </div>
       ) : null}
+
+      {reviewPacketOpen && (
+        <Suspense fallback={null}>
+          <ReviewPacketModal
+            open={reviewPacketOpen}
+            initialRange={reviewPacketRange}
+            onClose={() => {
+              setReviewPacketOpen(false);
+              setReviewPacketRange(null);
+              onClearInitialReviewPacketRange?.();
+            }}
+            vaultItems={listState.allItems}
+          />
+        </Suspense>
+      )}
 
       {trackFitOpen && (
         <Suspense fallback={null}>

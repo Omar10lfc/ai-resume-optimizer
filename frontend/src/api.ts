@@ -1,5 +1,10 @@
 import { isExtension } from "./lib/storage.ts";
 import {
+  buildReviewPacketFilename,
+  type ReviewPacketMode,
+  type ReviewPacketResult,
+} from "./lib/reviewPacket.ts";
+import {
   LocalStoreError,
   MAX_BACKUP_BYTES,
   buildWorkspaceBackupEnvelope,
@@ -1528,4 +1533,73 @@ export async function validateLicenseKey(
     }
   }
   return status;
+}
+
+export interface ReviewPacketApiPayload {
+  mode: ReviewPacketMode;
+  date_from?: number | null;
+  date_to?: number | null;
+  project_tags?: string[];
+  author_name?: string;
+  polish?: boolean;
+  items?: ProofItem[];
+  markdown?: string;
+  paper_size?: PaperSize;
+  latex_template?: LatexTemplate;
+}
+
+/** Compile (or optionally BYOK-polish) a review packet via backend. */
+export async function compileReviewPacket(
+  payload: ReviewPacketApiPayload,
+): Promise<ReviewPacketResult> {
+  const { baseUrl, headers } = await getRequestConfig();
+  const body =
+    payload.items !== undefined || getBackendStorageMode(baseUrl) !== "stateless"
+      ? payload
+      : { ...payload, items: await listLocalVaultItems() };
+  const res = await fetch(`${baseUrl}/api/v1/vault/review-packet`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected review packet response.");
+  }
+  if (!isRecord(data) || typeof data.markdown !== "string" || typeof data.entry_count !== "number") {
+    throw new ApiError(res.status, "INVALID_RESPONSE", "Unexpected review packet response.");
+  }
+  return data as unknown as ReviewPacketResult;
+}
+
+/** Download a pure-Python python-docx review packet from the backend. */
+export async function downloadReviewPacketDocx(
+  payload: ReviewPacketApiPayload,
+): Promise<{ filename: string }> {
+  const { baseUrl, headers } = await getRequestConfig();
+  const fallbackName = buildReviewPacketFilename(payload.author_name, payload.mode, "docx");
+  const body =
+    payload.markdown || payload.items !== undefined || getBackendStorageMode(baseUrl) !== "stateless"
+      ? payload
+      : { ...payload, items: await listLocalVaultItems() };
+  const res = await fetch(`${baseUrl}/api/v1/vault/review-packet/docx`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  const filename =
+    parseContentDispositionFilename(res.headers.get("Content-Disposition")) ?? fallbackName;
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  triggerDownload(blobUrl, filename);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  return { filename };
 }
