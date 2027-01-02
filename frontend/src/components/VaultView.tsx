@@ -18,13 +18,16 @@ import {
 } from "../lib/bragTimeline";
 import { formatInt, formatTimestamp, isValidTimestamp, plural } from "../lib/format";
 import { dedupeSkillsList } from "../lib/gaps";
-import type { InsightsRange, ProofItem, StoryLens } from "../types";
+import type { InsightsRange, ProofItem, ResumeProfile, StoryLens } from "../types";
 import { InlineAlert } from "./InlineAlert";
 import { CantoCollapsiblePanel, CantoDialog } from "./ui/CantoPrimitives";
 
 const LinkedInPositioningModal = lazy(() => import("./LinkedInPositioningModal"));
 const TrackFitModal = lazy(() => import("./TrackFitModal"));
 const ReviewPacketModal = lazy(() => import("./ReviewPacketModal"));
+const PromoteToProfileModal = lazy(() =>
+  import("./MasterProfilesPanel").then((m) => ({ default: m.PromoteToProfileModal })),
+);
 
 export interface VaultViewProps {
   initialDraftSkill?: string | null;
@@ -33,6 +36,8 @@ export interface VaultViewProps {
   baseResumeText?: string;
   initialReviewPacketRange?: InsightsRange | null;
   onClearInitialReviewPacketRange?: () => void;
+  onProfilesChanged?: (updated?: ResumeProfile) => void;
+  onOpenGrowthDiff?: (profileId: number, profile?: ResumeProfile) => void;
 }
 
 interface StoryPayload {
@@ -563,6 +568,8 @@ export const VaultView: FC<VaultViewProps> = ({
   baseResumeText = "",
   initialReviewPacketRange = null,
   onClearInitialReviewPacketRange,
+  onProfilesChanged,
+  onOpenGrowthDiff,
 }) => {
   const searchId = useId();
   const normalizedDraftSkill = (initialDraftSkill ?? "").trim().slice(0, TITLE_MAX);
@@ -590,6 +597,7 @@ export const VaultView: FC<VaultViewProps> = ({
     }
   }
   const [linkedInOpen, setLinkedInOpen] = useState(false);
+  const [promoteItem, setPromoteItem] = useState<ProofItem | null>(null);
   const [linkedInPrefill, setLinkedInPrefill] = useState<{ targetRole: string; targetJd: string }>({
     targetRole: "",
     targetJd: "",
@@ -1469,22 +1477,32 @@ export const VaultView: FC<VaultViewProps> = ({
                                   </a>
                                 )}
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setDisplayMode("cards");
-                                  pendingFocusRef.current = { kind: "edit-title" };
-                                  setEditingId(item.id);
-                                  setComposerOpen(false);
-                                  clearInitialDraft();
-                                  setArmedDeleteId(null);
-                                }}
-                                aria-label={`Edit ${item.title}`}
-                                className="btn btn-secondary btn-sm min-h-9"
-                              >
-                                <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                <span>Edit</span>
-                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setPromoteItem(item)}
+                                  aria-label={`Promote ${item.title} to Master Resume`}
+                                  className="btn btn-secondary btn-sm min-h-9"
+                                >
+                                  <span>Promote to resume</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDisplayMode("cards");
+                                    pendingFocusRef.current = { kind: "edit-title" };
+                                    setEditingId(item.id);
+                                    setComposerOpen(false);
+                                    clearInitialDraft();
+                                    setArmedDeleteId(null);
+                                  }}
+                                  aria-label={`Edit ${item.title}`}
+                                  className="btn btn-secondary btn-sm min-h-9"
+                                >
+                                  <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>Edit</span>
+                                </button>
+                              </div>
                             </div>
                           </li>
                         );
@@ -1600,6 +1618,14 @@ export const VaultView: FC<VaultViewProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPromoteItem(item)}
+                            aria-label={`Promote ${item.title} to Master Resume`}
+                            className="btn btn-secondary btn-sm min-h-9"
+                          >
+                            <span>Promote to resume</span>
+                          </button>
                           <button
                             ref={(el) => {
                               if (el) editTriggerRefs.current.set(item.id, el);
@@ -1726,6 +1752,19 @@ export const VaultView: FC<VaultViewProps> = ({
             baseResumeText={baseResumeText}
             initialTargetRole={linkedInPrefill.targetRole}
             initialTargetJd={linkedInPrefill.targetJd}
+          />
+        </Suspense>
+      )}
+
+      {promoteItem && (
+        <Suspense fallback={null}>
+          <PromoteToProfileModal
+            open
+            item={promoteItem}
+            baseResumeText={baseResumeText}
+            onClose={() => setPromoteItem(null)}
+            onPromoted={(updated) => onProfilesChanged?.(updated)}
+            onOpenGrowthDiff={onOpenGrowthDiff}
           />
         </Suspense>
       )}

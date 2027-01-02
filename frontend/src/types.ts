@@ -659,3 +659,44 @@ export interface RunStatusSnapshot {
   created_at: number;
   updated_at: number;
 }
+
+export interface ResumeProfile {
+  id: number;
+  name: string;
+  target_role: string;
+  resume_text: string;
+  is_default: boolean;
+  snapshot_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ResumeProfileCreatePayload {
+  name: string;
+  target_role?: string;
+  resume_text: string;
+  is_default?: boolean;
+  snapshot_label?: string;
+}
+
+export interface ResumeProfileUpdatePayload {
+  name?: string;
+  target_role?: string;
+  resume_text?: string;
+  is_default?: boolean;
+  create_snapshot?: boolean;
+  snapshot_label?: string;
+}
+
+export interface ResumeProfileSnapshot {
+  id: number;
+  profile_id: number;
+  label: string;
+  resume_text: string;
+  created_at: number;
+}
+
+export interface ResumeProfileSnapshotCreatePayload {
+  label?: string;
+  resume_text?: string;
+}

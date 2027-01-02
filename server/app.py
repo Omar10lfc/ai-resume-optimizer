@@ -107,6 +107,7 @@ from server.schemas import (
     DeleteApplicationResponse,
     DeleteDebriefResponse,
     DeleteProofItemResponse,
+    DeleteResumeProfileResponse,
     HealthResponse,
     InsightsAnalyticsResponse,
     InsightsBucket,
@@ -120,6 +121,13 @@ from server.schemas import (
     ProofItemResponse,
     ProofItemUpdateRequest,
     QuestionBankResponse,
+    ResumeProfileCreateRequest,
+    ResumeProfileListResponse,
+    ResumeProfileResponse,
+    ResumeProfileSnapshotCreateRequest,
+    ResumeProfileSnapshotListResponse,
+    ResumeProfileSnapshotResponse,
+    ResumeProfileUpdateRequest,
     ReviewPacketRequest,
     ReviewPacketResponse,
     RunStatusResponse,
@@ -2055,6 +2063,117 @@ def create_app() -> FastAPI:
                 HTTP_404_NOT_FOUND, "Unknown proof item.", code="UNKNOWN_PROOF_ITEM"
             )
         return {"deleted": item_id}
+
+    @app.get("/api/v1/profiles", response_model=ResumeProfileListResponse)
+    def list_resume_profiles() -> dict:
+        """List saved Master Resume profiles ordered by default then most recently updated."""
+        return {"profiles": default_workspace_store().list_resume_profiles()}
+
+    @app.post(
+        "/api/v1/profiles",
+        status_code=HTTP_201_CREATED,
+        response_model=ResumeProfileResponse,
+    )
+    def create_resume_profile(payload: ResumeProfileCreateRequest) -> dict:
+        """Create a Master Resume profile and save its initial snapshot."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            return store.create_resume_profile(
+                payload.name,
+                payload.resume_text,
+                target_role=payload.target_role,
+                is_default=payload.is_default,
+                snapshot_label=payload.snapshot_label,
+            )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
+
+    @app.patch("/api/v1/profiles/{profile_id}", response_model=ResumeProfileResponse)
+    def update_resume_profile(
+        payload: ResumeProfileUpdateRequest,
+        profile_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Update a Master Resume profile, optionally recording a new snapshot."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            row = store.update_resume_profile(
+                profile_id,
+                name=payload.name,
+                target_role=payload.target_role,
+                resume_text=payload.resume_text,
+                is_default=payload.is_default,
+                create_snapshot=payload.create_snapshot,
+                snapshot_label=payload.snapshot_label,
+            )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
+        if row is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown resume profile.", code="UNKNOWN_PROFILE"
+            )
+        return row
+
+    @app.delete("/api/v1/profiles/{profile_id}", response_model=DeleteResumeProfileResponse)
+    def delete_resume_profile(profile_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT)) -> dict:
+        """Delete a Master Resume profile and cascade its snapshots."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        if not store.delete_resume_profile(profile_id):
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown resume profile.", code="UNKNOWN_PROFILE"
+            )
+        return {"deleted": profile_id}
+
+    @app.get(
+        "/api/v1/profiles/{profile_id}/snapshots",
+        response_model=ResumeProfileSnapshotListResponse,
+    )
+    def list_resume_profile_snapshots(
+        profile_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """List snapshots for a Master Resume profile newest-first."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        snaps = store.list_resume_profile_snapshots(profile_id)
+        if snaps is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown resume profile.", code="UNKNOWN_PROFILE"
+            )
+        return {"snapshots": snaps}
+
+    @app.post(
+        "/api/v1/profiles/{profile_id}/snapshots",
+        status_code=HTTP_201_CREATED,
+        response_model=ResumeProfileSnapshotResponse,
+    )
+    def create_resume_profile_snapshot(
+        payload: ResumeProfileSnapshotCreateRequest,
+        profile_id: int = FastAPIPath(..., ge=1, le=_MAX_SQLITE_INT),
+    ) -> dict:
+        """Save a new snapshot for a Master Resume profile, pruning oldest above 20."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        try:
+            row = store.create_resume_profile_snapshot(
+                profile_id,
+                label=payload.label,
+                resume_text=payload.resume_text,
+            )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
+        if row is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown resume profile.", code="UNKNOWN_PROFILE"
+            )
+        return row
 
     @app.get(
         "/api/v1/applications/{app_id}/debriefs",

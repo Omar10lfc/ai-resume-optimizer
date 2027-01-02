@@ -42,6 +42,7 @@ ErrorCode = Literal[
     "UNKNOWN_RUN",
     "UNKNOWN_PROOF_ITEM",
     "UNKNOWN_DEBRIEF",
+    "UNKNOWN_PROFILE",
     "REGENERATE_RATE_LIMITED",
     "ARTIFACT_REGEN_UNAVAILABLE",
     "LICENSE_REQUIRED",
@@ -885,4 +886,177 @@ class ReviewPacketResponse(BaseModel):
     prose_hits: list[str] = Field(default_factory=list)
     polished: bool = False
     polish_note: str = ""
+
+
+MAX_PROFILE_NAME_LEN = 60
+MAX_PROFILE_TARGET_ROLE_LEN = 100
+MAX_PROFILE_RESUME_CHARS = 50_000
+MAX_SNAPSHOT_LABEL_LEN = 80
+
+
+class ResumeProfileCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    target_role: str = ""
+    resume_text: str
+    is_default: bool | None = None
+    snapshot_label: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean:
+            raise ValueError("Profile name is required.")
+        if len(clean) > MAX_PROFILE_NAME_LEN:
+            raise ValueError(f"Profile name must be {MAX_PROFILE_NAME_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("target_role")
+    @classmethod
+    def _validate_target_role(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if len(clean) > MAX_PROFILE_TARGET_ROLE_LEN:
+            raise ValueError(f"Target role must be {MAX_PROFILE_TARGET_ROLE_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("resume_text")
+    @classmethod
+    def _validate_resume_text(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean:
+            raise ValueError("Resume text is required.")
+        if len(clean) > MAX_PROFILE_RESUME_CHARS:
+            raise ValueError(f"Resume text must be {MAX_PROFILE_RESUME_CHARS} characters or fewer.")
+        return clean
+
+    @field_validator("snapshot_label")
+    @classmethod
+    def _validate_snapshot_label(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if len(clean) > MAX_SNAPSHOT_LABEL_LEN:
+            raise ValueError(f"Snapshot label must be {MAX_SNAPSHOT_LABEL_LEN} characters or fewer.")
+        return clean
+
+
+class ResumeProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str | None = None
+    target_role: str | None = None
+    resume_text: str | None = None
+    is_default: bool | None = None
+    create_snapshot: bool = False
+    snapshot_label: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Profile name cannot be blank.")
+        if len(clean) > MAX_PROFILE_NAME_LEN:
+            raise ValueError(f"Profile name must be {MAX_PROFILE_NAME_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("target_role")
+    @classmethod
+    def _validate_target_role(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if len(clean) > MAX_PROFILE_TARGET_ROLE_LEN:
+            raise ValueError(f"Target role must be {MAX_PROFILE_TARGET_ROLE_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("resume_text")
+    @classmethod
+    def _validate_resume_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Resume text cannot be blank.")
+        if len(clean) > MAX_PROFILE_RESUME_CHARS:
+            raise ValueError(f"Resume text must be {MAX_PROFILE_RESUME_CHARS} characters or fewer.")
+        return clean
+
+    @field_validator("snapshot_label")
+    @classmethod
+    def _validate_snapshot_label(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if len(clean) > MAX_SNAPSHOT_LABEL_LEN:
+            raise ValueError(f"Snapshot label must be {MAX_SNAPSHOT_LABEL_LEN} characters or fewer.")
+        return clean
+
+
+class ResumeProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    name: str
+    target_role: str = ""
+    resume_text: str
+    is_default: bool = False
+    snapshot_count: int = 0
+    created_at: float
+    updated_at: float
+
+
+class ResumeProfileListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    profiles: list[ResumeProfileResponse] = Field(default_factory=list)
+
+
+class DeleteResumeProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    deleted: int
+
+
+class ResumeProfileSnapshotCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    label: str = ""
+    resume_text: str | None = None
+
+    @field_validator("label")
+    @classmethod
+    def _validate_label(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if len(clean) > MAX_SNAPSHOT_LABEL_LEN:
+            raise ValueError(f"Snapshot label must be {MAX_SNAPSHOT_LABEL_LEN} characters or fewer.")
+        return clean
+
+    @field_validator("resume_text")
+    @classmethod
+    def _validate_resume_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Snapshot resume text cannot be blank.")
+        if len(clean) > MAX_PROFILE_RESUME_CHARS:
+            raise ValueError(f"Resume text must be {MAX_PROFILE_RESUME_CHARS} characters or fewer.")
+        return clean
+
+
+class ResumeProfileSnapshotResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: int
+    profile_id: int
+    label: str
+    resume_text: str
+    created_at: float
+
+
+class ResumeProfileSnapshotListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    snapshots: list[ResumeProfileSnapshotResponse] = Field(default_factory=list)
 

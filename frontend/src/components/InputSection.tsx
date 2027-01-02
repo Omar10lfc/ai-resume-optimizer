@@ -13,6 +13,7 @@ import {
   CaretRight,
 } from "@phosphor-icons/react";
 import type { ProviderHealth } from "../api";
+import type { ResumeProfile } from "../types";
 import { formatBytes, formatInt, middleTruncate, plural } from "../lib/format";
 
 /**
@@ -68,6 +69,11 @@ interface InputSectionProps {
   targetPages?: number;
   setTargetPages?: (pages: number) => void;
   onOpenZeroToOneBuilder?: () => void;
+  profiles?: ResumeProfile[];
+  activeProfileId?: number | null;
+  onSelectProfile?: (profile: ResumeProfile) => void;
+  onOpenProfilesPanel?: () => void;
+  onOpenGrowthDiff?: (profileId: number) => void;
 }
 
 /** Mirrors agent/config.py MAX_PDF_BYTES (5 MB) for the client-side gate. */
@@ -105,6 +111,11 @@ export const InputSection: React.FC<InputSectionProps> = ({
   targetPages = 0,
   setTargetPages,
   onOpenZeroToOneBuilder,
+  profiles = [],
+  activeProfileId = null,
+  onSelectProfile,
+  onOpenProfilesPanel,
+  onOpenGrowthDiff,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editResumeBtnRef = useRef<HTMLButtonElement>(null);
@@ -493,6 +504,54 @@ export const InputSection: React.FC<InputSectionProps> = ({
             </div>
           </div>
 
+          {profiles.length > 0 && onSelectProfile && (
+            <div className="mb-3 pb-3 border-b border-line flex flex-wrap items-end gap-2">
+              <div className="flex-1 min-w-[10rem] space-y-1">
+                <label htmlFor="craft-master-profile-select" className="field-label">
+                  Master resume profile
+                </label>
+                <select
+                  id="craft-master-profile-select"
+                  disabled={locked}
+                  value={activeProfileId ?? ""}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    const picked = profiles.find((p) => p.id === id);
+                    if (picked) onSelectProfile(picked);
+                  }}
+                  className="input input-sm"
+                >
+                  <option value="">Custom / pasted resume</option>
+                  {profiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name}{profile.is_default ? " (default)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {onOpenProfilesPanel && (
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={onOpenProfilesPanel}
+                  className="btn btn-secondary btn-sm min-h-9 shrink-0"
+                >
+                  Manage profiles
+                </button>
+              )}
+              {activeProfileId !== null && onOpenGrowthDiff && (
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={() => onOpenGrowthDiff(activeProfileId)}
+                  className="btn btn-ghost btn-sm min-h-9 shrink-0 text-accent"
+                >
+                  Growth diff
+                </button>
+              )}
+            </div>
+          )}
+
           {resumeMode === "upload" ? (
             <div>
               <label htmlFor="resume-file-input" className="field-label">
@@ -605,16 +664,30 @@ export const InputSection: React.FC<InputSectionProps> = ({
               </p>
             </div>
           )}
-          {onOpenZeroToOneBuilder && (
-            <div className="mt-3 pt-2.5 border-t border-line flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={onOpenZeroToOneBuilder}
-                disabled={locked}
-                className="btn btn-ghost btn-sm min-h-9 text-accent px-2 -ml-2"
-              >
-                No resume yet? Build your first
-              </button>
+          {(onOpenZeroToOneBuilder || (profiles.length === 0 && onOpenProfilesPanel)) && (
+            <div className="mt-3 pt-2.5 border-t border-line flex flex-wrap items-center justify-between gap-2">
+              {onOpenZeroToOneBuilder ? (
+                <button
+                  type="button"
+                  onClick={onOpenZeroToOneBuilder}
+                  disabled={locked}
+                  className="btn btn-ghost btn-sm min-h-9 text-accent px-2 -ml-2"
+                >
+                  No resume yet? Build your first
+                </button>
+              ) : (
+                <span />
+              )}
+              {profiles.length === 0 && onOpenProfilesPanel && (
+                <button
+                  type="button"
+                  onClick={onOpenProfilesPanel}
+                  disabled={locked}
+                  className="btn btn-ghost btn-sm min-h-9 text-ink-2"
+                >
+                  Save as Master Profile
+                </button>
+              )}
             </div>
           )}
         </section>

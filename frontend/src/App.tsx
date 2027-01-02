@@ -51,6 +51,7 @@ import {
   checkProviderHealth,
   fetchRunStatus,
   fetchJourneyInsights,
+  fetchResumeProfiles,
   createApplicationBookmark,
   createVaultItem,
   updateVaultItem,
@@ -62,6 +63,7 @@ import type {
   ApplicationDetail,
   InsightsRange,
   PipelineStage,
+  ResumeProfile,
   OptimizationResult,
   GapTriageItem,
   ReviewDecisions,
@@ -93,6 +95,8 @@ const PrivacyTermsPage = lazy(() =>
   import("./PrivacyTermsPage").then((m) => ({ default: m.PrivacyTermsPage })),
 );
 const ZeroToOneBuilder = lazy(() => import("./components/ZeroToOneBuilder"));
+const MasterProfilesPanel = lazy(() => import("./components/MasterProfilesPanel"));
+const GrowthDiffModal = lazy(() => import("./components/GrowthDiffModal"));
 
 const RESUME_SAVE_DEBOUNCE_MS = 500;
 
@@ -255,6 +259,11 @@ export function App() {
 
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [zeroToOneOpen, setZeroToOneOpen] = useState(false);
+  const [resumeProfiles, setResumeProfiles] = useState<ResumeProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<number | null>(null);
+  const [profilesPanelOpen, setProfilesPanelOpen] = useState(false);
+  const [growthDiffProfile, setGrowthDiffProfile] = useState<ResumeProfile | null>(null);
+  const [profilesRefreshToken, setProfilesRefreshToken] = useState(0);
   const { toasts, push, dismiss } = useToasts();
 
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -391,6 +400,62 @@ export function App() {
       cancelled = true;
     };
   }, [journeyRefreshToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchResumeProfiles()
+      .then((list) => {
+        if (cancelled) return;
+        setResumeProfiles(list);
+        setActiveProfileId((cur) => (cur !== null && list.some((p) => p.id === cur) ? cur : null));
+      })
+      .catch(() => {
+        /* backend offline or unconfigured */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profilesRefreshToken, journeyRefreshToken]);
+
+  const handleSelectProfile = (profile: ResumeProfile) => {
+    setResumeMode("paste");
+    setResumeFile(null);
+    setResumeText(profile.resume_text);
+    setActiveProfileId(profile.id);
+    push("info", `Loaded profile: ${profile.name}`);
+  };
+
+  const handleOpenGrowthDiff = (pid: number, profile?: ResumeProfile) => {
+    const target = profile ?? resumeProfiles.find((p) => p.id === pid) ?? null;
+    if (target) {
+      setGrowthDiffProfile(target);
+    }
+    setProfilesRefreshToken((n) => n + 1);
+  };
+
+  const handleProfilesChanged = (updated?: ResumeProfile) => {
+    if (updated) {
+      const prev = resumeProfiles.find((p) => p.id === updated.id);
+      setResumeProfiles((cur) => {
+        const exists = cur.some((p) => p.id === updated.id);
+        const next = exists
+          ? cur.map((p) => (p.id === updated.id ? updated : p))
+          : [updated, ...cur];
+        return next.map((p) =>
+          updated.is_default && p.id !== updated.id ? { ...p, is_default: false } : p,
+        );
+      });
+      if (updated.id === activeProfileId && (!prev || prev.resume_text !== updated.resume_text)) {
+        setResumeMode("paste");
+        setResumeFile(null);
+        setResumeText(updated.resume_text);
+      }
+      if (growthDiffProfile && growthDiffProfile.id === updated.id) {
+        setGrowthDiffProfile(updated);
+      }
+    }
+    setProfilesRefreshToken((n) => n + 1);
+  };
 
   // Poll health on mount; restore saved inputs; listen for scraped jobs; reattach active session
   useEffect(() => {
@@ -668,6 +733,7 @@ export function App() {
     savedResumeOnceRef.current = true;
     setResumeMode("paste");
     setResumeFile(null);
+    setActiveProfileId(null);
     setResumeText(markdown);
     void writeStorageValue("savedResumeText", "saved_resume_text", markdown);
     setActiveSpace("craft");
@@ -1435,9 +1501,15 @@ export function App() {
                   jobMeta={jobMeta}
                   setJobMeta={setJobMeta}
                   resumeText={resumeText}
-                  setResumeText={setResumeText}
+                  setResumeText={(val) => {
+                    setActiveProfileId(null);
+                    setResumeText(val);
+                  }}
                   resumeFile={resumeFile}
-                  setResumeFile={setResumeFile}
+                  setResumeFile={(file) => {
+                    if (file) setActiveProfileId(null);
+                    setResumeFile(file);
+                  }}
                   resumeMode={resumeMode}
                   setResumeMode={setResumeMode}
                   urlImportEnabled={urlImport ? urlImport.enabled : null}
@@ -1461,6 +1533,11 @@ export function App() {
                   targetPages={targetPages}
                   setTargetPages={setTargetPages}
                   onOpenZeroToOneBuilder={() => setZeroToOneOpen(true)}
+                  profiles={resumeProfiles}
+                  activeProfileId={activeProfileId}
+                  onSelectProfile={handleSelectProfile}
+                  onOpenProfilesPanel={() => setProfilesPanelOpen(true)}
+                  onOpenGrowthDiff={handleOpenGrowthDiff}
                   isProcessing={stage === "step1_running"}
                   disabled={stage === "step2_running"}
                 />
@@ -1566,6 +1643,8 @@ export function App() {
                   setReminderReloadTick((n) => n + 1);
                 }}
                 baseResumeText={result?.original_resume || resumeText}
+                onProfilesChanged={handleProfilesChanged}
+                onOpenGrowthDiff={handleOpenGrowthDiff}
               />
             </Suspense>
           )}
@@ -1620,6 +1699,30 @@ export function App() {
           <Onboarding open storageMode={storageMode} onDone={() => setOnboardingOpen(false)} onOpenZeroToOneBuilder={() => setZeroToOneOpen(true)} />
         </Suspense>
       )}
+      {profilesPanelOpen && (
+        <Suspense fallback={null}>
+          <MasterProfilesPanel
+            open
+            onClose={() => setProfilesPanelOpen(false)}
+            profiles={resumeProfiles}
+            activeProfileId={activeProfileId}
+            seedResumeText={result?.original_resume || resumeText}
+            onProfilesChanged={handleProfilesChanged}
+            onUseProfile={handleSelectProfile}
+            onOpenGrowthDiff={handleOpenGrowthDiff}
+          />
+        </Suspense>
+      )}
+      {growthDiffProfile !== null && (
+        <Suspense fallback={null}>
+          <GrowthDiffModal
+            open
+            profile={resumeProfiles.find((p) => p.id === growthDiffProfile.id) ?? growthDiffProfile}
+            onClose={() => setGrowthDiffProfile(null)}
+            onSnapshotSaved={() => setProfilesRefreshToken((n) => n + 1)}
+          />
+        </Suspense>
+      )}
       {zeroToOneOpen && (
         <Suspense fallback={null}>
           <ZeroToOneBuilder
@@ -1659,14 +1762,20 @@ export function App() {
               setSavedApplicationId(null);
               setSavedChapterTitle(null);
               setSavedCompanyValues("");
+              setActiveProfileId(null);
+              setResumeProfiles([]);
+              setProfilesRefreshToken((n) => n + 1);
               clearRunState();
             }}
             onServerDataDeleted={() => {
               setSavedApplicationId(null);
               setSavedChapterTitle(null);
               setSavedCompanyValues("");
+              setActiveProfileId(null);
+              setResumeProfiles([]);
               clearRunState();
               setJourneyRefreshToken((n) => n + 1);
+              setProfilesRefreshToken((n) => n + 1);
             }}
           />
         </Suspense>

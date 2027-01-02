@@ -79,7 +79,7 @@ def test_legacy_v4_proof_items_migrate_to_v5_preserving_rows(tmp_path: Path):
         checkpoint_deleter=NullCheckpointDeleter(),
     )
     store.connect_profile().close()
-    assert db_schema_version(db_path) == 5
+    assert db_schema_version(db_path) == 6
 
     items = store.list_proof_items()
     assert len(items) == 1

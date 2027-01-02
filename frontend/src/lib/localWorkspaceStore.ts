@@ -22,6 +22,11 @@ import type {
   PaginatedApplicationsResponse,
   ProofItem,
   QuestionBankItem,
+  ResumeProfile,
+  ResumeProfileCreatePayload,
+  ResumeProfileSnapshot,
+  ResumeProfileSnapshotCreatePayload,
+  ResumeProfileUpdatePayload,
   StoryLens,
   VaultMatchHit,
 } from "../types.ts";
@@ -37,6 +42,12 @@ export const MAX_LOCAL_PROOF_ITEMS = 200;
 export const MAX_BACKUP_RUNS_PER_APP = 25;
 export const MAX_BACKUP_PROOF_ITEMS = 500;
 export const MAX_LOCAL_DEBRIEFS = 400;
+export const MAX_RESUME_PROFILES = 10;
+export const MAX_SNAPSHOTS_PER_PROFILE = 20;
+export const MAX_PROFILE_NAME_LEN = 60;
+export const MAX_PROFILE_TARGET_ROLE_LEN = 100;
+export const MAX_PROFILE_RESUME_CHARS = 50_000;
+export const MAX_SNAPSHOT_LABEL_LEN = 80;
 export const MAX_BACKUP_BYTES = 15 * 1024 * 1024;
 export const FOLLOWUP_NUDGE_DAYS = 7;
 export const MAX_OVERDUE_FOLLOWUPS = 10;
@@ -124,9 +135,13 @@ interface LocalWorkspaceState {
   nextRunId: number;
   nextProofId: number;
   nextDebriefId: number;
+  nextProfileId: number;
+  nextSnapshotId: number;
   applications: StoredLocalApplication[];
   proof_items: ProofItem[];
   debriefs: InterviewDebrief[];
+  resume_profiles: Omit<ResumeProfile, "snapshot_count">[];
+  resume_profile_snapshots: ResumeProfileSnapshot[];
 }
 
 export interface LocalStorageDriver {
@@ -177,9 +192,13 @@ function emptyState(): LocalWorkspaceState {
     nextRunId: 1,
     nextProofId: 1,
     nextDebriefId: 1,
+    nextProfileId: 1,
+    nextSnapshotId: 1,
     applications: [],
     proof_items: [],
     debriefs: [],
+    resume_profiles: [],
+    resume_profile_snapshots: [],
   };
 }
 
@@ -372,15 +391,42 @@ function normalizeState(raw: unknown): LocalWorkspaceState {
   for (const d of debriefs) {
     if (d?.id > maxDebriefId) maxDebriefId = d.id;
   }
+  const profiles = Array.isArray(raw.resume_profiles)
+    ? (raw.resume_profiles as Omit<ResumeProfile, "snapshot_count">[]).filter(isPlainRecord)
+    : [];
+  let maxProfileId = 0;
+  let seenDefault = false;
+  for (const p of profiles) {
+    if (p?.id > maxProfileId) maxProfileId = p.id;
+    if (p.is_default) {
+      if (seenDefault) p.is_default = false;
+      else seenDefault = true;
+    }
+  }
+  if (!seenDefault && profiles.length > 0) {
+    const newest = [...profiles].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0) || b.id - a.id)[0];
+    newest.is_default = true;
+  }
+  const snapshots = Array.isArray(raw.resume_profile_snapshots)
+    ? (raw.resume_profile_snapshots as ResumeProfileSnapshot[]).filter(isPlainRecord)
+    : [];
+  let maxSnapshotId = 0;
+  for (const s of snapshots) {
+    if (s?.id > maxSnapshotId) maxSnapshotId = s.id;
+  }
   return {
     version: 1,
     nextAppId: Math.max(positiveIntOrNull(raw.nextAppId) ?? 1, maxAppId + 1),
     nextRunId: Math.max(positiveIntOrNull(raw.nextRunId) ?? 1, maxRunId + 1),
     nextProofId: Math.max(positiveIntOrNull(raw.nextProofId) ?? 1, maxProofId + 1),
     nextDebriefId: Math.max(positiveIntOrNull(raw.nextDebriefId) ?? 1, maxDebriefId + 1),
+    nextProfileId: Math.max(positiveIntOrNull(raw.nextProfileId) ?? 1, maxProfileId + 1),
+    nextSnapshotId: Math.max(positiveIntOrNull(raw.nextSnapshotId) ?? 1, maxSnapshotId + 1),
     applications: apps.filter(isPlainRecord),
     proof_items: proofs.filter(isPlainRecord),
     debriefs: debriefs.filter(isPlainRecord),
+    resume_profiles: profiles,
+    resume_profile_snapshots: snapshots,
   };
 }
 
@@ -1690,5 +1736,278 @@ export async function importLocalWorkspaceBackup(
 export async function clearLocalWorkspace(): Promise<void> {
   await withWriteLock(async () => {
     await activeDriver().clear();
+  });
+}
+
+function toPublicProfile(
+  state: LocalWorkspaceState,
+  p: Omit<ResumeProfile, "snapshot_count">,
+): ResumeProfile {
+  const snapshotCount = state.resume_profile_snapshots.filter((s) => s.profile_id === p.id).length;
+  return { ...p, is_default: Boolean(p.is_default), snapshot_count: snapshotCount };
+}
+
+function pruneLocalProfileSnapshots(state: LocalWorkspaceState, profileId: number): void {
+  const mine = state.resume_profile_snapshots
+    .filter((s) => s.profile_id === profileId)
+    .sort((a, b) => b.created_at - a.created_at || b.id - a.id);
+  if (mine.length <= MAX_SNAPSHOTS_PER_PROFILE) return;
+  const keepIds = new Set(mine.slice(0, MAX_SNAPSHOTS_PER_PROFILE).map((s) => s.id));
+  state.resume_profile_snapshots = state.resume_profile_snapshots.filter(
+    (s) => s.profile_id !== profileId || keepIds.has(s.id),
+  );
+}
+
+export async function listLocalResumeProfiles(): Promise<ResumeProfile[]> {
+  const state = await readState();
+  return [...state.resume_profiles]
+    .sort((a, b) => {
+      const defDiff = Number(Boolean(b.is_default)) - Number(Boolean(a.is_default));
+      if (defDiff !== 0) return defDiff;
+      return b.updated_at - a.updated_at || b.id - a.id;
+    })
+    .map((p) => toPublicProfile(state, p));
+}
+
+export async function createLocalResumeProfile(
+  payload: ResumeProfileCreatePayload,
+): Promise<ResumeProfile> {
+  const name = String(payload.name ?? "").trim();
+  if (!name) throw new LocalStoreError(422, "VALIDATION_ERROR", "Profile name is required.");
+  if (name.length > MAX_PROFILE_NAME_LEN) {
+    throw new LocalStoreError(
+      422,
+      "VALIDATION_ERROR",
+      `Profile name must be ${MAX_PROFILE_NAME_LEN} characters or fewer.`,
+    );
+  }
+  const targetRole = String(payload.target_role ?? "").trim();
+  if (targetRole.length > MAX_PROFILE_TARGET_ROLE_LEN) {
+    throw new LocalStoreError(
+      422,
+      "VALIDATION_ERROR",
+      `Target role must be ${MAX_PROFILE_TARGET_ROLE_LEN} characters or fewer.`,
+    );
+  }
+  const resumeText = String(payload.resume_text ?? "").trim();
+  if (!resumeText) throw new LocalStoreError(422, "VALIDATION_ERROR", "Resume text is required.");
+  if (resumeText.length > MAX_PROFILE_RESUME_CHARS) {
+    throw new LocalStoreError(
+      422,
+      "VALIDATION_ERROR",
+      `Resume text must be ${MAX_PROFILE_RESUME_CHARS} characters or fewer.`,
+    );
+  }
+  const rawSnapLabel = String(payload.snapshot_label ?? "").trim();
+  if (rawSnapLabel.length > MAX_SNAPSHOT_LABEL_LEN) {
+    throw new LocalStoreError(
+      422,
+      "VALIDATION_ERROR",
+      `Snapshot label must be ${MAX_SNAPSHOT_LABEL_LEN} characters or fewer.`,
+    );
+  }
+  const snapLabel = rawSnapLabel || "Initial version";
+
+  return withWriteLock(async () => {
+    const state = await readState();
+    if (state.resume_profiles.length >= MAX_RESUME_PROFILES) {
+      throw new LocalStoreError(
+        422,
+        "VALIDATION_ERROR",
+        `You can save up to ${MAX_RESUME_PROFILES} Master Resume profiles.`,
+      );
+    }
+    const now = Date.now() / 1000;
+    const makeDefault = state.resume_profiles.length === 0 ? true : Boolean(payload.is_default);
+    if (makeDefault) {
+      for (const existing of state.resume_profiles) {
+        existing.is_default = false;
+      }
+    }
+    const profile: Omit<ResumeProfile, "snapshot_count"> = {
+      id: state.nextProfileId++,
+      name,
+      target_role: targetRole,
+      resume_text: resumeText,
+      is_default: makeDefault,
+      created_at: now,
+      updated_at: now,
+    };
+    state.resume_profiles.push(profile);
+    state.resume_profile_snapshots.push({
+      id: state.nextSnapshotId++,
+      profile_id: profile.id,
+      label: snapLabel,
+      resume_text: resumeText,
+      created_at: now,
+    });
+    await activeDriver().write(state);
+    return toPublicProfile(state, profile);
+  });
+}
+
+export async function updateLocalResumeProfile(
+  profileId: number,
+  patch: ResumeProfileUpdatePayload,
+): Promise<ResumeProfile> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const existing = state.resume_profiles.find((p) => p.id === profileId);
+    if (!existing) {
+      throw new LocalStoreError(404, "UNKNOWN_PROFILE", "Unknown resume profile.");
+    }
+    if (patch.name !== undefined) {
+      const name = String(patch.name).trim();
+      if (!name) throw new LocalStoreError(422, "VALIDATION_ERROR", "Profile name cannot be blank.");
+      if (name.length > MAX_PROFILE_NAME_LEN) {
+        throw new LocalStoreError(
+          422,
+          "VALIDATION_ERROR",
+          `Profile name must be ${MAX_PROFILE_NAME_LEN} characters or fewer.`,
+        );
+      }
+      existing.name = name;
+    }
+    if (patch.target_role !== undefined) {
+      const targetRole = String(patch.target_role).trim();
+      if (targetRole.length > MAX_PROFILE_TARGET_ROLE_LEN) {
+        throw new LocalStoreError(
+          422,
+          "VALIDATION_ERROR",
+          `Target role must be ${MAX_PROFILE_TARGET_ROLE_LEN} characters or fewer.`,
+        );
+      }
+      existing.target_role = targetRole;
+    }
+    if (patch.resume_text !== undefined) {
+      const resumeText = String(patch.resume_text).trim();
+      if (!resumeText) {
+        throw new LocalStoreError(422, "VALIDATION_ERROR", "Resume text cannot be blank.");
+      }
+      if (resumeText.length > MAX_PROFILE_RESUME_CHARS) {
+        throw new LocalStoreError(
+          422,
+          "VALIDATION_ERROR",
+          `Resume text must be ${MAX_PROFILE_RESUME_CHARS} characters or fewer.`,
+        );
+      }
+      existing.resume_text = resumeText;
+    }
+    if (patch.is_default === true) {
+      for (const p of state.resume_profiles) {
+        p.is_default = p.id === profileId;
+      }
+    } else if (patch.is_default === false && existing.is_default) {
+      const others = state.resume_profiles
+        .filter((p) => p.id !== profileId)
+        .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+      if (others.length > 0) {
+        existing.is_default = false;
+        others[0].is_default = true;
+      }
+    }
+    const now = Date.now() / 1000;
+    existing.updated_at = now;
+    if (patch.create_snapshot) {
+      const rawSnapLabel = String(patch.snapshot_label ?? "").trim();
+      if (rawSnapLabel.length > MAX_SNAPSHOT_LABEL_LEN) {
+        throw new LocalStoreError(
+          422,
+          "VALIDATION_ERROR",
+          `Snapshot label must be ${MAX_SNAPSHOT_LABEL_LEN} characters or fewer.`,
+        );
+      }
+      const snapLabel = rawSnapLabel || "Saved snapshot";
+      state.resume_profile_snapshots.push({
+        id: state.nextSnapshotId++,
+        profile_id: existing.id,
+        label: snapLabel,
+        resume_text: existing.resume_text,
+        created_at: now,
+      });
+      pruneLocalProfileSnapshots(state, existing.id);
+    }
+    await activeDriver().write(state);
+    return toPublicProfile(state, existing);
+  });
+}
+
+export async function deleteLocalResumeProfile(profileId: number): Promise<{ deleted: number }> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const idx = state.resume_profiles.findIndex((p) => p.id === profileId);
+    if (idx < 0) {
+      throw new LocalStoreError(404, "UNKNOWN_PROFILE", "Unknown resume profile.");
+    }
+    const wasDefault = Boolean(state.resume_profiles[idx].is_default);
+    state.resume_profiles.splice(idx, 1);
+    state.resume_profile_snapshots = state.resume_profile_snapshots.filter(
+      (s) => s.profile_id !== profileId,
+    );
+    if (wasDefault && state.resume_profiles.length > 0) {
+      state.resume_profiles.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+      state.resume_profiles[0].is_default = true;
+    }
+    await activeDriver().write(state);
+    return { deleted: profileId };
+  });
+}
+
+export async function listLocalResumeProfileSnapshots(
+  profileId: number,
+): Promise<ResumeProfileSnapshot[]> {
+  const state = await readState();
+  const exists = state.resume_profiles.some((p) => p.id === profileId);
+  if (!exists) {
+    throw new LocalStoreError(404, "UNKNOWN_PROFILE", "Unknown resume profile.");
+  }
+  return state.resume_profile_snapshots
+    .filter((s) => s.profile_id === profileId)
+    .sort((a, b) => b.created_at - a.created_at || b.id - a.id);
+}
+
+export async function createLocalResumeProfileSnapshot(
+  profileId: number,
+  payload: ResumeProfileSnapshotCreatePayload,
+): Promise<ResumeProfileSnapshot> {
+  return withWriteLock(async () => {
+    const state = await readState();
+    const existing = state.resume_profiles.find((p) => p.id === profileId);
+    if (!existing) {
+      throw new LocalStoreError(404, "UNKNOWN_PROFILE", "Unknown resume profile.");
+    }
+    const text =
+      payload.resume_text !== undefined ? String(payload.resume_text).trim() : existing.resume_text;
+    if (!text) {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", "Snapshot resume text cannot be blank.");
+    }
+    if (text.length > MAX_PROFILE_RESUME_CHARS) {
+      throw new LocalStoreError(
+        422,
+        "VALIDATION_ERROR",
+        `Resume text must be ${MAX_PROFILE_RESUME_CHARS} characters or fewer.`,
+      );
+    }
+    const rawSnapLabel = String(payload.label ?? "").trim();
+    if (rawSnapLabel.length > MAX_SNAPSHOT_LABEL_LEN) {
+      throw new LocalStoreError(
+        422,
+        "VALIDATION_ERROR",
+        `Snapshot label must be ${MAX_SNAPSHOT_LABEL_LEN} characters or fewer.`,
+      );
+    }
+    const snapLabel = rawSnapLabel || "Saved snapshot";
+    const now = Date.now() / 1000;
+    const snap: ResumeProfileSnapshot = {
+      id: state.nextSnapshotId++,
+      profile_id: profileId,
+      label: snapLabel,
+      resume_text: text,
+      created_at: now,
+    };
+    state.resume_profile_snapshots.push(snap);
+    pruneLocalProfileSnapshots(state, profileId);
+    await activeDriver().write(state);
+    return snap;
   });
 }

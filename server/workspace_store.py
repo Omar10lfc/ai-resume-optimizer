@@ -142,6 +142,13 @@ _APPLICATION_SUMMARY_SELECT = """
       ON r.application_id = a.id
 """
 
+MAX_RESUME_PROFILES = 10
+MAX_SNAPSHOTS_PER_PROFILE = 20
+MAX_PROFILE_NAME_LEN = 60
+MAX_PROFILE_TARGET_ROLE_LEN = 100
+MAX_PROFILE_RESUME_CHARS = 50_000
+MAX_SNAPSHOT_LABEL_LEN = 80
+
 _PROFILE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -206,6 +213,28 @@ CREATE TABLE IF NOT EXISTS interview_debriefs (
 );
 CREATE INDEX IF NOT EXISTS idx_debriefs_application
     ON interview_debriefs(application_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS resume_profiles (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    target_role TEXT NOT NULL DEFAULT '',
+    resume_text TEXT NOT NULL,
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resume_profiles_order
+    ON resume_profiles(is_default DESC, updated_at DESC, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resume_profiles_single_default
+    ON resume_profiles(is_default) WHERE is_default = 1;
+CREATE TABLE IF NOT EXISTS resume_profile_snapshots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id  INTEGER NOT NULL REFERENCES resume_profiles(id) ON DELETE CASCADE,
+    label       TEXT NOT NULL DEFAULT '',
+    resume_text TEXT NOT NULL,
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_profile_snapshots_profile
+    ON resume_profile_snapshots(profile_id, created_at DESC, id DESC);
 """
 
 
@@ -288,7 +317,7 @@ def _migrate_applications(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
-    """Idempotently upgrade legacy profile databases to schema v5."""
+    """Idempotently upgrade legacy profile databases to schema v6."""
     _migrate_applications(conn)
     proof_columns = {row[1] for row in conn.execute("PRAGMA table_info(proof_items)")}
     for col_name, col_def in (
@@ -326,6 +355,42 @@ def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_debriefs_application"
         " ON interview_debriefs(application_id, updated_at DESC)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS resume_profiles (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            target_role TEXT NOT NULL DEFAULT '',
+            resume_text TEXT NOT NULL,
+            is_default  INTEGER NOT NULL DEFAULT 0,
+            created_at  REAL NOT NULL,
+            updated_at  REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_resume_profiles_order"
+        " ON resume_profiles(is_default DESC, updated_at DESC, id DESC)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_resume_profiles_single_default"
+        " ON resume_profiles(is_default) WHERE is_default = 1"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS resume_profile_snapshots (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id  INTEGER NOT NULL REFERENCES resume_profiles(id) ON DELETE CASCADE,
+            label       TEXT NOT NULL DEFAULT '',
+            resume_text TEXT NOT NULL,
+            created_at  REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_profile_snapshots_profile"
+        " ON resume_profile_snapshots(profile_id, created_at DESC, id DESC)"
     )
 
 
@@ -647,7 +712,7 @@ class WorkspaceStore:
         return connect_sqlite(
             self._profile_db_path(),
             _PROFILE_SCHEMA.split(";"),
-            schema_version=5,
+            schema_version=6,
             migrate_fn=_migrate_profile_schema,
             foreign_keys=True,
         )
@@ -2746,9 +2811,332 @@ class WorkspaceStore:
             print(f"[Profile] delete failed (non-fatal): {exc}")
             return False
 
+    @staticmethod
+    def _row_to_profile(row: sqlite3.Row, snapshot_count: int = 0) -> dict:
+        keys = row.keys()
+        cnt = int(row["snapshot_count"]) if "snapshot_count" in keys else int(snapshot_count)
+        return {
+            "id": int(row["id"]),
+            "name": str(row["name"] or ""),
+            "target_role": str(row["target_role"] or ""),
+            "resume_text": str(row["resume_text"] or ""),
+            "is_default": bool(row["is_default"]),
+            "snapshot_count": max(0, cnt),
+            "created_at": _finite_float(row["created_at"]),
+            "updated_at": _finite_float(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _row_to_snapshot(row: sqlite3.Row) -> dict:
+        return {
+            "id": int(row["id"]),
+            "profile_id": int(row["profile_id"]),
+            "label": str(row["label"] or ""),
+            "resume_text": str(row["resume_text"] or ""),
+            "created_at": _finite_float(row["created_at"]),
+        }
+
+    @staticmethod
+    def _prune_profile_snapshots(conn: sqlite3.Connection, profile_id: int) -> None:
+        conn.execute(
+            """DELETE FROM resume_profile_snapshots
+               WHERE profile_id = ?
+                 AND id NOT IN (
+                     SELECT id FROM resume_profile_snapshots
+                     WHERE profile_id = ?
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?
+                 )""",
+            (int(profile_id), int(profile_id), MAX_SNAPSHOTS_PER_PROFILE),
+        )
+
+    def list_resume_profiles(self) -> list[dict]:
+        if not self._is_profile_enabled():
+            return []
+        conn = self.connect_profile()
+        try:
+            rows = conn.execute(
+                """SELECT p.*,
+                          (SELECT COUNT(*) FROM resume_profile_snapshots s
+                           WHERE s.profile_id = p.id) AS snapshot_count
+                   FROM resume_profiles p
+                   ORDER BY p.is_default DESC, p.updated_at DESC, p.id DESC"""
+            ).fetchall()
+            return [self._row_to_profile(r) for r in rows]
+        finally:
+            conn.close()
+
+    def get_resume_profile(self, profile_id: int) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        conn = self.connect_profile()
+        try:
+            row = conn.execute(
+                """SELECT p.*,
+                          (SELECT COUNT(*) FROM resume_profile_snapshots s
+                           WHERE s.profile_id = p.id) AS snapshot_count
+                   FROM resume_profiles p
+                   WHERE p.id = ?""",
+                (int(profile_id),),
+            ).fetchone()
+            return self._row_to_profile(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def create_resume_profile(
+        self,
+        name: str,
+        resume_text: str,
+        *,
+        target_role: str = "",
+        is_default: bool | None = None,
+        snapshot_label: str = "",
+    ) -> dict:
+        if not self._is_profile_enabled():
+            raise RuntimeError("Profile persistence is disabled.")
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ValueError("Profile name is required.")
+        if len(clean_name) > MAX_PROFILE_NAME_LEN:
+            raise ValueError(f"Profile name must be {MAX_PROFILE_NAME_LEN} characters or fewer.")
+        clean_role = str(target_role or "").strip()
+        if len(clean_role) > MAX_PROFILE_TARGET_ROLE_LEN:
+            raise ValueError(f"Target role must be {MAX_PROFILE_TARGET_ROLE_LEN} characters or fewer.")
+        clean_text = str(resume_text or "").strip()
+        if not clean_text:
+            raise ValueError("Resume text is required.")
+        if len(clean_text) > MAX_PROFILE_RESUME_CHARS:
+            raise ValueError(f"Resume text must be {MAX_PROFILE_RESUME_CHARS} characters or fewer.")
+        raw_label = str(snapshot_label or "").strip()
+        if len(raw_label) > MAX_SNAPSHOT_LABEL_LEN:
+            raise ValueError(f"Snapshot label must be {MAX_SNAPSHOT_LABEL_LEN} characters or fewer.")
+        clean_label = raw_label or "Initial version"
+
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM resume_profiles").fetchone()[0])
+            if total >= MAX_RESUME_PROFILES:
+                raise ValueError(f"You can save up to {MAX_RESUME_PROFILES} Master Resume profiles.")
+            make_default = True if total == 0 else bool(is_default)
+            if make_default:
+                conn.execute("UPDATE resume_profiles SET is_default = 0 WHERE is_default = 1")
+            cur = conn.execute(
+                """INSERT INTO resume_profiles (name, target_role, resume_text, is_default, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (clean_name, clean_role, clean_text, 1 if make_default else 0, now, now),
+            )
+            pid = int(cur.lastrowid)
+            conn.execute(
+                """INSERT INTO resume_profile_snapshots (profile_id, label, resume_text, created_at)
+                   VALUES (?, ?, ?, ?)""",
+                (pid, clean_label, clean_text, now),
+            )
+            row = conn.execute(
+                """SELECT p.*,
+                          (SELECT COUNT(*) FROM resume_profile_snapshots s
+                           WHERE s.profile_id = p.id) AS snapshot_count
+                   FROM resume_profiles p
+                   WHERE p.id = ?""",
+                (pid,),
+            ).fetchone()
+        return self._row_to_profile(row)
+
+    def update_resume_profile(
+        self,
+        profile_id: int,
+        *,
+        name: str | None = None,
+        target_role: str | None = None,
+        resume_text: str | None = None,
+        is_default: bool | None = None,
+        create_snapshot: bool = False,
+        snapshot_label: str = "",
+    ) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM resume_profiles WHERE id = ?",
+                (int(profile_id),),
+            ).fetchone()
+            if existing is None:
+                return None
+            updates: list[str] = ["updated_at = ?"]
+            params: list[object] = [now]
+            next_text = str(existing["resume_text"] or "")
+            if name is not None:
+                clean_name = str(name).strip()
+                if not clean_name:
+                    raise ValueError("Profile name cannot be blank.")
+                if len(clean_name) > MAX_PROFILE_NAME_LEN:
+                    raise ValueError(f"Profile name must be {MAX_PROFILE_NAME_LEN} characters or fewer.")
+                updates.append("name = ?")
+                params.append(clean_name)
+            if target_role is not None:
+                clean_role = str(target_role).strip()
+                if len(clean_role) > MAX_PROFILE_TARGET_ROLE_LEN:
+                    raise ValueError(f"Target role must be {MAX_PROFILE_TARGET_ROLE_LEN} characters or fewer.")
+                updates.append("target_role = ?")
+                params.append(clean_role)
+            if resume_text is not None:
+                clean_text = str(resume_text).strip()
+                if not clean_text:
+                    raise ValueError("Resume text cannot be blank.")
+                if len(clean_text) > MAX_PROFILE_RESUME_CHARS:
+                    raise ValueError(f"Resume text must be {MAX_PROFILE_RESUME_CHARS} characters or fewer.")
+                updates.append("resume_text = ?")
+                params.append(clean_text)
+                next_text = clean_text
+            if is_default is True:
+                conn.execute("UPDATE resume_profiles SET is_default = 0 WHERE is_default = 1 AND id != ?", (int(profile_id),))
+                updates.append("is_default = 1")
+            elif is_default is False and bool(existing["is_default"]):
+                other = conn.execute(
+                    "SELECT id FROM resume_profiles WHERE id != ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                    (int(profile_id),),
+                ).fetchone()
+                if other is not None:
+                    conn.execute("UPDATE resume_profiles SET is_default = 0 WHERE id = ?", (int(profile_id),))
+                    conn.execute(
+                        "UPDATE resume_profiles SET is_default = 1 WHERE id = ?",
+                        (int(other["id"]),),
+                    )
+            params.append(int(profile_id))
+            conn.execute(
+                f"UPDATE resume_profiles SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            if create_snapshot:
+                raw_label = str(snapshot_label or "").strip()
+                if len(raw_label) > MAX_SNAPSHOT_LABEL_LEN:
+                    raise ValueError(f"Snapshot label must be {MAX_SNAPSHOT_LABEL_LEN} characters or fewer.")
+                clean_label = raw_label or "Saved snapshot"
+                conn.execute(
+                    """INSERT INTO resume_profile_snapshots (profile_id, label, resume_text, created_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (int(profile_id), clean_label, next_text, now),
+                )
+                self._prune_profile_snapshots(conn, int(profile_id))
+            updated = conn.execute(
+                """SELECT p.*,
+                          (SELECT COUNT(*) FROM resume_profile_snapshots s
+                           WHERE s.profile_id = p.id) AS snapshot_count
+                   FROM resume_profiles p
+                   WHERE p.id = ?""",
+                (int(profile_id),),
+            ).fetchone()
+        return self._row_to_profile(updated) if updated is not None else None
+
+    def delete_resume_profile(self, profile_id: int) -> bool:
+        if not self._is_profile_enabled():
+            return False
+        with self._profile_write_tx() as conn:
+            existing = conn.execute(
+                "SELECT id, is_default FROM resume_profiles WHERE id = ?",
+                (int(profile_id),),
+            ).fetchone()
+            if existing is None:
+                return False
+            was_default = bool(existing["is_default"])
+            conn.execute("DELETE FROM resume_profiles WHERE id = ?", (int(profile_id),))
+            if was_default:
+                next_row = conn.execute(
+                    "SELECT id FROM resume_profiles ORDER BY updated_at DESC, id DESC LIMIT 1"
+                ).fetchone()
+                if next_row is not None:
+                    conn.execute(
+                        "UPDATE resume_profiles SET is_default = 1 WHERE id = ?",
+                        (int(next_row["id"]),),
+                    )
+            checkpoint_wal(conn)
+        return True
+
+    def list_resume_profile_snapshots(self, profile_id: int) -> list[dict] | None:
+        if not self._is_profile_enabled():
+            return None
+        conn = self.connect_profile()
+        try:
+            exists = conn.execute(
+                "SELECT 1 FROM resume_profiles WHERE id = ?",
+                (int(profile_id),),
+            ).fetchone()
+            if exists is None:
+                return None
+            rows = conn.execute(
+                """SELECT * FROM resume_profile_snapshots
+                   WHERE profile_id = ?
+                   ORDER BY created_at DESC, id DESC""",
+                (int(profile_id),),
+            ).fetchall()
+            return [self._row_to_snapshot(r) for r in rows]
+        finally:
+            conn.close()
+
+    def create_resume_profile_snapshot(
+        self,
+        profile_id: int,
+        *,
+        label: str = "",
+        resume_text: str | None = None,
+    ) -> dict | None:
+        if not self._is_profile_enabled():
+            return None
+        now = time.time()
+        with self._profile_write_tx() as conn:
+            prof = conn.execute(
+                "SELECT id, resume_text FROM resume_profiles WHERE id = ?",
+                (int(profile_id),),
+            ).fetchone()
+            if prof is None:
+                return None
+            if resume_text is not None:
+                clean_text = str(resume_text).strip()
+                if not clean_text:
+                    raise ValueError("Snapshot resume text cannot be blank.")
+                if len(clean_text) > MAX_PROFILE_RESUME_CHARS:
+                    raise ValueError(f"Resume text must be {MAX_PROFILE_RESUME_CHARS} characters or fewer.")
+            else:
+                clean_text = str(prof["resume_text"] or "")
+            raw_label = str(label or "").strip()
+            if len(raw_label) > MAX_SNAPSHOT_LABEL_LEN:
+                raise ValueError(f"Snapshot label must be {MAX_SNAPSHOT_LABEL_LEN} characters or fewer.")
+            clean_label = raw_label or "Saved snapshot"
+            cur = conn.execute(
+                """INSERT INTO resume_profile_snapshots (profile_id, label, resume_text, created_at)
+                   VALUES (?, ?, ?, ?)""",
+                (int(profile_id), clean_label, clean_text, now),
+            )
+            snap_id = int(cur.lastrowid)
+            self._prune_profile_snapshots(conn, int(profile_id))
+            row = conn.execute(
+                "SELECT * FROM resume_profile_snapshots WHERE id = ?",
+                (snap_id,),
+            ).fetchone()
+        return self._row_to_snapshot(row) if row is not None else None
+
+    def wipe_resume_profiles(self) -> int:
+        if not self._is_profile_enabled():
+            return 0
+        try:
+            conn = self.connect_profile()
+            try:
+                with conn:
+                    conn.execute("DELETE FROM resume_profile_snapshots")
+                    cur = conn.execute("DELETE FROM resume_profiles")
+                n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                checkpoint_wal(conn)
+            finally:
+                conn.close()
+            return int(n)
+        except Exception as exc:
+            print(f"[Profile] resume_profiles wipe failed (non-fatal): {exc}")
+            return 0
+
     def delete_all_data(self) -> dict[str, int]:
-        """Delete all debriefs, proof items, applications, ledger rows, checkpoint threads, and artifact dirs."""
+        """Delete all debriefs, proof items, resume profiles, applications, ledger rows, checkpoint threads, and artifact dirs."""
         self.wipe_debriefs()
+        self.wipe_resume_profiles()
         proof_items = self.wipe_proof_items()
         apps = self.wipe_applications()
         ledger = self.delete_all_runs()

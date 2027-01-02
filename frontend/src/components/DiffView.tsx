@@ -149,7 +149,12 @@ const AddedRow: React.FC<{ text: string }> = ({ text }) => (
   </div>
 );
 
-export const DiffView: React.FC<{ original: string; optimized: string }> = ({ original, optimized }) => {
+export const DiffView: React.FC<{
+  original: string;
+  optimized: string;
+  beforeLabel?: string;
+  afterLabel?: string;
+}> = ({ original, optimized, beforeLabel = "Original", afterLabel = "Tailored" }) => {
   const rows = useMemo(() => computeDiff(original, optimized), [original, optimized]);
   const stats = useMemo(() => {
     const changed = rows.filter((r) => r.type === "changed").length;
@@ -169,13 +174,13 @@ export const DiffView: React.FC<{ original: string; optimized: string }> = ({ or
             return (
               <div key={idx} className="grid grid-cols-1 sm:grid-cols-2">
                 <div className="bg-inset px-3 py-2 space-y-1">
-                  <span className="block text-2xs font-medium text-ink-3">Original</span>
+                  <span className="block text-2xs font-medium text-ink-3">{beforeLabel}</span>
                   <p className="text-xs text-ink-2 leading-relaxed line-through decoration-danger/40 [overflow-wrap:anywhere]">{row.before}</p>
                 </div>
                 <div className="bg-surface px-3 py-2 border-t border-line sm:border-t-0 border-l-2 border-l-accent space-y-1">
                   <span className="inline-flex items-center gap-1 text-2xs font-medium text-accent">
                     <ArrowsLeftRight weight="bold" className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    Tailored
+                    {afterLabel}
                   </span>
                   <p className="text-xs text-ink leading-relaxed [overflow-wrap:anywhere]">{row.after}</p>
                 </div>

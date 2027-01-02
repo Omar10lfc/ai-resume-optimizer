@@ -11,9 +11,12 @@ import {
   clearLocalWorkspace,
   createLocalApplicationBookmark,
   createLocalDebrief,
+  createLocalResumeProfile,
+  createLocalResumeProfileSnapshot,
   createLocalVaultItem,
   deleteLocalApplication,
   deleteLocalDebrief,
+  deleteLocalResumeProfile,
   deleteLocalVaultItem,
   exportLocalWorkspaceBackup,
   getLocalApplication,
@@ -26,12 +29,15 @@ import {
   listLocalApplicationsPage,
   listLocalDebriefQuestions,
   listLocalDebriefs,
+  listLocalResumeProfileSnapshots,
+  listLocalResumeProfiles,
   listLocalVaultItems,
   matchLocalVaultGaps,
   parseAndValidateWorkspaceBackup,
   recordLocalApplicationAttempt,
   updateLocalApplication,
   updateLocalDebrief,
+  updateLocalResumeProfile,
   updateLocalVaultItem,
 } from "./lib/localWorkspaceStore.ts";
 import type { WorkspaceBackupEnvelope } from "./lib/localWorkspaceStore.ts";
@@ -62,6 +68,11 @@ import type {
   ProofItem,
   QuestionBankItem,
   RemotePreference,
+  ResumeProfile,
+  ResumeProfileCreatePayload,
+  ResumeProfileSnapshot,
+  ResumeProfileSnapshotCreatePayload,
+  ResumeProfileUpdatePayload,
   RunStatusSnapshot,
   Step1DonePayload,
   StoryLens,
@@ -1602,4 +1613,126 @@ export async function downloadReviewPacketDocx(
   triggerDownload(blobUrl, filename);
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   return { filename };
+}
+
+function assertProfilePayload(data: unknown, status: number, message: string): ResumeProfile {
+  if (!isRecord(data) || typeof data.id !== "number" || typeof data.name !== "string") {
+    throw new ApiError(status, "INVALID_RESPONSE", message);
+  }
+  return data as unknown as ResumeProfile;
+}
+
+/** List saved Master Resume profiles ordered by default then most recently updated. */
+export async function fetchResumeProfiles(): Promise<ResumeProfile[]> {
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => listLocalResumeProfiles(),
+    async () => {
+      const { status, data } = await requestJson("/api/v1/profiles");
+      if (!isRecord(data) || !Array.isArray(data.profiles)) {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected resume profiles response.");
+      }
+      return data.profiles as ResumeProfile[];
+    },
+  );
+}
+
+/** Create a Master Resume profile and save its initial snapshot. */
+export async function createResumeProfile(
+  payload: ResumeProfileCreatePayload,
+): Promise<ResumeProfile> {
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => createLocalResumeProfile(payload),
+    async () => {
+      const { status, data } = await requestJson("/api/v1/profiles", {
+        method: "POST",
+        body: payload,
+      });
+      return assertProfilePayload(data, status, "Unexpected create profile response.");
+    },
+  );
+}
+
+/** Update a Master Resume profile, optionally creating a snapshot. */
+export async function updateResumeProfile(
+  profileId: number,
+  patch: ResumeProfileUpdatePayload,
+): Promise<ResumeProfile> {
+  assertPositiveId(profileId, "Resume profile");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => updateLocalResumeProfile(profileId, patch),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/profiles/${profileId}`, {
+        method: "PATCH",
+        body: patch,
+      });
+      return assertProfilePayload(data, status, "Unexpected update profile response.");
+    },
+  );
+}
+
+/** Delete a Master Resume profile and its snapshots. */
+export async function deleteResumeProfile(profileId: number): Promise<{ deleted: number }> {
+  assertPositiveId(profileId, "Resume profile");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => deleteLocalResumeProfile(profileId),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/profiles/${profileId}`, {
+        method: "DELETE",
+      });
+      if (!isRecord(data) || typeof data.deleted !== "number") {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected delete profile response.");
+      }
+      return data as { deleted: number };
+    },
+  );
+}
+
+/** List snapshots for a Master Resume profile newest-first. */
+export async function fetchResumeProfileSnapshots(
+  profileId: number,
+): Promise<ResumeProfileSnapshot[]> {
+  assertPositiveId(profileId, "Resume profile");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => listLocalResumeProfileSnapshots(profileId),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/profiles/${profileId}/snapshots`);
+      if (!isRecord(data) || !Array.isArray(data.snapshots)) {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected profile snapshots response.");
+      }
+      return data.snapshots as ResumeProfileSnapshot[];
+    },
+  );
+}
+
+/** Create a snapshot for a Master Resume profile (prunes oldest above 20). */
+export async function createResumeProfileSnapshot(
+  profileId: number,
+  payload: ResumeProfileSnapshotCreatePayload,
+): Promise<ResumeProfileSnapshot> {
+  assertPositiveId(profileId, "Resume profile");
+  const { baseUrl } = await getRequestConfig();
+  return withStatelessFallback(
+    baseUrl,
+    () => createLocalResumeProfileSnapshot(profileId, payload),
+    async () => {
+      const { status, data } = await requestJson(`/api/v1/profiles/${profileId}/snapshots`, {
+        method: "POST",
+        body: payload,
+      });
+      if (!isRecord(data) || typeof data.id !== "number" || typeof data.label !== "string") {
+        throw new ApiError(status, "INVALID_RESPONSE", "Unexpected create snapshot response.");
+      }
+      return data as unknown as ResumeProfileSnapshot;
+    },
+  );
 }

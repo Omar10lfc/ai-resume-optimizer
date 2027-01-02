@@ -105,7 +105,7 @@ def test_legacy_v1_profile_migration_and_status_aliasing(tmp_path):
     store.connect_profile().close()
     store.connect_profile().close()
 
-    assert db_schema_version(profile_path) == 5
+    assert db_schema_version(profile_path) == 6
 
     saved_row, created = store.save_application_bookmark(
         "Staff SRE\nKubernetes and Go", note="Check team culture"
@@ -964,7 +964,7 @@ def test_story_lens_company_values_and_v3_stub_merge(tmp_path):
     validates story_lens, and preserves company_values on stub-collision merge."""
     store = _make_store(tmp_path)
     store.connect_profile().close()
-    assert db_schema_version(tmp_path / "profile.sqlite3") == 5
+    assert db_schema_version(tmp_path / "profile.sqlite3") == 6
 
     proof = store.create_proof_item(
         "Cut forecast error",
@@ -1073,7 +1073,7 @@ def test_legacy_applied_chapters_with_null_applied_at_trigger_followups(tmp_path
     v1_store = _make_store(v1_dir)
     v1_store.connect_profile().close()
     v1_store.connect_profile().close()
-    assert db_schema_version(v1_db) == 5
+    assert db_schema_version(v1_db) == 6
     assert v1_store.get_application(ids["active"])["applied_at"] is None
     assert v1_store.get_application(ids["applied"])["applied_at"] == pytest.approx(now - 12 * 86400, abs=2)
     assert v1_store.get_application(ids["interviewing"])["applied_at"] == pytest.approx(now - 11 * 86400, abs=2)
