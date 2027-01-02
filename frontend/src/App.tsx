@@ -1252,7 +1252,7 @@ export function App() {
         {healthOk === false && !healthBannerDismissed && (
           <div
             role="status"
-            className="mb-5 px-4 py-3 rounded-md2 bg-warn-tint border border-warn/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in"
+            className="mb-5 px-4 py-3 rounded-md2 bg-warn-tint border border-warn/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in motion-reduce:animate-none"
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <WarningCircle weight="bold" className="w-4 h-4 text-warn shrink-0 mt-0.5" aria-hidden="true" />
@@ -1309,7 +1309,7 @@ export function App() {
               {warningMessage && (
                 <div
                   role="status"
-                  className="mb-6 p-4 rounded-md2 bg-warn-tint border border-warn/30 text-2xs text-warn flex items-start justify-between gap-3 animate-in"
+                  className="mb-6 p-4 rounded-md2 bg-warn-tint border border-warn/30 text-2xs text-warn flex items-start justify-between gap-3 animate-in motion-reduce:animate-none"
                 >
                   <span className="leading-relaxed">{warningMessage}</span>
                   <button
@@ -1327,7 +1327,7 @@ export function App() {
               {reattachPrompt && (
                 <div
                   role="status"
-                  className="mb-5 px-4 py-3 rounded-md2 bg-info-tint border border-info/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in"
+                  className="mb-5 px-4 py-3 rounded-md2 bg-info-tint border border-info/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in motion-reduce:animate-none"
                 >
                   <div className="flex items-start gap-2.5 min-w-0">
                     <FileText weight="bold" className="w-4 h-4 text-info shrink-0 mt-0.5" aria-hidden="true" />
@@ -1399,7 +1399,7 @@ export function App() {
 
               {/* 4. Inputs */}
               {stage === "step2_done" && !showForm && (
-                <div className="panel p-3.5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in">
+                <div className="panel p-3.5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in motion-reduce:animate-none">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs min-w-0">
                     <span className="flex items-center gap-1.5 text-ink-2 min-w-0">
                       <FileText weight="bold" className="w-3.5 h-3.5 text-accent shrink-0" />
