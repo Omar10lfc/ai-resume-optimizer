@@ -16,6 +16,14 @@ import {
 } from "./lib/gaps";
 import { plural } from "./lib/format";
 import {
+  applyReminderDismiss,
+  applyReminderSnooze,
+  readCareerLogReminder,
+  shouldShowCareerLogReminder,
+  writeCareerLogReminder,
+  type CareerLogReminderState,
+} from "./lib/bragTimeline";
+import {
   isExtension,
   readSessionValue,
   readWebValue,
@@ -173,6 +181,8 @@ export function App() {
   const [vaultDraftSkill, setVaultDraftSkill] = useState<string | null>(null);
   const [journeyRefreshToken, setJourneyRefreshToken] = useState<number>(0);
   const [openQuestionBankToken, setOpenQuestionBankToken] = useState<number>(0);
+  const [reminderState, setReminderState] = useState<CareerLogReminderState | null>(null);
+  const [reminderReloadTick, setReminderReloadTick] = useState(0);
   const [journeyCount, setJourneyCount] = useState<number | undefined>(undefined);
   const [vaultCount, setVaultCount] = useState<number | undefined>(undefined);
   const [healthBannerDismissed, setHealthBannerDismissed] = useState<boolean>(false);
@@ -720,10 +730,48 @@ export function App() {
     setActiveSpace("vault");
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    void readCareerLogReminder().then((state) => {
+      if (!cancelled) setReminderState(state);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [reminderReloadTick]);
+
+  const showCareerLogReminder =
+    reminderState !== null && shouldShowCareerLogReminder(reminderState);
+
+  const handleReminderLogWin = () => {
+    userActedRef.current = true;
+    if (reminderState) {
+      const next = applyReminderDismiss(reminderState);
+      setReminderState(next);
+      void writeCareerLogReminder(next);
+    }
+    setActiveSpace("vault");
+  };
+
+  const handleReminderSnooze = () => {
+    if (!reminderState) return;
+    const next = applyReminderSnooze(reminderState);
+    setReminderState(next);
+    void writeCareerLogReminder(next);
+  };
+
+  const handleReminderDismiss = () => {
+    if (!reminderState) return;
+    const next = applyReminderDismiss(reminderState);
+    setReminderState(next);
+    void writeCareerLogReminder(next);
+  };
+
   const handleSettingsSaved = useCallback(() => {
     refreshHealth();
     setHealthBannerDismissed(false);
     setJourneyRefreshToken((n) => n + 1);
+    setReminderReloadTick((n) => n + 1);
   }, [refreshHealth]);
 
   // Node-bearing statuses append to the nodeLog; generic ones only update the chip
@@ -1134,6 +1182,46 @@ export function App() {
 
       {/* 2. Main content */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 pt-5 pb-14">
+        {showCareerLogReminder && (
+          <aside
+            aria-label="Career Log reminder"
+            className="mb-5 px-4 py-3 rounded-md2 bg-accent-tint border border-accent/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[13px] font-semibold text-ink">
+                Time for a quick Career Log check-in
+              </p>
+              <p className="text-[13px] text-ink-2 leading-relaxed max-w-[65ch]">
+                Jot down a recent win while the metrics and project details are still fresh.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+              <button
+                type="button"
+                onClick={handleReminderLogWin}
+                className="btn btn-primary btn-sm min-h-9"
+              >
+                Log a win
+              </button>
+              <button
+                type="button"
+                onClick={handleReminderSnooze}
+                className="btn btn-secondary btn-sm min-h-9"
+              >
+                Snooze 2 weeks
+              </button>
+              <button
+                type="button"
+                onClick={handleReminderDismiss}
+                aria-label="Dismiss Career Log reminder"
+                className="btn btn-ghost btn-sm min-h-9 text-ink-2"
+              >
+                Dismiss
+              </button>
+            </div>
+          </aside>
+        )}
+
         {healthOk === false && !healthBannerDismissed && (
           <div
             role="status"
@@ -1441,7 +1529,10 @@ export function App() {
               <VaultView
                 initialDraftSkill={vaultDraftSkill}
                 onClearInitialDraftSkill={() => setVaultDraftSkill(null)}
-                onVaultChanged={() => setJourneyRefreshToken((n) => n + 1)}
+                onVaultChanged={() => {
+                  setJourneyRefreshToken((n) => n + 1);
+                  setReminderReloadTick((n) => n + 1);
+                }}
                 baseResumeText={result?.original_resume || resumeText}
               />
             </Suspense>

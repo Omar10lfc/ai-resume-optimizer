@@ -45,6 +45,12 @@ import type {
   RemotePreference,
 } from "../types";
 import {
+  readCareerLogReminder,
+  writeCareerLogReminder,
+  type CareerLogReminderState,
+  type ReminderCadence,
+} from "../lib/bragTimeline";
+import {
   MIN_PASSPHRASE_LENGTH,
   decryptWorkspaceBackup,
   encryptWorkspaceBackup,
@@ -169,8 +175,17 @@ const SettingsDialog: FC<{
   const [cantoMessage, setCantoMessage] = useState<string | null>(null);
   const [cantoError, setCantoError] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
+  const [reminderState, setReminderState] = useState<CareerLogReminderState>({
+    cadence: "off",
+    lastPromptedAt: null,
+    snoozedUntil: null,
+    lastLoggedAt: null,
+  });
+  const [reminderDirty, setReminderDirty] = useState(false);
 
   const baseId = useId();
+  const reminderSelectId = `${baseId}-career-log-reminder`;
+  const reminderHintId = `${baseId}-career-log-reminder-hint`;
   const cantoPassId = `${baseId}-canto-pass`;
   const cantoConfirmId = `${baseId}-canto-confirm`;
   const cantoUnlockId = `${baseId}-canto-unlock`;
@@ -203,6 +218,9 @@ const SettingsDialog: FC<{
       void fetchLicenseStatus(loaded).then((status) => {
         if (active && status) setLicenseStatus(status);
       });
+    });
+    void readCareerLogReminder().then((loadedReminder) => {
+      if (active) setReminderState(loadedReminder);
     });
     return () => {
       active = false;
@@ -344,6 +362,17 @@ const SettingsDialog: FC<{
       },
     };
     await saveSettings(payload);
+    if (reminderDirty) {
+      const latestReminder = await readCareerLogReminder();
+      await writeCareerLogReminder({
+        ...latestReminder,
+        cadence: reminderState.cadence,
+        snoozedUntil:
+          latestReminder.cadence === reminderState.cadence
+            ? latestReminder.snoozedUntil
+            : null,
+      });
+    }
     if (unmountedRef.current) return;
     setSavedSuccess(true);
     onSettingsSaved?.();
@@ -1109,6 +1138,39 @@ const SettingsDialog: FC<{
                 />
                 <p id="settings-company-blacklist-hint" className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
                   Comma-separated names saved in this browser or extension and sent to your configured Canto server during Step 1 checks.
+                </p>
+              </div>
+            </fieldset>
+
+            <fieldset className="pt-3 border-t border-line space-y-2">
+              <legend className="field-label">Career Log reminders</legend>
+              <div>
+                <label htmlFor={reminderSelectId} className="sr-only">
+                  Career Log reminder frequency
+                </label>
+                <select
+                  id={reminderSelectId}
+                  aria-describedby={reminderHintId}
+                  value={reminderState.cadence}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nextCadence: ReminderCadence =
+                      val === "monthly" || val === "quarterly" ? val : "off";
+                    setReminderDirty(true);
+                    setReminderState((prev) => ({
+                      ...prev,
+                      cadence: nextCadence,
+                      snoozedUntil: null,
+                    }));
+                  }}
+                  className="input input-sm"
+                >
+                  <option value="off">Off</option>
+                  <option value="monthly">Monthly (every 30 days)</option>
+                  <option value="quarterly">Quarterly (every 90 days)</option>
+                </select>
+                <p id={reminderHintId} className="text-xs text-ink-3 mt-1 max-w-[65ch] leading-relaxed">
+                  Shows a calm in-app reminder banner when it is time to log recent wins. Stored locally in your browser with zero extra permissions.
                 </p>
               </div>
             </fieldset>

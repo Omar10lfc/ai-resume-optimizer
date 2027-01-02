@@ -442,6 +442,29 @@ def _validate_skills_list(skills: list[str]) -> list[str]:
 _MAX_SQLITE_INT = (1 << 63) - 1
 
 
+def _validate_evidence_url(value: str | None) -> str:
+    if value is None:
+        return ""
+    trimmed = value.strip()
+    if not trimmed:
+        return ""
+    if len(trimmed) > 500:
+        raise ValueError("evidence_url must be 500 characters or fewer.")
+    if "\\" in trimmed or any(ch.isspace() or ord(ch) < 32 or (127 <= ord(ch) <= 159) for ch in trimmed):
+        raise ValueError("evidence_url must not contain whitespace, backslashes, or control characters.")
+    from urllib.parse import urlsplit
+    parts = urlsplit(trimmed)
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        raise ValueError("evidence_url must be a valid https:// URL.")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("evidence_url must not include embedded credentials.")
+    try:
+        _ = parts.port
+    except ValueError:
+        raise ValueError("evidence_url contains an invalid port.") from None
+    return trimmed
+
+
 class ProofItemCreateRequest(BaseModel):
     """Create a reusable Proof Vault story."""
 
@@ -449,6 +472,9 @@ class ProofItemCreateRequest(BaseModel):
     story: str
     skills: list[str] = Field(default_factory=list, max_length=20)
     story_lens: StoryLens = ""
+    happened_at: float | None = Field(default=None, gt=0)
+    project_tag: str = Field(default="", max_length=60)
+    evidence_url: str = Field(default="", max_length=500)
     source_app_id: int | None = Field(default=None, ge=1, le=_MAX_SQLITE_INT)
 
     @field_validator("title")
@@ -466,6 +492,16 @@ class ProofItemCreateRequest(BaseModel):
     def _validate_skills(cls, skills: list[str]) -> list[str]:
         return _validate_skills_list(skills)
 
+    @field_validator("project_tag")
+    @classmethod
+    def _validate_project_tag(cls, value: str) -> str:
+        return value.strip()[:60]
+
+    @field_validator("evidence_url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        return _validate_evidence_url(value)
+
 
 class ProofItemUpdateRequest(BaseModel):
     """Partially update an existing Proof Vault story."""
@@ -474,6 +510,9 @@ class ProofItemUpdateRequest(BaseModel):
     story: str | None = None
     skills: list[str] | None = Field(default=None, max_length=20)
     story_lens: StoryLens | None = None
+    happened_at: float | None = Field(default=None, gt=0)
+    project_tag: str | None = Field(default=None, max_length=60)
+    evidence_url: str | None = Field(default=None, max_length=500)
     source_app_id: int | None = Field(default=None, ge=1, le=_MAX_SQLITE_INT)
 
     @field_validator("title")
@@ -497,6 +536,20 @@ class ProofItemUpdateRequest(BaseModel):
             return None
         return _validate_skills_list(skills)
 
+    @field_validator("project_tag")
+    @classmethod
+    def _validate_project_tag(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()[:60]
+
+    @field_validator("evidence_url")
+    @classmethod
+    def _validate_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_evidence_url(value)
+
 
 class ProofItemResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -506,6 +559,9 @@ class ProofItemResponse(BaseModel):
     story: str
     skills: list[str] = Field(default_factory=list)
     story_lens: StoryLens = ""
+    happened_at: float | None = None
+    project_tag: str = ""
+    evidence_url: str = ""
     source_app_id: int | None = None
     created_at: float
     updated_at: float

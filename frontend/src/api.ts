@@ -1139,6 +1139,9 @@ export async function createVaultItem(payload: {
   story: string;
   skills: string[];
   story_lens?: StoryLens;
+  happened_at?: number | null;
+  project_tag?: string;
+  evidence_url?: string;
   source_app_id?: number | null;
 }): Promise<ProofItem> {
   const { baseUrl } = await getRequestConfig();
@@ -1158,7 +1161,16 @@ export async function createVaultItem(payload: {
 /** Partially update an existing Proof Vault story. */
 export async function updateVaultItem(
   id: number,
-  patch: Partial<{ title: string; story: string; skills: string[]; story_lens: StoryLens; source_app_id: number | null }>,
+  patch: Partial<{
+    title: string;
+    story: string;
+    skills: string[];
+    story_lens: StoryLens;
+    happened_at: number | null;
+    project_tag: string;
+    evidence_url: string;
+    source_app_id: number | null;
+  }>,
 ): Promise<ProofItem> {
   assertPositiveId(id, "Proof item");
   const { baseUrl } = await getRequestConfig();

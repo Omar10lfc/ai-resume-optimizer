@@ -96,6 +96,40 @@ MAX_DEBRIEF_RAW_THOUGHTS = 6000
 MAX_DEBRIEF_ROUND_LEN = 80
 MAX_DEBRIEF_INTERVIEWERS_LEN = 200
 MAX_DEBRIEF_NEXT_STEP_LEN = 600
+MAX_PROOF_PROJECT_TAG_LEN = 60
+MAX_PROOF_EVIDENCE_URL_LEN = 500
+
+
+def _validate_evidence_url(raw: object) -> str:
+    if raw is None:
+        return ""
+    trimmed = str(raw).strip()
+    if not trimmed:
+        return ""
+    if len(trimmed) > MAX_PROOF_EVIDENCE_URL_LEN:
+        raise ValueError(
+            f"evidence_url must be {MAX_PROOF_EVIDENCE_URL_LEN} characters or fewer."
+        )
+    if "\\" in trimmed or any(ch.isspace() or ord(ch) < 32 or (127 <= ord(ch) <= 159) for ch in trimmed):
+        raise ValueError("evidence_url must not contain whitespace, backslashes, or control characters.")
+    from urllib.parse import urlsplit
+    parts = urlsplit(trimmed)
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        raise ValueError("evidence_url must be a valid https:// URL.")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("evidence_url must not include embedded credentials.")
+    try:
+        _ = parts.port
+    except ValueError:
+        raise ValueError("evidence_url contains an invalid port.") from None
+    return trimmed
+
+
+def _sanitize_evidence_url(raw: object) -> str:
+    try:
+        return _validate_evidence_url(raw)
+    except ValueError:
+        return ""
 
 _APPLICATION_SUMMARY_SELECT = """
     SELECT a.id, a.title, a.status, a.note, a.company_values, a.applied_at,
@@ -146,6 +180,9 @@ CREATE TABLE IF NOT EXISTS proof_items (
     story         TEXT NOT NULL,
     skills_json   TEXT NOT NULL DEFAULT '[]',
     story_lens    TEXT NOT NULL DEFAULT '',
+    happened_at   REAL,
+    project_tag   TEXT NOT NULL DEFAULT '',
+    evidence_url  TEXT NOT NULL DEFAULT '',
     source_app_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
     created_at    REAL NOT NULL,
     updated_at    REAL NOT NULL
@@ -250,16 +287,23 @@ def _migrate_applications(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_profile_schema(conn: sqlite3.Connection) -> None:
-    """Idempotently upgrade legacy profile databases to schema v4."""
+    """Idempotently upgrade legacy profile databases to schema v5."""
     _migrate_applications(conn)
     proof_columns = {row[1] for row in conn.execute("PRAGMA table_info(proof_items)")}
-    if "story_lens" not in proof_columns:
-        try:
-            conn.execute(
-                "ALTER TABLE proof_items ADD COLUMN story_lens TEXT NOT NULL DEFAULT ''"
-            )
-        except sqlite3.Error:
-            pass
+    for col_name, col_def in (
+        ("story_lens", "TEXT NOT NULL DEFAULT ''"),
+        ("happened_at", "REAL"),
+        ("project_tag", "TEXT NOT NULL DEFAULT ''"),
+        ("evidence_url", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col_name not in proof_columns:
+            try:
+                conn.execute(
+                    f"ALTER TABLE proof_items ADD COLUMN {col_name} {col_def}"
+                )
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS interview_debriefs (
@@ -337,12 +381,16 @@ def _parse_skills_json(raw) -> list[str]:
 
 def _proof_row_to_dict(row: sqlite3.Row) -> dict:
     """Project a ``proof_items`` row to its public dict representation."""
+    keys = row.keys()
     return {
         "id": int(row["id"]),
         "title": str(row["title"]),
         "story": str(row["story"]),
         "skills": _parse_skills_json(row["skills_json"]),
-        "story_lens": str(row["story_lens"] or "") if "story_lens" in row.keys() else "",
+        "story_lens": str(row["story_lens"] or "") if "story_lens" in keys else "",
+        "happened_at": _positive_float(row["happened_at"]) if "happened_at" in keys else None,
+        "project_tag": str(row["project_tag"] or "") if "project_tag" in keys else "",
+        "evidence_url": _sanitize_evidence_url(row["evidence_url"]) if "evidence_url" in keys else "",
         "source_app_id": row["source_app_id"],
         "created_at": float(row["created_at"]),
         "updated_at": float(row["updated_at"]),
@@ -591,7 +639,7 @@ class WorkspaceStore:
         return connect_sqlite(
             self._profile_db_path(),
             _PROFILE_SCHEMA.split(";"),
-            schema_version=4,
+            schema_version=5,
             migrate_fn=_migrate_profile_schema,
             foreign_keys=True,
         )
@@ -1578,6 +1626,7 @@ class WorkspaceStore:
                     for it in items
                     if q_norm in it["title"].lower()
                     or q_norm in it["story"].lower()
+                    or q_norm in it["project_tag"].lower()
                     or any(q_norm in s.lower() for s in it["skills"])
                 ]
             return items
@@ -1627,6 +1676,9 @@ class WorkspaceStore:
         skills: list[str],
         *,
         story_lens: str = "",
+        happened_at: float | None = None,
+        project_tag: str = "",
+        evidence_url: str = "",
         source_app_id: int | None = None,
     ) -> dict:
         """Create a Proof Vault item, deduping exact stripped ``(title, story)`` pairs."""
@@ -1641,6 +1693,9 @@ class WorkspaceStore:
         clean_lens = (story_lens or "").strip().lower()
         if clean_lens not in ALLOWED_STORY_LENSES:
             raise ValueError(f"Unsupported story_lens: {story_lens}")
+        clean_happened = _positive_float(happened_at)
+        clean_tag = str(project_tag or "").strip()[:MAX_PROOF_PROJECT_TAG_LEN]
+        clean_url = _validate_evidence_url(evidence_url)
         clean_skills = _normalize_skills(skills)
         now = time.time()
         with self._profile_write_tx() as conn:
@@ -1657,13 +1712,16 @@ class WorkspaceStore:
                 return _proof_row_to_dict(existing)
             cur = conn.execute(
                 "INSERT INTO proof_items(title, story, skills_json, story_lens,"
-                " source_app_id, created_at, updated_at)"
-                " VALUES(?,?,?,?,?,?,?)",
+                " happened_at, project_tag, evidence_url, source_app_id, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
                     clean_title,
                     clean_story,
                     json.dumps(clean_skills, ensure_ascii=False),
                     clean_lens,
+                    clean_happened,
+                    clean_tag,
+                    clean_url,
                     source_app_id,
                     now,
                     now,
@@ -1682,6 +1740,10 @@ class WorkspaceStore:
         story: str | None = None,
         skills: list[str] | None = None,
         story_lens: str | None = None,
+        happened_at: float | None = None,
+        clear_happened_at: bool = False,
+        project_tag: str | None = None,
+        evidence_url: str | None = None,
         source_app_id: int | None = None,
     ) -> dict | None:
         """Partially update a Proof Vault item; returns ``None`` if not found."""
@@ -1700,6 +1762,14 @@ class WorkspaceStore:
             clean_lens = story_lens.strip().lower()
             if clean_lens not in ALLOWED_STORY_LENSES:
                 raise ValueError(f"Unsupported story_lens: {story_lens}")
+        clean_tag: str | None = (
+            str(project_tag).strip()[:MAX_PROOF_PROJECT_TAG_LEN]
+            if project_tag is not None
+            else None
+        )
+        clean_url: str | None = (
+            _validate_evidence_url(evidence_url) if evidence_url is not None else None
+        )
         clean_skills = _normalize_skills(skills) if skills is not None else None
         if not self._is_profile_enabled():
             return None
@@ -1728,6 +1798,17 @@ class WorkspaceStore:
             if clean_lens is not None:
                 sets.append("story_lens = ?")
                 params.append(clean_lens)
+            if clear_happened_at:
+                sets.append("happened_at = NULL")
+            elif happened_at is not None:
+                sets.append("happened_at = ?")
+                params.append(_positive_float(happened_at))
+            if clean_tag is not None:
+                sets.append("project_tag = ?")
+                params.append(clean_tag)
+            if clean_url is not None:
+                sets.append("evidence_url = ?")
+                params.append(clean_url)
             if source_app_id is not None:
                 sets.append("source_app_id = ?")
                 params.append(source_app_id)
@@ -2280,12 +2361,16 @@ class WorkspaceStore:
         for row in proof_rows:
             skills_raw = _decode_json(row["skills_json"])
             skills = [str(s).strip()[:120] for s in skills_raw if str(s).strip()][:20] if isinstance(skills_raw, list) else []
+            keys = row.keys()
             proof_items.append({
                 "id": int(row["id"]),
                 "title": str(row["title"] or "")[:120],
                 "story": str(row["story"] or "")[:4000],
                 "skills": skills,
                 "story_lens": str(row["story_lens"] or ""),
+                "happened_at": _positive_float(row["happened_at"]) if "happened_at" in keys else None,
+                "project_tag": str(row["project_tag"] or "")[:MAX_PROOF_PROJECT_TAG_LEN] if "project_tag" in keys else "",
+                "evidence_url": _sanitize_evidence_url(row["evidence_url"]) if "evidence_url" in keys else "",
                 "source_app_id": int(row["source_app_id"]) if row["source_app_id"] is not None else None,
                 "created_at": _finite_float(row["created_at"]),
                 "updated_at": _finite_float(row["updated_at"]),
@@ -2442,13 +2527,17 @@ class WorkspaceStore:
                     if isinstance(old_src, int) and not isinstance(old_src, bool)
                     else None
                 )
+                p_happened = _positive_float(raw_proof.get("happened_at"))
+                p_tag = str(raw_proof.get("project_tag") or "").strip()[:MAX_PROOF_PROJECT_TAG_LEN]
+                p_url = _sanitize_evidence_url(raw_proof.get("evidence_url"))
                 p_created = _finite_float(raw_proof.get("created_at"), now)
                 p_updated = _finite_float(raw_proof.get("updated_at"), p_created)
                 cur = conn.execute(
                     "INSERT INTO proof_items("
-                    " title, story, skills_json, story_lens, source_app_id, created_at, updated_at"
-                    ") VALUES(?,?,?,?,?,?,?)",
-                    (title, story, json.dumps(skills), lens, mapped_src, p_created, p_updated),
+                    " title, story, skills_json, story_lens, happened_at, project_tag, evidence_url,"
+                    " source_app_id, created_at, updated_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (title, story, json.dumps(skills), lens, p_happened, p_tag, p_url, mapped_src, p_created, p_updated),
                 )
                 new_proof_id = int(cur.lastrowid)
                 if isinstance(old_proof_id, int) and not isinstance(old_proof_id, bool) and old_proof_id > 0:

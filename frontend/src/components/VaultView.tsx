@@ -3,6 +3,19 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { Tabs } from "@base-ui/react/tabs";
 import { CaretRight, MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/react";
 import { createVaultItem, deleteVaultItem, fetchVaultItems, updateVaultItem } from "../api";
+import {
+  MAX_EVIDENCE_URL_LEN,
+  MAX_PROJECT_TAG_LEN,
+  applyReminderActivity,
+  epochToIsoDate,
+  formatUtcDateLabel,
+  groupItemsByQuarterMonth,
+  isoDateToEpoch,
+  readCareerLogReminder,
+  todayIsoDate,
+  validateEvidenceUrl,
+  writeCareerLogReminder,
+} from "../lib/bragTimeline";
 import { formatInt, formatTimestamp, isValidTimestamp, plural } from "../lib/format";
 import { dedupeSkillsList } from "../lib/gaps";
 import type { ProofItem, StoryLens } from "../types";
@@ -24,6 +37,9 @@ interface StoryPayload {
   story: string;
   skills: string[];
   story_lens: StoryLens;
+  happened_at?: number | null;
+  project_tag?: string;
+  evidence_url?: string;
 }
 
 interface VaultStoryFormProps {
@@ -32,6 +48,9 @@ interface VaultStoryFormProps {
   initialStory?: string;
   initialSkillsText?: string;
   initialStoryLens?: StoryLens;
+  initialHappenedAt?: number | null;
+  initialProjectTag?: string;
+  initialEvidenceUrl?: string;
   draftSkillBadge?: string;
   titleInputRef?: RefObject<HTMLInputElement | null>;
   onDirtyChange?: (dirty: boolean) => void;
@@ -51,6 +70,7 @@ type LensFilter = "all" | Exclude<StoryLens, "">;
 
 const LENS_FILTER_TABS: ReadonlyArray<{ id: LensFilter; label: string }> = [
   { id: "all", label: "All lenses" },
+  { id: "brag", label: "Career log" },
   { id: "success", label: "Success" },
   { id: "failure", label: "Failure" },
   { id: "leadership", label: "Leadership" },
@@ -58,10 +78,13 @@ const LENS_FILTER_TABS: ReadonlyArray<{ id: LensFilter; label: string }> = [
 
 const STORY_LENS_OPTIONS: ReadonlyArray<{ id: StoryLens; label: string }> = [
   { id: "", label: "General" },
+  { id: "brag", label: "Career log" },
   { id: "success", label: "Success" },
   { id: "failure", label: "Failure" },
   { id: "leadership", label: "Leadership" },
 ];
+
+type VaultDisplayMode = "cards" | "timeline";
 
 const STORY_LENS_LABELS: Record<Exclude<StoryLens, "">, string> = {
   success: "Success",
@@ -157,6 +180,9 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   initialStory = "",
   initialSkillsText = "",
   initialStoryLens = "",
+  initialHappenedAt = null,
+  initialProjectTag = "",
+  initialEvidenceUrl = "",
   draftSkillBadge = "",
   titleInputRef,
   onDirtyChange,
@@ -164,21 +190,32 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
   onSubmit,
 }) => {
   const baseId = useId();
+  const titleId = `${baseId}-title`;
+  const storyId = `${baseId}-story`;
+  const skillsId = `${baseId}-skills`;
+  const dateId = `${baseId}-date`;
+  const tagId = `${baseId}-project-tag`;
+  const urlId = `${baseId}-evidence-url`;
+  const initialDateStr = epochToIsoDate(initialHappenedAt);
   const fallbackTitleRef = useRef<HTMLInputElement>(null);
   const titleRef = titleInputRef ?? fallbackTitleRef;
   const storyRef = useRef<HTMLTextAreaElement>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
 
   const [title, setTitle] = useState(initialTitle);
   const [story, setStory] = useState(initialStory);
   const [skillsText, setSkillsText] = useState(initialSkillsText);
   const [storyLens, setStoryLens] = useState<StoryLens>(initialStoryLens);
+  const [happenedDate, setHappenedDate] = useState(initialDateStr);
+  const [projectTag, setProjectTag] = useState(initialProjectTag);
+  const [evidenceUrl, setEvidenceUrl] = useState(initialEvidenceUrl);
   const [promptsOpen, setPromptsOpen] = useState(false);
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>(
     () => parsePromptLinesFromStory(initialStory).values,
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [invalidField, setInvalidField] = useState<"title" | "story" | null>(null);
+  const [invalidField, setInvalidField] = useState<"title" | "story" | "evidence_url" | null>(null);
 
   const rawSkillEntries = skillsText.split(",").map((entry) => entry.trim()).filter(Boolean);
   const uniqueSkillCount = new Set(rawSkillEntries.map((s) => s.slice(0, TITLE_MAX).toLowerCase())).size;
@@ -189,6 +226,9 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
       story !== initialStory ||
       skillsText !== initialSkillsText ||
       storyLens !== initialStoryLens ||
+      happenedDate !== initialDateStr ||
+      projectTag !== initialProjectTag ||
+      evidenceUrl !== initialEvidenceUrl ||
       filledPromptCount > 0,
   );
 
@@ -196,7 +236,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
-  const clearFieldError = (field: "title" | "story") => {
+  const clearFieldError = (field: "title" | "story" | "evidence_url") => {
     if (invalidField === field) {
       setInvalidField(null);
       setError(null);
@@ -239,12 +279,27 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
       storyRef.current?.focus();
       return;
     }
+    const urlCheck = validateEvidenceUrl(evidenceUrl);
+    if (!urlCheck.ok) {
+      setError(urlCheck.error);
+      setInvalidField("evidence_url");
+      urlRef.current?.focus();
+      return;
+    }
 
     setError(null);
     setInvalidField(null);
     setSaving(true);
     try {
-      await onSubmit({ title: cleanTitle, story: cleanStory, skills: parsedSkills, story_lens: storyLens });
+      await onSubmit({
+        title: cleanTitle,
+        story: cleanStory,
+        skills: parsedSkills,
+        story_lens: storyLens,
+        happened_at: happenedDate ? isoDateToEpoch(happenedDate) : null,
+        project_tag: projectTag.trim().slice(0, MAX_PROJECT_TAG_LEN),
+        evidence_url: urlCheck.url,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save this story.");
       setSaving(false);
@@ -268,14 +323,14 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
 
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
-          <label htmlFor={`${baseId}-title`} className="field-label mb-0">Title</label>
+          <label htmlFor={titleId} className="field-label mb-0">Title</label>
           <span id={`${baseId}-title-count`} className="text-[13px] text-ink-3 tabular-nums">
             {formatInt(title.length)} / {formatInt(TITLE_MAX)}
           </span>
         </div>
         <input
           ref={titleRef}
-          id={`${baseId}-title`}
+          id={titleId}
           name="title"
           type="text"
           required
@@ -295,7 +350,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
 
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
-          <label htmlFor={`${baseId}-story`} className="field-label mb-0">
+          <label htmlFor={storyId} className="field-label mb-0">
             Story (what you built and measured)
           </label>
           <span id={`${baseId}-story-count`} className="text-[13px] text-ink-3 tabular-nums">
@@ -304,7 +359,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
         </div>
         <textarea
           ref={storyRef}
-          id={`${baseId}-story`}
+          id={storyId}
           name="story"
           required
           maxLength={STORY_MAX}
@@ -398,9 +453,55 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
         </CantoCollapsiblePanel>
       </Collapsible.Root>
 
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="space-y-1">
+          <label htmlFor={dateId} className="field-label mb-0">Date (optional)</label>
+          <input
+            id={dateId}
+            type="date"
+            disabled={saving}
+            value={happenedDate}
+            onChange={(e) => setHappenedDate(e.target.value)}
+            className="input tabular-nums"
+          />
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={tagId} className="field-label mb-0">Project tag (optional)</label>
+          <input
+            id={tagId}
+            type="text"
+            maxLength={MAX_PROJECT_TAG_LEN}
+            disabled={saving}
+            value={projectTag}
+            onChange={(e) => setProjectTag(e.target.value)}
+            placeholder="e.g., Checkout API"
+            className="input"
+          />
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={urlId} className="field-label mb-0">Evidence link (HTTPS)</label>
+          <input
+            ref={urlRef}
+            id={urlId}
+            type="url"
+            maxLength={MAX_EVIDENCE_URL_LEN}
+            disabled={saving}
+            value={evidenceUrl}
+            aria-invalid={invalidField === "evidence_url" || undefined}
+            aria-describedby={invalidField === "evidence_url" && error ? `${baseId}-error` : undefined}
+            onChange={(e) => {
+              setEvidenceUrl(e.target.value);
+              clearFieldError("evidence_url");
+            }}
+            placeholder="https://github.com/..."
+            className="input"
+          />
+        </div>
+      </div>
+
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
-          <label htmlFor={`${baseId}-skills`} className="field-label mb-0">
+          <label htmlFor={skillsId} className="field-label mb-0">
             Skills and tools (comma-separated)
           </label>
           <span className="text-[13px] text-ink-3 tabular-nums">
@@ -408,7 +509,7 @@ const VaultStoryForm: FC<VaultStoryFormProps> = ({
           </span>
         </div>
         <input
-          id={`${baseId}-skills`}
+          id={skillsId}
           name="skills"
           type="text"
           disabled={saving}
@@ -479,8 +580,24 @@ export const VaultView: FC<VaultViewProps> = ({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
   const [selectedLens, setSelectedLens] = useState<LensFilter>("all");
+  const [displayMode, setDisplayMode] = useState<VaultDisplayMode>("cards");
   const [hasFiltered, setHasFiltered] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+
+  const [quickTitle, setQuickTitle] = useState("");
+  const [quickImpact, setQuickImpact] = useState("");
+  const [quickTag, setQuickTag] = useState("");
+  const [quickDate, setQuickDate] = useState(() => todayIsoDate());
+  const [quickUrl, setQuickUrl] = useState("");
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickStatus, setQuickStatus] = useState<string | null>(null);
+
+  const quickTitleId = `${searchId}-quick-title`;
+  const quickImpactId = `${searchId}-quick-impact`;
+  const quickTagId = `${searchId}-quick-tag`;
+  const quickDateId = `${searchId}-quick-date`;
+  const quickUrlId = `${searchId}-quick-url`;
 
   const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
   const [deletingIds, setDeletingIds] = useState<ReadonlySet<number>>(() => new Set());
@@ -659,6 +776,67 @@ export const VaultView: FC<VaultViewProps> = ({
     setArmedDeleteId(null);
   };
 
+  const handleQuickLogSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (quickSaving) return;
+    setQuickError(null);
+    setQuickStatus(null);
+    const cleanTitle = quickTitle.trim().slice(0, TITLE_MAX);
+    if (!cleanTitle) {
+      setQuickError("Add one line describing what you shipped or improved.");
+      return;
+    }
+    const urlCheck = validateEvidenceUrl(quickUrl);
+    if (!urlCheck.ok) {
+      setQuickError(urlCheck.error);
+      return;
+    }
+    const cleanImpact = quickImpact.trim().slice(0, STORY_MAX);
+    const cleanStory = cleanImpact || cleanTitle;
+    const cleanTag = quickTag.trim().slice(0, MAX_PROJECT_TAG_LEN);
+    const happenedAt = quickDate ? isoDateToEpoch(quickDate) : null;
+
+    setQuickSaving(true);
+    try {
+      const created = await createVaultItem({
+        title: cleanTitle,
+        story: cleanStory,
+        skills: [],
+        story_lens: "brag",
+        happened_at: happenedAt,
+        project_tag: cleanTag,
+        evidence_url: urlCheck.url,
+      });
+      if (unmountedRef.current) return;
+      setListState((prev) => {
+        const nextItems = [created, ...prev.items.filter((it) => it.id !== created.id)];
+        const nextAllItems = [created, ...prev.allItems.filter((it) => it.id !== created.id)];
+        return {
+          ...prev,
+          items: nextItems,
+          allItems: nextAllItems,
+          allSkills: collectVaultSkills(nextItems, prev.allSkills),
+          error: null,
+        };
+      });
+      setQuickTitle("");
+      setQuickImpact("");
+      setQuickTag("");
+      setQuickDate(todayIsoDate());
+      setQuickUrl("");
+      setQuickStatus("Saved to Career Log.");
+      void readCareerLogReminder()
+        .then((cur) => writeCareerLogReminder(applyReminderActivity(cur)))
+        .finally(() => onVaultChanged?.());
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setQuickError(err instanceof Error ? err.message : "Could not save this Career Log entry.");
+      }
+    } finally {
+      if (!unmountedRef.current) setQuickSaving(false);
+    }
+  };
+
   const handleCreateStory = async (payload: StoryPayload) => {
     const hadFetchError = listState.error !== null;
     isCreatingRef.current = true;
@@ -699,7 +877,9 @@ export const VaultView: FC<VaultViewProps> = ({
     setComposerDirty(false);
     setDraftNotice("");
     clearInitialDraft();
-    onVaultChanged?.();
+    void readCareerLogReminder()
+      .then((cur) => writeCareerLogReminder(applyReminderActivity(cur)))
+      .finally(() => onVaultChanged?.());
   };
 
   const handleUpdateStory = async (itemId: number, payload: StoryPayload) => {
@@ -813,6 +993,117 @@ export const VaultView: FC<VaultViewProps> = ({
           </div>
         </div>
 
+        <form
+          onSubmit={(e) => void handleQuickLogSubmit(e)}
+          noValidate
+          aria-label="Quick career log"
+          className="panel p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-[13px] font-semibold text-ink">Quick career log</h2>
+            <span className="text-[13px] text-ink-3">
+              Capture a win in 30 seconds while details are fresh.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label htmlFor={quickTitleId} className="block text-[13px] font-medium text-ink-2">
+                What did you ship or improve?
+              </label>
+              <input
+                id={quickTitleId}
+                type="text"
+                maxLength={TITLE_MAX}
+                disabled={quickSaving}
+                value={quickTitle}
+                onChange={(e) => {
+                  setQuickTitle(e.target.value);
+                  if (quickError) setQuickError(null);
+                  if (quickStatus) setQuickStatus(null);
+                }}
+                placeholder="e.g., Shipped batched webhook retries"
+                className="input"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={quickImpactId} className="block text-[13px] font-medium text-ink-2">
+                Impact or metric (optional)
+              </label>
+              <input
+                id={quickImpactId}
+                type="text"
+                maxLength={400}
+                disabled={quickSaving}
+                value={quickImpact}
+                onChange={(e) => setQuickImpact(e.target.value)}
+                placeholder="e.g., Cut retry queue lag 62% at peak"
+                className="input"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_10.5rem_1.2fr_auto] gap-2.5 items-end">
+            <div className="space-y-1">
+              <label htmlFor={quickTagId} className="block text-[13px] font-medium text-ink-2">
+                Project tag
+              </label>
+              <input
+                id={quickTagId}
+                type="text"
+                maxLength={MAX_PROJECT_TAG_LEN}
+                disabled={quickSaving}
+                value={quickTag}
+                onChange={(e) => setQuickTag(e.target.value)}
+                placeholder="e.g., Platform Core"
+                className="input"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={quickDateId} className="block text-[13px] font-medium text-ink-2">
+                Date
+              </label>
+              <input
+                id={quickDateId}
+                type="date"
+                disabled={quickSaving}
+                value={quickDate}
+                onChange={(e) => setQuickDate(e.target.value)}
+                className="input tabular-nums"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={quickUrlId} className="block text-[13px] font-medium text-ink-2">
+                HTTPS link (optional)
+              </label>
+              <input
+                id={quickUrlId}
+                type="url"
+                maxLength={MAX_EVIDENCE_URL_LEN}
+                disabled={quickSaving}
+                value={quickUrl}
+                onChange={(e) => {
+                  setQuickUrl(e.target.value);
+                  if (quickError) setQuickError(null);
+                }}
+                placeholder="https://github.com/..."
+                className="input"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={quickSaving}
+              className="btn btn-primary min-h-10 shrink-0"
+            >
+              {quickSaving ? "Saving..." : "Log win"}
+            </button>
+          </div>
+          {quickError && <InlineAlert message={quickError} />}
+          {quickStatus && (
+            <p role="status" aria-live="polite" className="text-[13px] font-medium text-ok">
+              {quickStatus}
+            </p>
+          )}
+        </form>
+
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div role="search" className="relative flex-1 max-w-md flex items-center">
             <label htmlFor={searchId} className="sr-only">
@@ -845,12 +1136,45 @@ export const VaultView: FC<VaultViewProps> = ({
             )}
           </div>
 
-          {!isInitialLoad && (visibleItems.length > 0 || hasActiveFilter) && (
-            <p className="text-[13px] text-ink-3 tabular-nums">
-              {plural(visibleItems.length, "story", "stories")}
-              {isLoading ? " (updating...)" : ""}
-            </p>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Proof Vault display mode"
+              className="inline-flex items-center p-0.5 rounded-full border border-line bg-inset"
+            >
+              <button
+                type="button"
+                aria-pressed={displayMode === "cards"}
+                onClick={() => setDisplayMode("cards")}
+                className={`min-h-9 px-3 rounded-full text-[13px] font-medium cursor-pointer ${
+                  displayMode === "cards"
+                    ? "bg-surface text-ink shadow-xs"
+                    : "text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                }`}
+              >
+                Cards
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "timeline"}
+                onClick={() => setDisplayMode("timeline")}
+                className={`min-h-9 px-3 rounded-full text-[13px] font-medium cursor-pointer ${
+                  displayMode === "timeline"
+                    ? "bg-surface text-ink shadow-xs"
+                    : "text-ink-2 [@media(hover:hover)_and_(pointer:fine)]:hover:text-ink"
+                }`}
+              >
+                Timeline
+              </button>
+            </div>
+
+            {!isInitialLoad && (visibleItems.length > 0 || hasActiveFilter) && (
+              <p className="text-[13px] text-ink-3 tabular-nums">
+                {plural(visibleItems.length, "story", "stories")}
+                {isLoading ? " (updating...)" : ""}
+              </p>
+            )}
+          </div>
         </div>
 
         {!isInitialLoad && (listState.items.length > 0 || selectedLens !== "all") && (
@@ -1035,6 +1359,96 @@ export const VaultView: FC<VaultViewProps> = ({
             </button>
           </div>
         )
+      ) : visibleItems.length > 0 && displayMode === "timeline" ? (
+        <div
+          id={`${searchId}-vault-panel`}
+          role="tabpanel"
+          aria-labelledby={`${searchId}-lens-${selectedLens}`}
+          className="space-y-6"
+          aria-busy={isLoading}
+        >
+          {groupItemsByQuarterMonth(visibleItems).map((quarter) => (
+            <section key={quarter.key} className="space-y-3" aria-label={quarter.label}>
+              <h2 className="font-serif text-[18px] font-semibold text-ink border-b border-line pb-1.5">
+                {quarter.label}
+              </h2>
+              <div className="space-y-4">
+                {quarter.months.map((month) => (
+                  <div key={month.key} className="space-y-2.5">
+                    <h3 className="text-[13px] font-semibold text-ink-2">{month.label}</h3>
+                    <ul className="border-l-2 border-line pl-4 space-y-3">
+                      {month.items.map((item) => {
+                        const dateLabel = isValidTimestamp(item.happened_at)
+                          ? formatUtcDateLabel(item.happened_at)
+                          : isValidTimestamp(item.created_at)
+                            ? formatUtcDateLabel(item.created_at)
+                            : "";
+                        const urlCheck = validateEvidenceUrl(item.evidence_url);
+                        const safeUrl = urlCheck.ok ? urlCheck.url : "";
+                        return (
+                          <li key={item.id} className="panel p-4 space-y-2">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <h4 className="font-serif text-[16px] font-semibold text-ink [overflow-wrap:anywhere]">
+                                {item.title}
+                              </h4>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {item.project_tag && (
+                                  <span className="px-2 py-0.5 rounded-sm2 bg-accent-tint border border-accent/25 text-[13px] font-medium text-accent">
+                                    {item.project_tag}
+                                  </span>
+                                )}
+                                {item.story_lens && (
+                                  <span className="px-2 py-0.5 rounded-sm2 bg-gold-tint border border-gold/25 text-[13px] font-medium text-gold">
+                                    {STORY_LENS_LABELS[item.story_lens]}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <p className="max-w-[65ch] text-[14px] leading-relaxed text-ink-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                              {item.story}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[13px]">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-3 tabular-nums">
+                                {dateLabel && <span>{dateLabel}</span>}
+                                {safeUrl && (
+                                  <a
+                                    href={safeUrl}
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    className="text-accent underline underline-offset-2 font-medium"
+                                  >
+                                    Evidence link
+                                    <span className="sr-only"> (opens in a new tab)</span>
+                                  </a>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDisplayMode("cards");
+                                  pendingFocusRef.current = { kind: "edit-title" };
+                                  setEditingId(item.id);
+                                  setComposerOpen(false);
+                                  clearInitialDraft();
+                                  setArmedDeleteId(null);
+                                }}
+                                aria-label={`Edit ${item.title}`}
+                                className="btn btn-secondary btn-sm min-h-9"
+                              >
+                                <NotePencil weight="regular" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
       ) : visibleItems.length > 0 ? (
         <div
           id={`${searchId}-vault-panel`}
@@ -1063,6 +1477,9 @@ export const VaultView: FC<VaultViewProps> = ({
                       initialStory={item.story}
                       initialSkillsText={skills.join(", ")}
                       initialStoryLens={item.story_lens ?? ""}
+                      initialHappenedAt={item.happened_at ?? null}
+                      initialProjectTag={item.project_tag ?? ""}
+                      initialEvidenceUrl={item.evidence_url ?? ""}
                       titleInputRef={editTitleRef}
                       onCancel={() => {
                         pendingFocusRef.current = { kind: "edit-trigger", id: item.id };
@@ -1077,11 +1494,18 @@ export const VaultView: FC<VaultViewProps> = ({
                           <h2 className="font-serif text-[18px] font-semibold text-ink leading-snug [overflow-wrap:anywhere]">
                             {item.title}
                           </h2>
-                          {item.story_lens && (
-                            <span className="px-2 py-0.5 rounded-sm2 bg-gold-tint border border-gold/25 text-[13px] font-medium text-gold shrink-0">
-                              {STORY_LENS_LABELS[item.story_lens]}
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {item.project_tag && (
+                              <span className="px-2 py-0.5 rounded-sm2 bg-accent-tint border border-accent/25 text-[13px] font-medium text-accent">
+                                {item.project_tag}
+                              </span>
+                            )}
+                            {item.story_lens && (
+                              <span className="px-2 py-0.5 rounded-sm2 bg-gold-tint border border-gold/25 text-[13px] font-medium text-gold">
+                                {STORY_LENS_LABELS[item.story_lens]}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <p className="max-w-[65ch] text-[15px] leading-relaxed text-ink-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
                           {item.story}
@@ -1106,9 +1530,27 @@ export const VaultView: FC<VaultViewProps> = ({
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                        <span className="text-[13px] text-ink-3 tabular-nums">
-                          {updatedLabel ? `Updated ${updatedLabel}` : ""}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-3 tabular-nums">
+                          {isValidTimestamp(item.happened_at) && (
+                            <span>{formatUtcDateLabel(item.happened_at)}</span>
+                          )}
+                          {updatedLabel && <span>Updated {updatedLabel}</span>}
+                          {(() => {
+                            const checked = validateEvidenceUrl(item.evidence_url);
+                            if (!checked.ok || !checked.url) return null;
+                            return (
+                              <a
+                                href={checked.url}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="text-accent underline underline-offset-2 font-medium"
+                              >
+                                Evidence link
+                                <span className="sr-only"> (opens in a new tab)</span>
+                              </a>
+                            );
+                          })()}
+                        </div>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <button

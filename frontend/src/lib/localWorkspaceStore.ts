@@ -1,5 +1,6 @@
 import { isExtension } from "./storage.ts";
 import { sha256Hex } from "./licenseCache.ts";
+import { MAX_PROJECT_TAG_LEN, validateEvidenceUrl } from "./bragTimeline.ts";
 import { computeInsightsAnalytics } from "./insightsAnalytics.ts";
 import type {
   ApplicationDetail,
@@ -1127,7 +1128,7 @@ export async function listLocalVaultItems(params?: {
   return state.proof_items
     .filter((item) => {
       if (q) {
-        const blob = `${item.title} ${item.story} ${item.skills.join(" ")}`.toLowerCase();
+        const blob = `${item.title} ${item.story} ${item.project_tag ?? ""} ${item.skills.join(" ")}`.toLowerCase();
         if (!blob.includes(q)) return false;
       }
       if (skill) {
@@ -1150,6 +1151,9 @@ export async function createLocalVaultItem(payload: {
   story: string;
   skills: string[];
   story_lens?: StoryLens;
+  happened_at?: number | null;
+  project_tag?: string;
+  evidence_url?: string;
   source_app_id?: number | null;
 }): Promise<ProofItem> {
   const title = (payload.title || "").trim().slice(0, 120);
@@ -1160,7 +1164,13 @@ export async function createLocalVaultItem(payload: {
   if (payload.story_lens !== undefined && !ALLOWED_LENSES.has(payload.story_lens)) {
     throw new LocalStoreError(422, "VALIDATION_ERROR", "Unsupported story lens.");
   }
+  const urlCheck = validateEvidenceUrl(payload.evidence_url);
+  if (!urlCheck.ok) {
+    throw new LocalStoreError(422, "VALIDATION_ERROR", urlCheck.error);
+  }
   const lens: StoryLens = payload.story_lens ?? "";
+  const happenedAt = positiveNumOrNull(payload.happened_at);
+  const projectTag = cleanStr(payload.project_tag, MAX_PROJECT_TAG_LEN).trim();
   const sourceAppId = payload.source_app_id === undefined ? null : payload.source_app_id;
   return withWriteLock(async () => {
     const state = await readState();
@@ -1178,6 +1188,9 @@ export async function createLocalVaultItem(payload: {
       story,
       skills: normalizeSkills(payload.skills),
       story_lens: lens,
+      happened_at: happenedAt,
+      project_tag: projectTag,
+      evidence_url: urlCheck.url,
       source_app_id: sourceAppId,
       created_at: now,
       updated_at: now,
@@ -1196,9 +1209,18 @@ export async function updateLocalVaultItem(
     story: string;
     skills: string[];
     story_lens: StoryLens;
+    happened_at: number | null;
+    project_tag: string;
+    evidence_url: string;
     source_app_id: number | null;
   }>,
 ): Promise<ProofItem | null> {
+  if (patch.evidence_url !== undefined) {
+    const urlCheck = validateEvidenceUrl(patch.evidence_url);
+    if (!urlCheck.ok) {
+      throw new LocalStoreError(422, "VALIDATION_ERROR", urlCheck.error);
+    }
+  }
   return withWriteLock(async () => {
     const state = await readState();
     const item = state.proof_items.find((p) => p.id === itemId);
@@ -1229,6 +1251,16 @@ export async function updateLocalVaultItem(
         throw new LocalStoreError(422, "VALIDATION_ERROR", "Unsupported story lens.");
       }
       item.story_lens = patch.story_lens;
+    }
+    if (patch.happened_at !== undefined) {
+      item.happened_at = positiveNumOrNull(patch.happened_at);
+    }
+    if (patch.project_tag !== undefined) {
+      item.project_tag = cleanStr(patch.project_tag, MAX_PROJECT_TAG_LEN).trim();
+    }
+    if (patch.evidence_url !== undefined) {
+      const checked = validateEvidenceUrl(patch.evidence_url);
+      item.evidence_url = checked.ok ? checked.url : "";
     }
     item.updated_at = Date.now() / 1000;
     await activeDriver().write(state);
@@ -1303,16 +1335,22 @@ export function buildWorkspaceBackupEnvelope(
         .map((r, i) => normalizeRun(r, i + 1))
         .filter((r): r is ApplicationRun => r !== null),
     })),
-    proof_items: proofItems.map((item) => ({
-      id: item.id,
-      title: cleanStr(item.title, 120),
-      story: cleanStr(item.story, 4000),
-      skills: normalizeSkills(item.skills),
-      story_lens: item.story_lens && ALLOWED_LENSES.has(item.story_lens) ? item.story_lens : "",
-      source_app_id: positiveIntOrNull(item.source_app_id),
-      created_at: nonNegNum(item.created_at, 0),
-      updated_at: nonNegNum(item.updated_at, 0),
-    })),
+    proof_items: proofItems.map((item) => {
+      const urlCheck = validateEvidenceUrl(item.evidence_url);
+      return {
+        id: item.id,
+        title: cleanStr(item.title, 120),
+        story: cleanStr(item.story, 4000),
+        skills: normalizeSkills(item.skills),
+        story_lens: item.story_lens && ALLOWED_LENSES.has(item.story_lens) ? item.story_lens : "",
+        happened_at: positiveNumOrNull(item.happened_at),
+        project_tag: cleanStr(item.project_tag, MAX_PROJECT_TAG_LEN).trim(),
+        evidence_url: urlCheck.ok ? urlCheck.url : "",
+        source_app_id: positiveIntOrNull(item.source_app_id),
+        created_at: nonNegNum(item.created_at, 0),
+        updated_at: nonNegNum(item.updated_at, 0),
+      };
+    }),
     interview_debriefs: debriefs.slice(0, MAX_LOCAL_DEBRIEFS).map((d) => ({
       id: d.id,
       application_id: d.application_id,
@@ -1404,12 +1442,18 @@ export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBacku
     const storyLens: StoryLens = ALLOWED_LENSES.has(rawLens as StoryLens)
       ? (rawLens as StoryLens)
       : "";
+    const rawUrl = validateEvidenceUrl(
+      typeof rawItem.evidence_url === "string" ? rawItem.evidence_url : "",
+    );
     proof_items.push({
       id: positiveIntOrNull(rawItem.id) ?? proof_items.length + 1,
       title,
       story,
       skills: normalizeSkills(rawItem.skills),
       story_lens: storyLens,
+      happened_at: positiveNumOrNull(rawItem.happened_at),
+      project_tag: cleanStr(rawItem.project_tag, MAX_PROJECT_TAG_LEN).trim(),
+      evidence_url: rawUrl.ok ? rawUrl.url : "",
       source_app_id: positiveIntOrNull(rawItem.source_app_id),
       created_at: nonNegNum(rawItem.created_at, nowSec),
       updated_at: nonNegNum(rawItem.updated_at, nowSec),
@@ -1533,6 +1577,9 @@ export async function importLocalWorkspaceBackup(
         story: item.story,
         skills: item.skills,
         story_lens: item.story_lens,
+        happened_at: item.happened_at ?? null,
+        project_tag: item.project_tag ?? "",
+        evidence_url: item.evidence_url ?? "",
         source_app_id: mappedSource,
         created_at: item.created_at,
         updated_at: item.updated_at,

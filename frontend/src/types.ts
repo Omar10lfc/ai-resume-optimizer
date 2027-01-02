@@ -571,6 +571,8 @@ export interface ProofItem {
   skills: string[];
   story_lens?: StoryLens;
   happened_at?: number | null;
+  project_tag?: string;
+  evidence_url?: string;
   source_app_id: number | null;
   created_at: number;
   updated_at: number;

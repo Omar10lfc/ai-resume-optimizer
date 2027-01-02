@@ -1904,8 +1904,15 @@ def create_app() -> FastAPI:
                 payload.story,
                 payload.skills,
                 story_lens=payload.story_lens,
+                happened_at=payload.happened_at,
+                project_tag=payload.project_tag,
+                evidence_url=payload.evidence_url,
                 source_app_id=payload.source_app_id,
             )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
         except LookupError:
             raise APIHTTPException(
                 HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
@@ -1928,6 +1935,7 @@ def create_app() -> FastAPI:
         """Partially update an existing Proof Vault story."""
         store = default_workspace_store()
         _require_profile_enabled(store)
+        fields_set = payload.model_fields_set
         try:
             row = store.update_proof_item(
                 item_id,
@@ -1935,8 +1943,16 @@ def create_app() -> FastAPI:
                 story=payload.story,
                 skills=payload.skills,
                 story_lens=payload.story_lens,
+                happened_at=payload.happened_at if "happened_at" in fields_set else None,
+                clear_happened_at=("happened_at" in fields_set and payload.happened_at is None),
+                project_tag=payload.project_tag if "project_tag" in fields_set else None,
+                evidence_url=payload.evidence_url if "evidence_url" in fields_set else None,
                 source_app_id=payload.source_app_id,
             )
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="VALIDATION_ERROR"
+            ) from None
         except LookupError:
             raise APIHTTPException(
                 HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
