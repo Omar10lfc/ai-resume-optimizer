@@ -91,6 +91,7 @@ const SettingsModal = lazy(() =>
 const PrivacyTermsPage = lazy(() =>
   import("./PrivacyTermsPage").then((m) => ({ default: m.PrivacyTermsPage })),
 );
+const ZeroToOneBuilder = lazy(() => import("./components/ZeroToOneBuilder"));
 
 const RESUME_SAVE_DEBOUNCE_MS = 500;
 
@@ -242,6 +243,7 @@ export function App() {
   const [showForm, setShowForm] = useState(true);
 
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [zeroToOneOpen, setZeroToOneOpen] = useState(false);
   const { toasts, push, dismiss } = useToasts();
 
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -647,6 +649,20 @@ export function App() {
       url.hash = "privacy";
       window.history.pushState(null, "", url.toString());
     }
+  };
+
+  const handleSaveZeroToOneResume = (markdown: string) => {
+    // shortcut: hook into createResumeProfile() once V2.3-4 ships
+    userActedRef.current = true;
+    savedResumeOnceRef.current = true;
+    setResumeMode("paste");
+    setResumeFile(null);
+    setResumeText(markdown);
+    void writeStorageValue("savedResumeText", "saved_resume_text", markdown);
+    setActiveSpace("craft");
+    setShowForm(true);
+    setZeroToOneOpen(false);
+    push("success", "First resume ready for Step 1.");
   };
 
   const closePrivacy = () => {
@@ -1433,6 +1449,7 @@ export function App() {
                   setResumeTheme={setResumeTheme}
                   targetPages={targetPages}
                   setTargetPages={setTargetPages}
+                  onOpenZeroToOneBuilder={() => setZeroToOneOpen(true)}
                   isProcessing={stage === "step1_running"}
                   disabled={stage === "step2_running"}
                 />
@@ -1579,7 +1596,18 @@ export function App() {
       )}
       {onboardingOpen && (
         <Suspense fallback={null}>
-          <Onboarding open storageMode={storageMode} onDone={() => setOnboardingOpen(false)} />
+          <Onboarding open storageMode={storageMode} onDone={() => setOnboardingOpen(false)} onOpenZeroToOneBuilder={() => setZeroToOneOpen(true)} />
+        </Suspense>
+      )}
+      {zeroToOneOpen && (
+        <Suspense fallback={null}>
+          <ZeroToOneBuilder
+            open
+            onClose={() => setZeroToOneOpen(false)}
+            hasExistingResume={resumeText.trim().length > 0 || resumeFile !== null}
+            maxResumeChars={providerLimits?.resume_chars ?? 12000}
+            onSaveResume={handleSaveZeroToOneResume}
+          />
         </Suspense>
       )}
       {isSettingsOpen && (

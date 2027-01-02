@@ -67,6 +67,7 @@ interface InputSectionProps {
   setResumeTheme?: (theme: string) => void;
   targetPages?: number;
   setTargetPages?: (pages: number) => void;
+  onOpenZeroToOneBuilder?: () => void;
 }
 
 /** Mirrors agent/config.py MAX_PDF_BYTES (5 MB) for the client-side gate. */
@@ -103,6 +104,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
   setResumeTheme,
   targetPages = 0,
   setTargetPages,
+  onOpenZeroToOneBuilder,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editResumeBtnRef = useRef<HTMLButtonElement>(null);
@@ -212,7 +214,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
       {savedChapterTitle && (
         <div
           role="status"
-          className="mb-4 px-4 py-2.5 rounded-md2 bg-accent-tint border border-accent/25 flex items-center justify-between gap-3 animate-in"
+          className="mb-4 px-4 py-2.5 rounded-md2 bg-accent-tint border border-accent/25 flex items-center justify-between gap-3 animate-in motion-reduce:animate-none"
         >
           <span className="text-xs font-medium text-ink min-w-0 truncate">
             Crafting saved chapter: {savedChapterTitle}
@@ -230,7 +232,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
       )}
 
       {jobMeta && (
-        <div className="mb-3 rounded-lg2 bg-surface border border-line overflow-hidden animate-in">
+        <div className="mb-3 rounded-lg2 bg-surface border border-line overflow-hidden animate-in motion-reduce:animate-none">
           <div className="px-3 py-1.5 bg-accent-tint border-b border-accent/20 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-2xs font-semibold text-accent min-w-0">
               <Briefcase weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -601,6 +603,18 @@ export const InputSection: React.FC<InputSectionProps> = ({
               <p id="resume-limit" className="text-2xs text-ink-3 font-sans tabular-nums mt-1">
                 Resume limit: {formatInt(limits?.resume_chars ?? 12000)} characters
               </p>
+            </div>
+          )}
+          {onOpenZeroToOneBuilder && (
+            <div className="mt-3 pt-2.5 border-t border-line flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={onOpenZeroToOneBuilder}
+                disabled={locked}
+                className="btn btn-ghost btn-sm min-h-9 text-accent px-2 -ml-2"
+              >
+                No resume yet? Build your first
+              </button>
             </div>
           )}
         </section>

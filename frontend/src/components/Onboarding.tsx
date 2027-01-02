@@ -49,20 +49,33 @@ export interface OnboardingProps {
   open: boolean;
   onDone: () => void;
   storageMode?: BackendStorageMode;
+  onOpenZeroToOneBuilder?: () => void;
 }
 
 export const Onboarding: FC<OnboardingProps> = ({
   open,
   onDone,
   storageMode = "local_sqlite",
+  onOpenZeroToOneBuilder,
 }) => {
   if (!open) return null;
-  return <OnboardingDialog onDone={onDone} storageMode={storageMode} />;
+  return (
+    <OnboardingDialog
+      onDone={onDone}
+      storageMode={storageMode}
+      onOpenZeroToOneBuilder={onOpenZeroToOneBuilder}
+    />
+  );
 };
 
-const OnboardingDialog: FC<{ onDone: () => void; storageMode: BackendStorageMode }> = ({
+const OnboardingDialog: FC<{
+  onDone: () => void;
+  storageMode: BackendStorageMode;
+  onOpenZeroToOneBuilder?: () => void;
+}> = ({
   onDone,
   storageMode,
+  onOpenZeroToOneBuilder,
 }) => {
   const [step, setStep] = useState(0);
   const primaryRef = useRef<HTMLButtonElement>(null);
@@ -126,7 +139,7 @@ const OnboardingDialog: FC<{ onDone: () => void; storageMode: BackendStorageMode
         <button type="button" onClick={finish} className="btn btn-ghost btn-sm min-h-9">
           Skip tour
         </button>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {step > 0 && (
             <button
               type="button"
@@ -135,6 +148,18 @@ const OnboardingDialog: FC<{ onDone: () => void; storageMode: BackendStorageMode
             >
               <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
               <span>Back</span>
+            </button>
+          )}
+          {isLast && onOpenZeroToOneBuilder && (
+            <button
+              type="button"
+              onClick={() => {
+                finish();
+                onOpenZeroToOneBuilder();
+              }}
+              className="btn btn-secondary min-h-9"
+            >
+              <span>Build first resume</span>
             </button>
           )}
           <button
