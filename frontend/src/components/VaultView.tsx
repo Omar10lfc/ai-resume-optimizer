@@ -591,6 +591,7 @@ export const VaultView: FC<VaultViewProps> = ({
   const [quickUrl, setQuickUrl] = useState("");
   const [quickSaving, setQuickSaving] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickInvalidField, setQuickInvalidField] = useState<"title" | "evidence_url" | null>(null);
   const [quickStatus, setQuickStatus] = useState<string | null>(null);
 
   const quickTitleId = `${searchId}-quick-title`;
@@ -598,6 +599,7 @@ export const VaultView: FC<VaultViewProps> = ({
   const quickTagId = `${searchId}-quick-tag`;
   const quickDateId = `${searchId}-quick-date`;
   const quickUrlId = `${searchId}-quick-url`;
+  const quickErrorId = `${searchId}-quick-error`;
 
   const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
   const [deletingIds, setDeletingIds] = useState<ReadonlySet<number>>(() => new Set());
@@ -639,6 +641,8 @@ export const VaultView: FC<VaultViewProps> = ({
   const addFirstTriggerRef = useRef<HTMLButtonElement>(null);
   const createTitleRef = useRef<HTMLInputElement>(null);
   const editTitleRef = useRef<HTMLInputElement>(null);
+  const quickTitleRef = useRef<HTMLInputElement>(null);
+  const quickUrlRef = useRef<HTMLInputElement>(null);
   const editTriggerRefs = useRef(new Map<number, HTMLButtonElement>());
   const deleteTriggerRefs = useRef(new Map<number, HTMLButtonElement>());
   const armCancelRefs = useRef(new Map<number, HTMLButtonElement>());
@@ -780,15 +784,20 @@ export const VaultView: FC<VaultViewProps> = ({
     e.preventDefault();
     if (quickSaving) return;
     setQuickError(null);
+    setQuickInvalidField(null);
     setQuickStatus(null);
     const cleanTitle = quickTitle.trim().slice(0, TITLE_MAX);
     if (!cleanTitle) {
       setQuickError("Add one line describing what you shipped or improved.");
+      setQuickInvalidField("title");
+      quickTitleRef.current?.focus();
       return;
     }
     const urlCheck = validateEvidenceUrl(quickUrl);
     if (!urlCheck.ok) {
       setQuickError(urlCheck.error);
+      setQuickInvalidField("evidence_url");
+      quickUrlRef.current?.focus();
       return;
     }
     const cleanImpact = quickImpact.trim().slice(0, STORY_MAX);
@@ -954,7 +963,7 @@ export const VaultView: FC<VaultViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 animate-in">
+    <div className="space-y-6 animate-in motion-reduce:animate-none">
       <section className="space-y-4" aria-label="Proof Vault controls">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5">
@@ -1011,14 +1020,18 @@ export const VaultView: FC<VaultViewProps> = ({
                 What did you ship or improve?
               </label>
               <input
+                ref={quickTitleRef}
                 id={quickTitleId}
                 type="text"
                 maxLength={TITLE_MAX}
                 disabled={quickSaving}
                 value={quickTitle}
+                aria-invalid={quickInvalidField === "title" || undefined}
+                aria-describedby={quickError && quickInvalidField === "title" ? quickErrorId : undefined}
                 onChange={(e) => {
                   setQuickTitle(e.target.value);
                   if (quickError) setQuickError(null);
+                  if (quickInvalidField === "title") setQuickInvalidField(null);
                   if (quickStatus) setQuickStatus(null);
                 }}
                 placeholder="e.g., Shipped batched webhook retries"
@@ -1075,14 +1088,18 @@ export const VaultView: FC<VaultViewProps> = ({
                 HTTPS link (optional)
               </label>
               <input
+                ref={quickUrlRef}
                 id={quickUrlId}
                 type="url"
                 maxLength={MAX_EVIDENCE_URL_LEN}
                 disabled={quickSaving}
                 value={quickUrl}
+                aria-invalid={quickInvalidField === "evidence_url" || undefined}
+                aria-describedby={quickError && quickInvalidField === "evidence_url" ? quickErrorId : undefined}
                 onChange={(e) => {
                   setQuickUrl(e.target.value);
                   if (quickError) setQuickError(null);
+                  if (quickInvalidField === "evidence_url") setQuickInvalidField(null);
                 }}
                 placeholder="https://github.com/..."
                 className="input"
@@ -1096,7 +1113,7 @@ export const VaultView: FC<VaultViewProps> = ({
               {quickSaving ? "Saving..." : "Log win"}
             </button>
           </div>
-          {quickError && <InlineAlert message={quickError} />}
+          {quickError && <InlineAlert id={quickErrorId} message={quickError} />}
           {quickStatus && (
             <p role="status" aria-live="polite" className="text-[13px] font-medium text-ok">
               {quickStatus}

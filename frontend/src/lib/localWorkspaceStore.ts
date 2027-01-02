@@ -33,6 +33,8 @@ const IDB_RECORD_KEY = "workspace";
 export const MAX_LOCAL_APPLICATIONS = 200;
 export const MAX_RUNS_PER_APP = 10;
 export const MAX_LOCAL_PROOF_ITEMS = 200;
+export const MAX_BACKUP_RUNS_PER_APP = 25;
+export const MAX_BACKUP_PROOF_ITEMS = 500;
 export const MAX_LOCAL_DEBRIEFS = 400;
 export const MAX_BACKUP_BYTES = 15 * 1024 * 1024;
 export const FOLLOWUP_NUDGE_DAYS = 7;
@@ -1331,11 +1333,11 @@ export function buildWorkspaceBackupEnvelope(
       cover_letter_text: cleanStr(app.cover_letter_text ?? "", 20000),
       artifact_paths: normalizeArtifacts(app.artifact_paths),
       runs: (Array.isArray(app.runs) ? app.runs : [])
-        .slice(0, MAX_RUNS_PER_APP)
+        .slice(0, MAX_BACKUP_RUNS_PER_APP)
         .map((r, i) => normalizeRun(r, i + 1))
         .filter((r): r is ApplicationRun => r !== null),
     })),
-    proof_items: proofItems.map((item) => {
+    proof_items: proofItems.slice(0, MAX_BACKUP_PROOF_ITEMS).map((item) => {
       const urlCheck = validateEvidenceUrl(item.evidence_url);
       return {
         id: item.id,
@@ -1413,7 +1415,7 @@ export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBacku
           .map((r, i) => normalizeRun(r, i + 1))
           .filter((r): r is ApplicationRun => r !== null)
           .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
-          .slice(0, MAX_RUNS_PER_APP)
+          .slice(0, MAX_BACKUP_RUNS_PER_APP)
       : [];
     applications.push({
       id: positiveIntOrNull(rawApp.id) ?? applications.length + 1,
@@ -1433,7 +1435,7 @@ export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBacku
   }
 
   const proof_items: ProofItem[] = [];
-  for (const rawItem of parsed.proof_items.slice(0, MAX_LOCAL_PROOF_ITEMS)) {
+  for (const rawItem of parsed.proof_items.slice(0, MAX_BACKUP_PROOF_ITEMS)) {
     if (!isPlainRecord(rawItem)) continue;
     const title = cleanStr(rawItem.title, 120).trim();
     const story = cleanStr(rawItem.story, 4000).trim();
@@ -1538,7 +1540,7 @@ export async function importLocalWorkspaceBackup(
       }
       const newAppId = state.nextAppId++;
       appIdMap.set(app.id, newAppId);
-      const runs = app.runs.map((r) => ({ ...r, id: state.nextRunId++ }));
+      const runs = app.runs.slice(0, MAX_RUNS_PER_APP).map((r) => ({ ...r, id: state.nextRunId++ }));
       state.applications.push({
         id: newAppId,
         jd_hash: jdHash,

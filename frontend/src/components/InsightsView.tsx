@@ -135,7 +135,7 @@ export const InsightsView: FC<InsightsViewProps> = ({
     : [];
 
   return (
-    <div className="space-y-6 animate-in">
+    <div className="space-y-6 animate-in motion-reduce:animate-none">
       <section className="space-y-4" aria-label="Career insights controls">
         <div className="space-y-1.5">
           <h1 className="canto-h1">Career insights</h1>

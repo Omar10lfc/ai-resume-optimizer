@@ -41,6 +41,7 @@ ErrorCode = Literal[
     "UNKNOWN_APPLICATION",
     "UNKNOWN_RUN",
     "UNKNOWN_PROOF_ITEM",
+    "UNKNOWN_DEBRIEF",
     "REGENERATE_RATE_LIMITED",
     "ARTIFACT_REGEN_UNAVAILABLE",
     "LICENSE_REQUIRED",
@@ -492,10 +493,12 @@ class ProofItemCreateRequest(BaseModel):
     def _validate_skills(cls, skills: list[str]) -> list[str]:
         return _validate_skills_list(skills)
 
-    @field_validator("project_tag")
+    @field_validator("project_tag", mode="before")
     @classmethod
-    def _validate_project_tag(cls, value: str) -> str:
-        return value.strip()[:60]
+    def _validate_project_tag(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
     @field_validator("evidence_url")
     @classmethod
@@ -536,12 +539,12 @@ class ProofItemUpdateRequest(BaseModel):
             return None
         return _validate_skills_list(skills)
 
-    @field_validator("project_tag")
+    @field_validator("project_tag", mode="before")
     @classmethod
-    def _validate_project_tag(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return value.strip()[:60]
+    def _validate_project_tag(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
     @field_validator("evidence_url")
     @classmethod

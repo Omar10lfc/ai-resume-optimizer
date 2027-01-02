@@ -202,3 +202,45 @@ def test_backup_and_insights_use_happened_at_and_sanitize_evidence_url(store_and
     assert items[created["title"]]["evidence_url"] == "https://github.com/org/db/pull/9"
     assert items[created["title"]]["happened_at"] == pytest.approx(two_months_ago, abs=1)
     assert items["Hostile link win"]["evidence_url"] == ""
+
+
+def test_project_tag_trims_before_max_length(store_and_client):
+    _store, client, _tmp = store_and_client
+    exact_60 = "a" * 60
+    padded_ok = f"  {exact_60}  "
+
+    ok_resp = client.post(
+        "/api/v1/vault",
+        json={
+            "title": "Trimmed 60-char tag",
+            "story": "Should accept whitespace padding around 60 chars.",
+            "project_tag": padded_ok,
+        },
+    )
+    assert ok_resp.status_code == 201
+    created = ok_resp.json()
+    assert created["project_tag"] == exact_60
+
+    patch_ok = client.patch(
+        f"/api/v1/vault/{created['id']}",
+        json={"project_tag": f"\t{exact_60}\n"},
+    )
+    assert patch_ok.status_code == 200
+    assert patch_ok.json()["project_tag"] == exact_60
+
+    too_long = "b" * 61
+    bad_create = client.post(
+        "/api/v1/vault",
+        json={
+            "title": "Overlong tag",
+            "story": "Should fail with 422.",
+            "project_tag": too_long,
+        },
+    )
+    assert bad_create.status_code == 422
+
+    bad_patch = client.patch(
+        f"/api/v1/vault/{created['id']}",
+        json={"project_tag": f"  {too_long}  "},
+    )
+    assert bad_patch.status_code == 422

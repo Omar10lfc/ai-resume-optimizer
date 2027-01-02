@@ -10,7 +10,7 @@ Runtime schema routes (`/openapi.json`, `/docs`, `/redoc`) are intentionally dis
 
 | Header | Direction | Purpose |
 |---|---|---|
-| `Authorization: Basic ...` | Request | Required on every `/api/v1/*` route when both `APP_AUTH_USERNAME` and `APP_AUTH_PASSWORD` are set. Missing/invalid credentials return `401 Unauthorized` (`UNAUTHORIZED`) with `WWW-Authenticate: Basic realm=resume-optimizer`. |
+| `Authorization: Basic ...` | Request | Required on every `/api/v1/*` route when both `APP_AUTH_USERNAME` and `APP_AUTH_PASSWORD` are set. Missing/invalid credentials return `401 Unauthorized` (`UNAUTHORIZED`) with `WWW-Authenticate: Basic realm=canto`. |
 | `X-Groq-Api-Key` | Request | Legacy optional client-supplied (BYOK) Groq API key (`<= 512` chars trimmed). Never persisted server-side. |
 | `X-LLM-Provider` | Request | Optional per-request BYOK provider: `groq \| gemini \| openai \| anthropic \| openrouter \| ollama \| lmstudio`. |
 | `X-LLM-Api-Key` | Request | Optional per-request BYOK API key (`<= 512` chars trimmed); supersedes `X-Groq-Api-Key` when present. Never persisted or hashed in `idempotency_keys`. |
@@ -72,6 +72,7 @@ Unhandled server exceptions (`500 INTERNAL_ERROR`) log stack traces server-side 
 | `UNKNOWN_APPLICATION` | HTTP `404` | Application id does not exist |
 | `UNKNOWN_RUN` | HTTP `404` | Run id does not belong to the specified application |
 | `UNKNOWN_PROOF_ITEM` | HTTP `404` | Proof Vault item id does not exist |
+| `UNKNOWN_DEBRIEF` | HTTP `404` | Interview debrief id does not exist |
 | `UNKNOWN_ARTIFACT_KIND` | HTTP `404` | Unsupported artifact kind |
 | `ARTIFACT_NOT_AVAILABLE` | HTTP `404` | Artifact file missing or path traversal rejected |
 | `ARTIFACT_REGEN_UNAVAILABLE` | HTTP `404` | Stored run has no exportable text for the requested artifact |

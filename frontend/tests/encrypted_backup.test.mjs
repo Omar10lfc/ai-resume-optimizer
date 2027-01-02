@@ -15,6 +15,10 @@ import {
 } from "../src/lib/encryptedBackup.ts";
 import {
   MAX_BACKUP_BYTES,
+  MAX_BACKUP_PROOF_ITEMS,
+  MAX_BACKUP_RUNS_PER_APP,
+  MAX_LOCAL_PROOF_ITEMS,
+  MAX_RUNS_PER_APP,
   clearLocalWorkspace,
   createLocalDebrief,
   createLocalVaultItem,
@@ -23,6 +27,7 @@ import {
   listLocalApplicationsPage,
   listLocalDebriefs,
   listLocalVaultItems,
+  parseAndValidateWorkspaceBackup,
   recordLocalApplicationAttempt,
   setLocalWorkspaceDriverForTests,
 } from "../src/lib/localWorkspaceStore.ts";
@@ -320,6 +325,65 @@ test("localWorkspaceStore v2 encrypted backup export/restore remaps debrief IDs 
       proof_items_added: 0,
       debriefs_added: 0,
     });
+  } finally {
+    setLocalWorkspaceDriverForTests(null);
+  }
+});
+
+test("backup validator preserves SQLite caps (25 runs/app, 250+ proof items) while local store keeps IndexedDB caps", async () => {
+  assert.equal(MAX_BACKUP_RUNS_PER_APP, 25);
+  assert.equal(MAX_BACKUP_PROOF_ITEMS, 500);
+
+  const runs = Array.from({ length: 25 }, (_, i) => ({
+    id: i + 1,
+    session_id: `sess-cap-${i + 1}`,
+    score: 80,
+    ats_percentage: 75,
+    llm_quality_score: 85,
+    created_at: 1767225600 + i,
+  }));
+  const proofItems = Array.from({ length: 250 }, (_, i) => ({
+    id: i + 1,
+    title: `Proof story ${i + 1}`,
+    story: `Delivered measurable improvement #${i + 1}.`,
+    skills: ["TypeScript"],
+    story_lens: "brag",
+    created_at: 1767225600 + i,
+    updated_at: 1767225600 + i,
+  }));
+
+  const raw = JSON.stringify({
+    format: "canto-workspace-backup",
+    schema_version: 2,
+    exported_at: "2027-01-02T00:00:00.000Z",
+    applications: [
+      {
+        id: 1,
+        title: "Principal Engineer at Scale",
+        job_text: "Lead platform architecture.",
+        resume_text: "Built reliable services.",
+        status: "tailored",
+        runs,
+      },
+    ],
+    proof_items: proofItems,
+    interview_debriefs: [],
+  });
+
+  const validated = parseAndValidateWorkspaceBackup(raw);
+  assert.equal(validated.applications[0].runs.length, 25);
+  assert.equal(validated.proof_items.length, 250);
+
+  setLocalWorkspaceDriverForTests(makeMemoryDriver());
+  try {
+    await clearLocalWorkspace();
+    const res = await importLocalWorkspaceBackup(raw);
+    assert.equal(res.applications_added, 1);
+    assert.equal(res.proof_items_added, 250);
+
+    const exported = await exportLocalWorkspaceBackup();
+    assert.equal(exported.applications[0].runs.length, MAX_RUNS_PER_APP);
+    assert.equal(exported.proof_items.length, MAX_LOCAL_PROOF_ITEMS);
   } finally {
     setLocalWorkspaceDriverForTests(null);
   }

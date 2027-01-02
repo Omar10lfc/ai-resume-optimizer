@@ -189,9 +189,14 @@ const SettingsDialog: FC<{
   const cantoPassId = `${baseId}-canto-pass`;
   const cantoConfirmId = `${baseId}-canto-confirm`;
   const cantoUnlockId = `${baseId}-canto-unlock`;
+  const cantoWarnId = `${baseId}-canto-warn`;
+  const cantoErrorId = `${baseId}-canto-error`;
   const firstInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const cantoInputRef = useRef<HTMLInputElement>(null);
+  const cantoPassRef = useRef<HTMLInputElement>(null);
+  const cantoUnlockRef = useRef<HTMLInputElement>(null);
+  const cantoConfirmRestoreRef = useRef<HTMLButtonElement>(null);
   const unmountedRef = useRef(false);
   const licenseKeyRef = useRef("");
   const testSeqRef = useRef(0);
@@ -235,6 +240,18 @@ const SettingsDialog: FC<{
       if (eraseDoneTimerRef.current !== null) window.clearTimeout(eraseDoneTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (cantoExportOpen) cantoPassRef.current?.focus();
+  }, [cantoExportOpen]);
+
+  useEffect(() => {
+    if (cantoRawToUnlock !== null) cantoUnlockRef.current?.focus();
+  }, [cantoRawToUnlock]);
+
+  useEffect(() => {
+    if (cantoPendingEnvelope !== null) cantoConfirmRestoreRef.current?.focus();
+  }, [cantoPendingEnvelope]);
 
   const requestClose = onClose;
 
@@ -364,9 +381,17 @@ const SettingsDialog: FC<{
     await saveSettings(payload);
     if (reminderDirty) {
       const latestReminder = await readCareerLogReminder();
+      const enablingFromOff =
+        latestReminder.cadence === "off" &&
+        reminderState.cadence !== "off" &&
+        latestReminder.lastPromptedAt === null &&
+        latestReminder.lastLoggedAt === null;
       await writeCareerLogReminder({
         ...latestReminder,
         cadence: reminderState.cadence,
+        lastPromptedAt: enablingFromOff
+          ? Date.now() / 1000
+          : latestReminder.lastPromptedAt,
         snoozedUntil:
           latestReminder.cadence === reminderState.cadence
             ? latestReminder.snoozedUntil
@@ -1263,7 +1288,7 @@ const SettingsDialog: FC<{
 
               {cantoExportOpen && (
                 <div className="rounded-md2 border border-line bg-inset p-3.5 space-y-3">
-                  <p className="text-xs text-gold leading-relaxed">
+                  <p id={cantoWarnId} className="text-xs text-gold leading-relaxed">
                     Passphrase cannot be recovered. Store it in a password manager before downloading this file.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1272,10 +1297,13 @@ const SettingsDialog: FC<{
                         Passphrase ({MIN_PASSPHRASE_LENGTH}+ characters)
                       </label>
                       <input
+                        ref={cantoPassRef}
                         id={cantoPassId}
                         type="password"
                         autoComplete="new-password"
                         value={cantoPassphrase}
+                        aria-invalid={Boolean(cantoError) || undefined}
+                        aria-describedby={cantoError ? `${cantoWarnId} ${cantoErrorId}` : cantoWarnId}
                         onChange={(e) => {
                           setCantoPassphrase(e.target.value);
                           if (cantoError) setCantoError(null);
@@ -1299,6 +1327,8 @@ const SettingsDialog: FC<{
                         type="password"
                         autoComplete="new-password"
                         value={cantoPassphraseConfirm}
+                        aria-invalid={Boolean(cantoError) || undefined}
+                        aria-describedby={cantoError ? `${cantoWarnId} ${cantoErrorId}` : cantoWarnId}
                         onChange={(e) => {
                           setCantoPassphraseConfirm(e.target.value);
                           if (cantoError) setCantoError(null);
@@ -1342,10 +1372,13 @@ const SettingsDialog: FC<{
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
                     <input
+                      ref={cantoUnlockRef}
                       id={cantoUnlockId}
                       type="password"
                       autoComplete="current-password"
                       value={cantoUnlockPassphrase}
+                      aria-invalid={Boolean(cantoError) || undefined}
+                      aria-describedby={cantoError ? cantoErrorId : undefined}
                       onChange={(e) => {
                         setCantoUnlockPassphrase(e.target.value);
                         if (cantoError) setCantoError(null);
@@ -1391,6 +1424,7 @@ const SettingsDialog: FC<{
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
+                        ref={cantoConfirmRestoreRef}
                         type="button"
                         disabled={cantoBusy}
                         onClick={() => void handleConfirmCantoRestore()}
@@ -1419,7 +1453,7 @@ const SettingsDialog: FC<{
                   </p>
                 )}
                 {cantoError && (
-                  <p role="alert" className="flex items-start gap-1.5 text-xs text-danger leading-relaxed">
+                  <p id={cantoErrorId} role="alert" className="flex items-start gap-1.5 text-xs text-danger leading-relaxed">
                     <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                     {cantoError}
                   </p>
