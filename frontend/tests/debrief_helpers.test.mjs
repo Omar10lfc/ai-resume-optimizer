@@ -201,14 +201,39 @@ test("localWorkspaceStore debrief CRUD, cascade, Question Bank filters, weak spo
     assert.equal(insights.totals.debriefs_logged, 2);
     const byCat = Object.fromEntries(insights.question_breakdown.map((row) => [row.category, row]));
     assert.equal(byCat.system_design.stumped_count, 1);
+    assert.equal(byCat.system_design.recovered_count, 1);
     assert.equal(byCat.domain.stumped_count, 1);
+    assert.equal(byCat.domain.recovered_count, 0);
+
+    // Unknown application_id rejects with 404 UNKNOWN_APPLICATION
+    await assert.rejects(
+      () => listLocalDebriefs(99999),
+      (err) => err?.status === 404 && err?.code === "UNKNOWN_APPLICATION",
+    );
+
+    // Legacy better_answer field is surfaced as better_next_time and searchable
+    await createLocalDebrief(appA.id, {
+      round_label: "Legacy round",
+      questions: [
+        {
+          id: "q-legacy",
+          prompt: "How do you debug flaky CI?",
+          category: "technical",
+          stumped_me: true,
+          better_answer: "Isolate nondeterministic clock seeds.",
+        },
+      ],
+    });
+    const legacyHits = await listLocalDebriefQuestions({ q: "clock seeds" });
+    assert.equal(legacyHits.length, 1);
+    assert.equal(legacyHits[0].better_next_time, "Isolate nondeterministic clock seeds.");
 
     await deleteLocalDebrief(d1.id);
-    assert.equal((await listLocalDebriefs(appA.id)).length, 0);
+    assert.equal((await listLocalDebriefs(appA.id)).length, 1);
 
-    // Deleting appB cascades debrief deletion.
+    // Deleting appB cascades debrief deletion while keeping appA's legacy debrief.
     await deleteLocalApplication(appB.id);
-    assert.equal((await listLocalDebriefQuestions()).length, 0);
+    assert.equal((await listLocalDebriefQuestions()).length, 1);
   } finally {
     setLocalWorkspaceDriverForTests(null);
   }

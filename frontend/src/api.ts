@@ -1236,10 +1236,19 @@ export async function clearLocalWorkspaceData(): Promise<void> {
 }
 
 export async function exportWorkspaceBackup(): Promise<WorkspaceBackupEnvelope> {
-  const { baseUrl } = await getRequestConfig();
+  const { baseUrl, headers } = await getRequestConfig();
   if (getBackendStorageMode(baseUrl) === "stateless") {
     return exportLocalWorkspaceBackup();
   }
+  const direct = await fetch(`${baseUrl}/api/v1/backup/export`, { headers });
+  if (direct.ok) {
+    const rawText = await direct.text();
+    return parseAndValidateWorkspaceBackup(rawText);
+  }
+  if (direct.status !== 404 && direct.status !== 405) {
+    throw await parseApiError(direct);
+  }
+  // Fallback for older local backends without /api/v1/backup/export.
   const summaries: ApplicationSummary[] = [];
   let offset = 0;
   let hasMore = true;
@@ -1256,60 +1265,37 @@ export async function exportWorkspaceBackup(): Promise<WorkspaceBackupEnvelope> 
     details.push(...fetched);
   }
   const proofItems = await fetchVaultItems();
-  return buildWorkspaceBackupEnvelope(details, proofItems);
+  return buildWorkspaceBackupEnvelope(details, proofItems, []);
 }
 
 export async function importWorkspaceBackup(
-  rawJson: string,
-): Promise<{ applications_added: number; proof_items_added: number }> {
-  const { baseUrl } = await getRequestConfig();
+  rawOrEnvelope: string | WorkspaceBackupEnvelope,
+): Promise<{ applications_added: number; proof_items_added: number; debriefs_added: number }> {
+  const { baseUrl, headers } = await getRequestConfig();
   if (getBackendStorageMode(baseUrl) === "stateless") {
-    return importLocalWorkspaceBackup(rawJson).catch(wrapLocalError);
+    return importLocalWorkspaceBackup(rawOrEnvelope).catch(wrapLocalError);
   }
-  const backup = parseAndValidateWorkspaceBackup(rawJson);
-  const appIdMap = new Map<number, number>();
-  let applicationsAdded = 0;
-  let proofItemsAdded = 0;
-
-  for (const app of backup.applications) {
-    const { application, created } = await createApplicationBookmark({
-      title: app.title,
-      job_text: app.job_text,
-      note: app.note,
-    });
-    appIdMap.set(app.id, application.id);
-    if (created) {
-      applicationsAdded += 1;
-      const patch: { status?: ChapterStage | "active" | "rejected"; company_values?: string } = {};
-      if (app.status && app.status !== "saved") {
-        patch.status = app.status as ChapterStage | "active" | "rejected";
-      }
-      if (app.company_values) patch.company_values = app.company_values;
-      if (patch.status || patch.company_values) {
-        await updateApplication(application.id, patch);
-      }
-    }
+  const serialized =
+    typeof rawOrEnvelope === "string" ? rawOrEnvelope : JSON.stringify(rawOrEnvelope);
+  const backup = parseAndValidateWorkspaceBackup(serialized);
+  const res = await fetch(`${baseUrl}/api/v1/backup/import`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(backup),
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
   }
-
-  const existingVault = await fetchVaultItems();
-  const seenKeys = new Set(existingVault.map((p) => `${p.title.trim()}\0${p.story.trim()}`));
-  for (const item of backup.proof_items) {
-    const key = `${item.title.trim()}\0${item.story.trim()}`;
-    if (seenKeys.has(key)) continue;
-    const mappedSource =
-      item.source_app_id !== null ? (appIdMap.get(item.source_app_id) ?? null) : null;
-    await createVaultItem({
-      title: item.title,
-      story: item.story,
-      skills: item.skills,
-      story_lens: item.story_lens,
-      source_app_id: mappedSource,
-    });
-    seenKeys.add(key);
-    proofItemsAdded += 1;
-  }
-
-  return { applications_added: applicationsAdded, proof_items_added: proofItemsAdded };
+  const summary = (await res.json()) as {
+    applications_added?: number;
+    proof_items_added?: number;
+    debriefs_added?: number;
+  };
+  return {
+    applications_added: Number(summary.applications_added ?? 0),
+    proof_items_added: Number(summary.proof_items_added ?? 0),
+    debriefs_added: Number(summary.debriefs_added ?? 0),
+  };
 }
 
 export async function fetchDebriefs(appId: number): Promise<InterviewDebrief[]> {

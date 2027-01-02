@@ -297,8 +297,21 @@ def test_question_bank_filters_and_insights_analytics_wiring(store_and_client):
     assert insights["totals"]["debriefs_logged"] == 2
     by_category = {row["category"]: row for row in insights["question_breakdown"]}
     assert by_category["technical"]["stumped_count"] == 1
+    assert by_category["technical"]["recovered_count"] == 1
     assert by_category["curveball"]["recovered_count"] == 1
     assert by_category["domain"]["stumped_count"] == 1
+    assert by_category["domain"]["recovered_count"] == 0
+
+    # Unknown application_id returns 404 UNKNOWN_APPLICATION
+    missing = client.get("/api/v1/applications/99999/debriefs")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "UNKNOWN_APPLICATION"
+
+    # Non-string weak_spot_questions_json items are rejected with 422
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc_info:
+        server_app._parse_weak_spot_questions("[123]")
+    assert exc_info.value.status_code == 422
 
 
 def test_debrief_endpoints_return_409_when_profile_disabled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

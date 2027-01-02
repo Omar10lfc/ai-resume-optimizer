@@ -2158,6 +2158,387 @@ class WorkspaceStore:
         return out
 
     # ------------------------------------------------------------------
+    # Workspace Backup Export / Atomic Import (V2.3-7, schema v2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _sanitize_backup_artifacts(raw_artifacts: object) -> list[dict]:
+        if not isinstance(raw_artifacts, list):
+            return []
+        import re
+        from urllib.parse import parse_qs, unquote, urlsplit
+        from agent.state import ARTIFACT_KIND_STATE_KEYS
+        allowed_kinds = frozenset(ARTIFACT_KIND_STATE_KEYS.keys())
+        path_re = re.compile(r"^/api/v1/artifacts/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/([a-z0-9-]+)$")
+        out: list[dict] = []
+        for entry in raw_artifacts[:20]:
+            if not isinstance(entry, dict):
+                continue
+            url = str(entry.get("url") or "").strip()
+            if not url or url.startswith("//") or "\\" in url or ".." in url:
+                continue
+            parts = urlsplit(url)
+            if parts.scheme or parts.netloc or parts.fragment:
+                continue
+            m = path_re.match(parts.path)
+            if not m or m.group(2) not in allowed_kinds:
+                continue
+            qs = parse_qs(parts.query, keep_blank_values=False)
+            if set(qs.keys()) != {"file"} or len(qs["file"]) != 1:
+                continue
+            file_val = unquote(qs["file"][0])
+            if (
+                not file_val
+                or file_val in (".", "..")
+                or ".." in file_val
+                or "/" in file_val
+                or "\\" in file_val
+                or "\x00" in file_val
+            ):
+                continue
+            out.append({
+                "kind": str(entry.get("kind") or "")[:40],
+                "url": url[:500],
+                "filename": str(entry.get("filename") or "")[:120],
+            })
+        return out
+
+    @classmethod
+    def _strip_run_result(cls, raw_result: object) -> dict | None:
+        if not isinstance(raw_result, dict):
+            return None
+        dropped = {"type", "session", "original_resume", "__proto__", "constructor", "prototype"}
+        cleaned: dict = {}
+        for k, v in raw_result.items():
+            if not isinstance(k, str) or k in dropped:
+                continue
+            if k == "artifacts":
+                cleaned["artifacts"] = cls._sanitize_backup_artifacts(v)
+            else:
+                cleaned[k] = v
+        return cleaned
+
+    def export_workspace_backup(self) -> dict:
+        if not self._is_profile_enabled():
+            return {
+                "format": "canto-workspace-backup",
+                "schema_version": 2,
+                "exported_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "applications": [],
+                "proof_items": [],
+                "interview_debriefs": [],
+            }
+        conn = self.connect_profile()
+        try:
+            app_rows = conn.execute(
+                "SELECT * FROM applications ORDER BY updated_at DESC, id DESC LIMIT 200"
+            ).fetchall()
+            runs_by_app: dict[int, list[dict]] = {}
+            app_ids = [int(r["id"]) for r in app_rows]
+            if app_ids:
+                placeholders = ",".join("?" for _ in app_ids)
+                run_rows = conn.execute(
+                    f"SELECT * FROM runs WHERE application_id IN ({placeholders})"
+                    " ORDER BY created_at DESC, id DESC",
+                    app_ids,
+                ).fetchall()
+                for rr in run_rows:
+                    aid = int(rr["application_id"])
+                    bucket = runs_by_app.setdefault(aid, [])
+                    if len(bucket) >= 25:
+                        continue
+                    bucket.append(_attach_decoded_result(rr))
+            proof_rows = conn.execute(
+                "SELECT * FROM proof_items ORDER BY updated_at DESC, id DESC LIMIT 500"
+            ).fetchall()
+            debrief_rows = conn.execute(
+                "SELECT * FROM interview_debriefs ORDER BY updated_at DESC, id DESC LIMIT 400"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        applications = []
+        for row in app_rows:
+            aid = int(row["id"])
+            applications.append({
+                "id": aid,
+                "title": str(row["title"] or "")[:120],
+                "job_text": str(row["job_text"] or "")[:20000],
+                "resume_text": str(row["resume_text"] or "")[:50000],
+                "status": str(row["status"] or "saved"),
+                "note": str(row["note"] or "")[:1000],
+                "company_values": str(row["company_values"] or "")[:1500],
+                "applied_at": _positive_float(row["applied_at"]),
+                "created_at": _finite_float(row["created_at"]),
+                "updated_at": _finite_float(row["updated_at"]),
+                "cover_letter_text": str(row["cover_letter_text"] or "")[:20000],
+                "artifact_paths": self._sanitize_backup_artifacts(_parse_artifact_paths(row["artifact_paths"])),
+                "runs": runs_by_app.get(aid, []),
+            })
+
+        proof_items = []
+        for row in proof_rows:
+            skills_raw = _decode_json(row["skills_json"])
+            skills = [str(s).strip()[:120] for s in skills_raw if str(s).strip()][:20] if isinstance(skills_raw, list) else []
+            proof_items.append({
+                "id": int(row["id"]),
+                "title": str(row["title"] or "")[:120],
+                "story": str(row["story"] or "")[:4000],
+                "skills": skills,
+                "story_lens": str(row["story_lens"] or ""),
+                "source_app_id": int(row["source_app_id"]) if row["source_app_id"] is not None else None,
+                "created_at": _finite_float(row["created_at"]),
+                "updated_at": _finite_float(row["updated_at"]),
+            })
+
+        debriefs = [self._row_to_debrief(row) for row in debrief_rows]
+        return {
+            "format": "canto-workspace-backup",
+            "schema_version": 2,
+            "exported_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "applications": applications,
+            "proof_items": proof_items,
+            "interview_debriefs": debriefs,
+        }
+
+    def import_workspace_backup(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("Unsupported Canto backup format or version.")
+        if payload.get("format") != "canto-workspace-backup":
+            raise ValueError("Unsupported Canto backup format or version.")
+        version = payload.get("schema_version")
+        if version not in (1, 2) or isinstance(version, bool):
+            raise ValueError("Unsupported Canto backup format or version.")
+        raw_apps = payload.get("applications")
+        raw_proofs = payload.get("proof_items")
+        if not isinstance(raw_apps, list) or not isinstance(raw_proofs, list):
+            raise ValueError("Unsupported Canto backup format or version.")
+        raw_debriefs = payload.get("interview_debriefs")
+        if raw_debriefs is not None and not isinstance(raw_debriefs, list):
+            raise ValueError("Invalid interview_debriefs field in backup.")
+        debrief_list = raw_debriefs if isinstance(raw_debriefs, list) else []
+
+        now = time.time()
+        apps_added = 0
+        proofs_added = 0
+        debriefs_added = 0
+
+        with self._profile_write_tx() as conn:
+            app_id_map: dict[int, int] = {}
+            proof_id_map: dict[int, int] = {}
+
+            for raw_app in raw_apps[:200]:
+                if not isinstance(raw_app, dict):
+                    continue
+                job_text = str(raw_app.get("job_text") or "")[:20000]
+                if not job_text.strip():
+                    continue
+                resume_text = str(raw_app.get("resume_text") or "")[:50000]
+                jd_hash = _hash_text(job_text)
+                resume_hash = _hash_text(resume_text) if resume_text.strip() else ""
+                old_app_id = raw_app.get("id")
+                existing = conn.execute(
+                    "SELECT id FROM applications WHERE jd_hash = ? AND resume_hash = ?",
+                    (jd_hash, resume_hash),
+                ).fetchone()
+                if existing is not None:
+                    if isinstance(old_app_id, int) and not isinstance(old_app_id, bool) and old_app_id > 0:
+                        app_id_map[old_app_id] = int(existing["id"])
+                    continue
+
+                raw_status = str(raw_app.get("status") or "saved")
+                status = raw_status if raw_status in ALLOWED_APPLICATION_STATUSES else "saved"
+                title = str(raw_app.get("title") or "").strip()[:120] or _title_from(job_text)
+                note = str(raw_app.get("note") or "")[:1000]
+                company_values = str(raw_app.get("company_values") or "")[:1500]
+                applied_at = _positive_float(raw_app.get("applied_at"))
+                created_at = _finite_float(raw_app.get("created_at"), now)
+                updated_at = _finite_float(raw_app.get("updated_at"), now)
+                cover_letter = str(raw_app.get("cover_letter_text") or "")[:20000]
+                artifacts = self._sanitize_backup_artifacts(raw_app.get("artifact_paths"))
+                cur = conn.execute(
+                    "INSERT INTO applications("
+                    " jd_hash, resume_hash, title, job_text, resume_text, status,"
+                    " note, company_values, applied_at, created_at, updated_at,"
+                    " cover_letter_text, artifact_paths"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        jd_hash,
+                        resume_hash,
+                        title,
+                        job_text,
+                        resume_text,
+                        status,
+                        note,
+                        company_values,
+                        applied_at,
+                        created_at,
+                        updated_at,
+                        cover_letter,
+                        json.dumps(artifacts),
+                    ),
+                )
+                new_app_id = int(cur.lastrowid)
+                if isinstance(old_app_id, int) and not isinstance(old_app_id, bool) and old_app_id > 0:
+                    app_id_map[old_app_id] = new_app_id
+                apps_added += 1
+
+                raw_runs = raw_app.get("runs")
+                if isinstance(raw_runs, list):
+                    for raw_run in raw_runs[:25]:
+                        if not isinstance(raw_run, dict):
+                            continue
+                        score = _finite_float(raw_run.get("score"), 0.0)
+                        ats = _finite_float(raw_run.get("ats_percentage"), 0.0)
+                        llm = _finite_float(raw_run.get("llm_score"), 0.0)
+                        failed = 1 if raw_run.get("review_failed") else 0
+                        session = str(raw_run.get("session") or "")[:128]
+                        result_obj = self._strip_run_result(raw_run.get("result"))
+                        try:
+                            result_json = (
+                                json.dumps(result_obj, ensure_ascii=False, allow_nan=False)
+                                if result_obj is not None
+                                else None
+                            )
+                        except (TypeError, ValueError):
+                            result_json = None
+                        r_created = _finite_float(raw_run.get("created_at"), now)
+                        r_updated = _finite_float(raw_run.get("updated_at"), r_created)
+                        conn.execute(
+                            "INSERT INTO runs("
+                            " application_id, session, score, ats_percentage, llm_score,"
+                            " review_failed, result_json, created_at, updated_at"
+                            ") VALUES(?,?,?,?,?,?,?,?,?)",
+                            (new_app_id, session, score, ats, llm, failed, result_json, r_created, r_updated),
+                        )
+
+            for raw_proof in raw_proofs[:500]:
+                if not isinstance(raw_proof, dict):
+                    continue
+                title = str(raw_proof.get("title") or "").strip()[:120]
+                story = str(raw_proof.get("story") or "").strip()[:4000]
+                if not title or not story:
+                    continue
+                old_proof_id = raw_proof.get("id")
+                existing_p = conn.execute(
+                    "SELECT id FROM proof_items WHERE TRIM(title) = ? AND TRIM(story) = ?",
+                    (title, story),
+                ).fetchone()
+                if existing_p is not None:
+                    if isinstance(old_proof_id, int) and not isinstance(old_proof_id, bool) and old_proof_id > 0:
+                        proof_id_map[old_proof_id] = int(existing_p["id"])
+                    continue
+                raw_lens = str(raw_proof.get("story_lens") or "")
+                lens = raw_lens if raw_lens in ALLOWED_STORY_LENSES else ""
+                raw_skills = raw_proof.get("skills")
+                skills = (
+                    [str(s).strip()[:120] for s in raw_skills if str(s).strip()][:20]
+                    if isinstance(raw_skills, list)
+                    else []
+                )
+                old_src = raw_proof.get("source_app_id")
+                mapped_src = (
+                    app_id_map.get(old_src)
+                    if isinstance(old_src, int) and not isinstance(old_src, bool)
+                    else None
+                )
+                p_created = _finite_float(raw_proof.get("created_at"), now)
+                p_updated = _finite_float(raw_proof.get("updated_at"), p_created)
+                cur = conn.execute(
+                    "INSERT INTO proof_items("
+                    " title, story, skills_json, story_lens, source_app_id, created_at, updated_at"
+                    ") VALUES(?,?,?,?,?,?,?)",
+                    (title, story, json.dumps(skills), lens, mapped_src, p_created, p_updated),
+                )
+                new_proof_id = int(cur.lastrowid)
+                if isinstance(old_proof_id, int) and not isinstance(old_proof_id, bool) and old_proof_id > 0:
+                    proof_id_map[old_proof_id] = new_proof_id
+                proofs_added += 1
+
+            existing_debrief_keys: set[tuple] = set()
+            for drow in conn.execute(
+                "SELECT application_id, round_label, interviewed_at, raw_thoughts, questions_json"
+                " FROM interview_debriefs"
+            ).fetchall():
+                existing_debrief_keys.add((
+                    int(drow["application_id"]),
+                    str(drow["round_label"] or ""),
+                    _positive_float(drow["interviewed_at"]),
+                    str(drow["raw_thoughts"] or ""),
+                    str(drow["questions_json"] or "[]"),
+                ))
+
+            for raw_d in debrief_list[:400]:
+                if not isinstance(raw_d, dict):
+                    continue
+                old_app_id = raw_d.get("application_id")
+                if not isinstance(old_app_id, int) or isinstance(old_app_id, bool):
+                    continue
+                mapped_app = app_id_map.get(old_app_id)
+                if mapped_app is None:
+                    continue
+                clean_round = str(raw_d.get("round_label") or "").strip()[:MAX_DEBRIEF_ROUND_LEN]
+                clean_interviewed = _positive_float(raw_d.get("interviewed_at"))
+                clean_interviewers = str(raw_d.get("interviewer_names") or "").strip()[:MAX_DEBRIEF_INTERVIEWERS_LEN]
+                clean_thoughts = str(raw_d.get("raw_thoughts") or "").strip()[:MAX_DEBRIEF_RAW_THOUGHTS]
+                raw_qs = raw_d.get("questions") if isinstance(raw_d.get("questions"), list) else []
+                clean_qs = self._normalize_debrief_questions(raw_qs)
+                questions_json = json.dumps(clean_qs, ensure_ascii=False)
+                dedupe_key = (mapped_app, clean_round, clean_interviewed, clean_thoughts, questions_json)
+                if dedupe_key in existing_debrief_keys:
+                    continue
+                existing_debrief_keys.add(dedupe_key)
+
+                def _remap_vault_list(val: object) -> list[int]:
+                    out: list[int] = []
+                    seen: set[int] = set()
+                    for vid in self._normalize_vault_ids(val if isinstance(val, list) else []):
+                        mapped = proof_id_map.get(vid)
+                        if mapped is not None and mapped not in seen:
+                            seen.add(mapped)
+                            out.append(mapped)
+                    return out
+
+                landed = _remap_vault_list(raw_d.get("landed_vault_ids"))
+                flat = _remap_vault_list(raw_d.get("flat_vault_ids"))
+                clean_next = str(raw_d.get("next_step_note") or "").strip()[:MAX_DEBRIEF_NEXT_STEP_LEN]
+                d_created = _finite_float(raw_d.get("created_at"), now)
+                d_updated = _finite_float(raw_d.get("updated_at"), d_created)
+                conn.execute(
+                    "INSERT INTO interview_debriefs("
+                    " application_id, round_label, interviewed_at, interviewer_names,"
+                    " raw_thoughts, questions_json, landed_vault_ids_json, flat_vault_ids_json,"
+                    " next_step_note, created_at, updated_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        mapped_app,
+                        clean_round,
+                        clean_interviewed,
+                        clean_interviewers,
+                        clean_thoughts,
+                        questions_json,
+                        json.dumps(landed),
+                        json.dumps(flat),
+                        clean_next,
+                        d_created,
+                        d_updated,
+                    ),
+                )
+                debriefs_added += 1
+
+        conn = self.connect_profile()
+        try:
+            checkpoint_wal(conn)
+        finally:
+            conn.close()
+
+        return {
+            "applications_added": apps_added,
+            "proof_items_added": proofs_added,
+            "debriefs_added": debriefs_added,
+        }
+
+    # ------------------------------------------------------------------
     # Unified 4-store privacy deletion (profile + runs + checkpoints + dirs)
     # ------------------------------------------------------------------
 
@@ -2582,7 +2963,7 @@ def _compute_insights_analytics(
                 entry["total"] += 1
                 if q.get("stumped_me"):
                     entry["stumped"] += 1
-                elif q.get("better_next_time") or q.get("better_answer"):
+                if str(q.get("better_next_time") or q.get("better_answer") or "").strip():
                     entry["recovered"] += 1
 
     question_breakdown = [

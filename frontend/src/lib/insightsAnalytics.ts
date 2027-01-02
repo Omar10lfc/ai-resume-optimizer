@@ -471,7 +471,7 @@ export function computeInsightsAnalytics(
       const cur = catStats.get(cat) ?? { total: 0, stumped: 0, recovered: 0 };
       cur.total += 1;
       if (q.stumped_me) cur.stumped += 1;
-      else if (q.better_next_time || q.better_answer) cur.recovered += 1;
+      if (String(q.better_next_time || q.better_answer || "").trim()) cur.recovered += 1;
       catStats.set(cat, cur);
     }
   }

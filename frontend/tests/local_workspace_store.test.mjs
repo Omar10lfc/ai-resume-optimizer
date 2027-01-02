@@ -419,7 +419,7 @@ test("localWorkspaceStore Vault CRUD, punctuation gap matching, concurrent write
     const exported = await exportLocalWorkspaceBackup();
     const json = JSON.stringify(exported);
     assert.equal(exported.format, "canto-workspace-backup");
-    assert.equal(exported.schema_version, 1);
+    assert.equal(exported.schema_version, 2);
 
     // Clear and re-import verifies lossless roundtrip + remapped source_app_id.
     await clearLocalWorkspace();
@@ -431,8 +431,8 @@ test("localWorkspaceStore Vault CRUD, punctuation gap matching, concurrent write
     assert.equal(secondImport.applications_added, 0);
     assert.equal(secondImport.proof_items_added, 0);
 
-    // Reject >10 MB and wrong format/schema_version.
-    await assert.rejects(() => importLocalWorkspaceBackup("x".repeat(10 * 1024 * 1024 + 10)));
+    // Reject >15 MB and wrong format/schema_version.
+    await assert.rejects(() => importLocalWorkspaceBackup("x".repeat(15 * 1024 * 1024 + 10)));
     await assert.rejects(() =>
       importLocalWorkspaceBackup(JSON.stringify({ format: "other", schema_version: 1, applications: [], proof_items: [] })),
     );
@@ -817,11 +817,14 @@ test("api.ts dispatches stateless Journey/Vault locally, falls back on 409 disab
     assert.equal(sentCrossOrigin, false);
     globalThis.fetch = prevFetch2;
 
-    // local_sqlite exportWorkspaceBackup paginates across has_more.
+    // local_sqlite exportWorkspaceBackup uses /api/v1/backup/export, falling back on 404.
     const paginatedCalls = [];
     globalThis.fetch = async (url) => {
       const s = String(url);
       paginatedCalls.push(s);
+      if (s.endsWith("/api/v1/backup/export")) {
+        return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+      }
       if (s.includes("/api/v1/applications?limit=200&offset=0")) {
         return new Response(
           JSON.stringify({
@@ -854,6 +857,27 @@ test("api.ts dispatches stateless Journey/Vault locally, falls back on 409 disab
     const pagedBackup = await api.exportWorkspaceBackup();
     assert.equal(pagedBackup.applications.length, 2);
     assert.ok(paginatedCalls.some((u) => u.includes("offset=1")));
+
+    // local_sqlite exportWorkspaceBackup happy path via /api/v1/backup/export.
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.endsWith("/api/v1/backup/export")) {
+        return new Response(
+          JSON.stringify({
+            format: "canto-workspace-backup",
+            schema_version: 2,
+            exported_at: "2027-01-02T00:00:00Z",
+            applications: [],
+            proof_items: [],
+            interview_debriefs: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected backup fetch: ${s}`);
+    };
+    const directBackup = await api.exportWorkspaceBackup();
+    assert.equal(directBackup.schema_version, 2);
   } finally {
     api.clearBackendStorageModeCache();
     setLocalWorkspaceDriverForTests(null);

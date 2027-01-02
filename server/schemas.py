@@ -627,6 +627,14 @@ class QuestionBankResponse(BaseModel):
     questions: list[QuestionBankItemResponse]
 
 
+class WorkspaceBackupImportSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    applications_added: int
+    proof_items_added: int
+    debriefs_added: int
+
+
 class VaultMatchRequest(BaseModel):
     gap_labels: list[str] = Field(default_factory=list, max_length=100)
 

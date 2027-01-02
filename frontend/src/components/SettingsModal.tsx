@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type FC,
@@ -13,6 +14,7 @@ import {
   Globe,
   Info,
   Key,
+  Lock,
   PlugsConnected,
   Shield,
   Trash,
@@ -42,6 +44,15 @@ import type {
   PaperSize,
   RemotePreference,
 } from "../types";
+import {
+  MIN_PASSPHRASE_LENGTH,
+  decryptWorkspaceBackup,
+  encryptWorkspaceBackup,
+  isEncryptedBackupText,
+  summarizeBackupEnvelope,
+  validatePassphrase,
+} from "../lib/encryptedBackup";
+import type { WorkspaceBackupEnvelope } from "../lib/localWorkspaceStore";
 import { LLM_PROVIDER_OPTIONS, getProviderOption } from "../lib/llmProviders";
 import { clearActiveSession } from "../lib/sessionReattach";
 import { removeStorageValues } from "../lib/storage";
@@ -148,10 +159,24 @@ const SettingsDialog: FC<{
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [cantoExportOpen, setCantoExportOpen] = useState(false);
+  const [cantoPassphrase, setCantoPassphrase] = useState("");
+  const [cantoPassphraseConfirm, setCantoPassphraseConfirm] = useState("");
+  const [cantoRawToUnlock, setCantoRawToUnlock] = useState<string | null>(null);
+  const [cantoUnlockPassphrase, setCantoUnlockPassphrase] = useState("");
+  const [cantoPendingEnvelope, setCantoPendingEnvelope] = useState<WorkspaceBackupEnvelope | null>(null);
+  const [cantoBusy, setCantoBusy] = useState(false);
+  const [cantoMessage, setCantoMessage] = useState<string | null>(null);
+  const [cantoError, setCantoError] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
 
+  const baseId = useId();
+  const cantoPassId = `${baseId}-canto-pass`;
+  const cantoConfirmId = `${baseId}-canto-confirm`;
+  const cantoUnlockId = `${baseId}-canto-unlock`;
   const firstInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const cantoInputRef = useRef<HTMLInputElement>(null);
   const unmountedRef = useRef(false);
   const licenseKeyRef = useRef("");
   const testSeqRef = useRef(0);
@@ -367,8 +392,9 @@ const SettingsDialog: FC<{
       const stamp = new Date().toISOString().slice(0, 10);
       triggerDownload(blobUrl, `canto-workspace-backup-${stamp}.json`);
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      const debriefCount = envelope.interview_debriefs?.length ?? 0;
       setBackupMessage(
-        `Exported ${envelope.applications.length} chapter${envelope.applications.length === 1 ? "" : "s"} and ${envelope.proof_items.length} Vault stor${envelope.proof_items.length === 1 ? "y" : "ies"}.`,
+        `Exported ${envelope.applications.length} chapter${envelope.applications.length === 1 ? "" : "s"}, ${envelope.proof_items.length} Vault stor${envelope.proof_items.length === 1 ? "y" : "ies"}, and ${debriefCount} debrief${debriefCount === 1 ? "" : "s"}.`,
       );
     } catch (err) {
       if (!unmountedRef.current) {
@@ -383,7 +409,7 @@ const SettingsDialog: FC<{
     if (!file) return;
     if (file.size > MAX_BACKUP_BYTES) {
       setBackupMessage(null);
-      setBackupError("Backup file exceeds the 10 MB limit.");
+      setBackupError("Backup file exceeds the 15 MB limit.");
       if (backupInputRef.current) backupInputRef.current.value = "";
       return;
     }
@@ -395,7 +421,7 @@ const SettingsDialog: FC<{
       const summary = await importWorkspaceBackup(raw);
       if (unmountedRef.current) return;
       setBackupMessage(
-        `Imported ${summary.applications_added} chapter${summary.applications_added === 1 ? "" : "s"} and ${summary.proof_items_added} Vault stor${summary.proof_items_added === 1 ? "y" : "ies"}.`,
+        `Imported ${summary.applications_added} chapter${summary.applications_added === 1 ? "" : "s"}, ${summary.proof_items_added} Vault stor${summary.proof_items_added === 1 ? "y" : "ies"}, and ${summary.debriefs_added} debrief${summary.debriefs_added === 1 ? "" : "s"}.`,
       );
       onWorkspaceImported?.();
     } catch (err) {
@@ -405,6 +431,130 @@ const SettingsDialog: FC<{
     } finally {
       if (backupInputRef.current) backupInputRef.current.value = "";
       if (!unmountedRef.current) setBackupBusy(false);
+    }
+  };
+
+  const resetCantoFlows = () => {
+    setCantoExportOpen(false);
+    setCantoPassphrase("");
+    setCantoPassphraseConfirm("");
+    setCantoRawToUnlock(null);
+    setCantoUnlockPassphrase("");
+    setCantoPendingEnvelope(null);
+    setCantoError(null);
+  };
+
+  const handleDownloadEncryptedBackup = async () => {
+    setCantoError(null);
+    setCantoMessage(null);
+    const passErr = validatePassphrase(cantoPassphrase);
+    if (passErr) {
+      setCantoError(passErr);
+      return;
+    }
+    if (cantoPassphrase !== cantoPassphraseConfirm) {
+      setCantoError("Passphrases do not match.");
+      return;
+    }
+    const passphrase = cantoPassphrase;
+    setCantoBusy(true);
+    try {
+      const envelope = await exportWorkspaceBackup();
+      if (unmountedRef.current) return;
+      const encrypted = await encryptWorkspaceBackup(envelope, passphrase);
+      if (unmountedRef.current) return;
+      const blob = new Blob([encrypted], { type: "application/octet-stream" });
+      const blobUrl = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerDownload(blobUrl, `canto-backup-${stamp}.canto`);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      const counts = summarizeBackupEnvelope(envelope);
+      setCantoPassphrase("");
+      setCantoPassphraseConfirm("");
+      setCantoExportOpen(false);
+      setCantoMessage(
+        `Encrypted backup saved (${counts.applications} chapter${counts.applications === 1 ? "" : "s"}, ${counts.proof_items} Vault stor${counts.proof_items === 1 ? "y" : "ies"}, ${counts.interview_debriefs} debrief${counts.interview_debriefs === 1 ? "" : "s"}).`,
+      );
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setCantoError(err instanceof Error ? err.message : "Could not encrypt backup.");
+      }
+    } finally {
+      if (!unmountedRef.current) setCantoBusy(false);
+    }
+  };
+
+  const handleSelectCantoFile = async (file: File | null) => {
+    if (!file) return;
+    setCantoMessage(null);
+    setCantoError(null);
+    setCantoPendingEnvelope(null);
+    setCantoRawToUnlock(null);
+    setCantoUnlockPassphrase("");
+    setCantoExportOpen(false);
+    setCantoPassphrase("");
+    setCantoPassphraseConfirm("");
+    if (file.size > MAX_BACKUP_BYTES) {
+      setCantoError("Backup file exceeds the 15 MB limit.");
+      if (cantoInputRef.current) cantoInputRef.current.value = "";
+      return;
+    }
+    try {
+      const raw = await file.text();
+      if (unmountedRef.current) return;
+      if (isEncryptedBackupText(raw)) {
+        setCantoRawToUnlock(raw);
+      } else {
+        const { parseAndValidateWorkspaceBackup } = await import("../lib/localWorkspaceStore");
+        const envelope = parseAndValidateWorkspaceBackup(raw);
+        if (!unmountedRef.current) setCantoPendingEnvelope(envelope);
+      }
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setCantoError(err instanceof Error ? err.message : "Could not read backup file.");
+      }
+    } finally {
+      if (cantoInputRef.current) cantoInputRef.current.value = "";
+    }
+  };
+
+  const handleUnlockCantoBackup = async () => {
+    if (!cantoRawToUnlock) return;
+    setCantoError(null);
+    setCantoBusy(true);
+    try {
+      const envelope = await decryptWorkspaceBackup(cantoRawToUnlock, cantoUnlockPassphrase);
+      if (unmountedRef.current) return;
+      setCantoUnlockPassphrase("");
+      setCantoRawToUnlock(null);
+      setCantoPendingEnvelope(envelope);
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setCantoError(err instanceof Error ? err.message : "Wrong passphrase or tampered backup file.");
+      }
+    } finally {
+      if (!unmountedRef.current) setCantoBusy(false);
+    }
+  };
+
+  const handleConfirmCantoRestore = async () => {
+    if (!cantoPendingEnvelope) return;
+    setCantoError(null);
+    setCantoBusy(true);
+    try {
+      const summary = await importWorkspaceBackup(cantoPendingEnvelope);
+      if (unmountedRef.current) return;
+      setCantoPendingEnvelope(null);
+      setCantoMessage(
+        `Restored ${summary.applications_added} chapter${summary.applications_added === 1 ? "" : "s"}, ${summary.proof_items_added} Vault stor${summary.proof_items_added === 1 ? "y" : "ies"}, and ${summary.debriefs_added} debrief${summary.debriefs_added === 1 ? "" : "s"}.`,
+      );
+      onWorkspaceImported?.();
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setCantoError(err instanceof Error ? err.message : "Could not restore backup.");
+      }
+    } finally {
+      if (!unmountedRef.current) setCantoBusy(false);
     }
   };
 
@@ -1000,13 +1150,228 @@ const SettingsDialog: FC<{
               </div>
             </div>
 
+            {/* Encrypted .canto backup (recommended) */}
+            <div className="pt-3 border-t border-line space-y-2.5">
+              <div className="space-y-1">
+                <span className="field-label flex items-center gap-1.5">
+                  <Lock weight="bold" className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                  Encrypted .canto backup (recommended)
+                </span>
+                <p className="text-xs text-ink-3 max-w-[65ch] leading-relaxed">
+                  Encrypts your chapters, Proof Vault stories, and interview debriefs inside your browser with AES-256-GCM (PBKDF2-SHA256, 600,000 iterations). Safe to store in Drive, iCloud, or OneDrive. Your passphrase never leaves this browser and cannot be recovered if lost.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cantoBusy}
+                  onClick={() => {
+                    if (cantoExportOpen) {
+                      resetCantoFlows();
+                      return;
+                    }
+                    setCantoRawToUnlock(null);
+                    setCantoUnlockPassphrase("");
+                    setCantoPendingEnvelope(null);
+                    setCantoError(null);
+                    setCantoMessage(null);
+                    setCantoExportOpen(true);
+                  }}
+                  className="btn btn-primary btn-sm min-h-9"
+                >
+                  Export encrypted .canto
+                </button>
+                <button
+                  type="button"
+                  disabled={cantoBusy}
+                  onClick={() => cantoInputRef.current?.click()}
+                  className="btn btn-secondary btn-sm min-h-9"
+                >
+                  Restore .canto backup
+                </button>
+                <input
+                  ref={cantoInputRef}
+                  type="file"
+                  accept=".canto,application/json,.json"
+                  aria-label="Select encrypted .canto backup file"
+                  className="sr-only"
+                  onChange={(e) => void handleSelectCantoFile(e.target.files?.[0] ?? null)}
+                />
+              </div>
+
+              {cantoExportOpen && (
+                <div className="rounded-md2 border border-line bg-inset p-3.5 space-y-3">
+                  <p className="text-xs text-gold leading-relaxed">
+                    Passphrase cannot be recovered. Store it in a password manager before downloading this file.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor={cantoPassId} className="block text-xs font-medium text-ink-2">
+                        Passphrase ({MIN_PASSPHRASE_LENGTH}+ characters)
+                      </label>
+                      <input
+                        id={cantoPassId}
+                        type="password"
+                        autoComplete="new-password"
+                        value={cantoPassphrase}
+                        onChange={(e) => {
+                          setCantoPassphrase(e.target.value);
+                          if (cantoError) setCantoError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            if (!cantoBusy) void handleDownloadEncryptedBackup();
+                          }
+                        }}
+                        placeholder="Enter a strong passphrase"
+                        className="input input-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor={cantoConfirmId} className="block text-xs font-medium text-ink-2">
+                        Confirm passphrase
+                      </label>
+                      <input
+                        id={cantoConfirmId}
+                        type="password"
+                        autoComplete="new-password"
+                        value={cantoPassphraseConfirm}
+                        onChange={(e) => {
+                          setCantoPassphraseConfirm(e.target.value);
+                          if (cantoError) setCantoError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            if (!cantoBusy) void handleDownloadEncryptedBackup();
+                          }
+                        }}
+                        placeholder="Re-enter passphrase"
+                        className="input input-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={cantoBusy}
+                      onClick={() => void handleDownloadEncryptedBackup()}
+                      className="btn btn-primary btn-sm min-h-9"
+                    >
+                      {cantoBusy ? "Encrypting..." : "Download .canto backup"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cantoBusy}
+                      onClick={resetCantoFlows}
+                      className="btn btn-ghost btn-sm min-h-9"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cantoRawToUnlock !== null && (
+                <div className="rounded-md2 border border-line bg-inset p-3.5 space-y-2.5">
+                  <label htmlFor={cantoUnlockId} className="block text-xs font-medium text-ink-2">
+                    Enter passphrase to unlock this .canto backup
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                    <input
+                      id={cantoUnlockId}
+                      type="password"
+                      autoComplete="current-password"
+                      value={cantoUnlockPassphrase}
+                      onChange={(e) => {
+                        setCantoUnlockPassphrase(e.target.value);
+                        if (cantoError) setCantoError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (!cantoBusy && cantoUnlockPassphrase) void handleUnlockCantoBackup();
+                        }
+                      }}
+                      placeholder="Backup passphrase"
+                      className="input input-sm flex-1"
+                    />
+                    <button
+                      type="button"
+                      disabled={cantoBusy || !cantoUnlockPassphrase}
+                      onClick={() => void handleUnlockCantoBackup()}
+                      className="btn btn-primary btn-sm min-h-9 shrink-0"
+                    >
+                      {cantoBusy ? "Unlocking..." : "Unlock backup"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cantoBusy}
+                      onClick={resetCantoFlows}
+                      className="btn btn-ghost btn-sm min-h-9 shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cantoPendingEnvelope !== null && (() => {
+                const counts = summarizeBackupEnvelope(cantoPendingEnvelope);
+                return (
+                  <div className="rounded-md2 border border-accent/35 bg-accent-tint p-3.5 space-y-2.5">
+                    <p className="text-xs font-semibold text-ink">
+                      Ready to restore (schema v{counts.schema_version})
+                    </p>
+                    <p className="text-xs text-ink-2 leading-relaxed tabular-nums">
+                      {counts.applications} chapter{counts.applications === 1 ? "" : "s"}, {counts.proof_items} Vault stor{counts.proof_items === 1 ? "y" : "ies"}, {counts.interview_debriefs} debrief{counts.interview_debriefs === 1 ? "" : "s"} ({counts.questions} question{counts.questions === 1 ? "" : "s"}). Existing duplicates are skipped safely.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={cantoBusy}
+                        onClick={() => void handleConfirmCantoRestore()}
+                        className="btn btn-primary btn-sm min-h-9"
+                      >
+                        {cantoBusy ? "Restoring..." : "Confirm restore"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cantoBusy}
+                        onClick={resetCantoFlows}
+                        className="btn btn-ghost btn-sm min-h-9"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div aria-live="polite">
+                {cantoMessage && (
+                  <p className="flex items-center gap-1 text-xs text-ok">
+                    <Check weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    {cantoMessage}
+                  </p>
+                )}
+                {cantoError && (
+                  <p role="alert" className="flex items-start gap-1.5 text-xs text-danger leading-relaxed">
+                    <WarningCircle weight="bold" className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    {cantoError}
+                  </p>
+                )}
+              </div>
+            </div>
+
             {/* Workspace backup (JSON) */}
             <div className="pt-3 border-t border-line">
               <span className="field-label">Workspace backup (JSON)</span>
               <p className="text-xs text-ink-3 mb-2.5 max-w-[65ch] leading-relaxed">
                 {isStateless
                   ? "Browser-local storage active on this hosted backend. Chapters and Proof Vault stories stay in this browser; export a JSON backup to keep a copy or move devices."
-                  : "Export your Journey chapters and Proof Vault stories as JSON, or import chapter bookmarks, notes, company values, stages, and Vault stories (saved locally on this computer with automatic crash-safe backups; run snapshots and resume text are skipped; duplicates are skipped)."}
+                  : "Export your Journey chapters, runs, Proof Vault stories, and interview debriefs as JSON (saved locally on this computer with automatic crash-safe backups; duplicates are skipped)."}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button

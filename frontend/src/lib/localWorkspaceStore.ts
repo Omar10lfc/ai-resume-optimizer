@@ -33,7 +33,7 @@ export const MAX_LOCAL_APPLICATIONS = 200;
 export const MAX_RUNS_PER_APP = 10;
 export const MAX_LOCAL_PROOF_ITEMS = 200;
 export const MAX_LOCAL_DEBRIEFS = 400;
-export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+export const MAX_BACKUP_BYTES = 15 * 1024 * 1024;
 export const FOLLOWUP_NUDGE_DAYS = 7;
 export const MAX_OVERDUE_FOLLOWUPS = 10;
 export const MAX_FIELD_GAPS = 5;
@@ -149,10 +149,11 @@ export interface WorkspaceBackupApplication {
 
 export interface WorkspaceBackupEnvelope {
   format: "canto-workspace-backup";
-  schema_version: 1;
+  schema_version: 1 | 2;
   exported_at: string;
   applications: WorkspaceBackupApplication[];
   proof_items: ProofItem[];
+  interview_debriefs: InterviewDebrief[];
 }
 
 let testDriver: LocalStorageDriver | null = null;
@@ -934,8 +935,8 @@ function normalizeDebriefQuestions(raw: unknown): DebriefQuestionEntry[] {
       prompt,
       category,
       stumped_me: Boolean(entry.stumped_me),
-      my_answer: cleanStr(entry.my_answer, 2000),
-      better_next_time: cleanStr(entry.better_next_time, 2000),
+      my_answer: cleanStr(entry.my_answer, 2000).trim(),
+      better_next_time: cleanStr(entry.better_next_time || entry.better_answer, 2000).trim(),
       tags,
     });
   }
@@ -959,6 +960,9 @@ function normalizeVaultIds(raw: unknown): number[] {
 
 export async function listLocalDebriefs(appId: number): Promise<InterviewDebrief[]> {
   const state = await readState();
+  if (!state.applications.some((a) => a.id === appId)) {
+    throw new LocalStoreError(404, "UNKNOWN_APPLICATION", "Unknown application.");
+  }
   return state.debriefs
     .filter((d) => d.application_id === appId)
     .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
@@ -1062,13 +1066,16 @@ export async function listLocalDebriefQuestions(params?: {
     for (const entry of d.questions ?? []) {
       const prompt = (entry.prompt || "").trim();
       if (!prompt) continue;
+      const better = String(
+        entry.better_next_time || (entry as unknown as Record<string, unknown>).better_answer || "",
+      ).trim();
       if (params?.stumped_only && !entry.stumped_me) continue;
       if (catFilter && entry.category !== catFilter) continue;
       if (query) {
         const hay = [
           prompt,
           entry.my_answer,
-          entry.better_next_time,
+          better,
           appTitle,
           d.round_label,
           ...(entry.tags ?? []),
@@ -1085,6 +1092,7 @@ export async function listLocalDebriefQuestions(params?: {
         interviewed_at: d.interviewed_at,
         updated_at: d.updated_at,
         ...entry,
+        better_next_time: better,
       });
     }
   }
@@ -1271,10 +1279,11 @@ export async function matchLocalVaultGaps(gapLabels: string[]): Promise<VaultMat
 export function buildWorkspaceBackupEnvelope(
   applications: ApplicationDetail[],
   proofItems: ProofItem[],
+  debriefs: InterviewDebrief[] = [],
 ): WorkspaceBackupEnvelope {
   return {
     format: "canto-workspace-backup",
-    schema_version: 1,
+    schema_version: 2,
     exported_at: new Date().toISOString(),
     applications: applications.map((app) => ({
       id: app.id,
@@ -1304,6 +1313,20 @@ export function buildWorkspaceBackupEnvelope(
       created_at: nonNegNum(item.created_at, 0),
       updated_at: nonNegNum(item.updated_at, 0),
     })),
+    interview_debriefs: debriefs.slice(0, MAX_LOCAL_DEBRIEFS).map((d) => ({
+      id: d.id,
+      application_id: d.application_id,
+      round_label: cleanStr(d.round_label, 80).trim(),
+      interviewed_at: positiveNumOrNull(d.interviewed_at),
+      interviewer_names: cleanStr(d.interviewer_names, 200).trim(),
+      raw_thoughts: cleanStr(d.raw_thoughts, 6000).trim(),
+      questions: normalizeDebriefQuestions(d.questions),
+      landed_vault_ids: normalizeVaultIds(d.landed_vault_ids),
+      flat_vault_ids: normalizeVaultIds(d.flat_vault_ids),
+      next_step_note: cleanStr(d.next_step_note, 600).trim(),
+      created_at: nonNegNum(d.created_at, 0),
+      updated_at: nonNegNum(d.updated_at, 0),
+    })),
   };
 }
 
@@ -1312,14 +1335,14 @@ export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBacku
     throw new LocalStoreError(400, "INVALID_INPUT", "Backup file is empty.");
   }
   if (rawJson.length > MAX_BACKUP_BYTES) {
-    throw new LocalStoreError(413, "PAYLOAD_TOO_LARGE", "Backup file exceeds the 10 MB limit.");
+    throw new LocalStoreError(413, "PAYLOAD_TOO_LARGE", "Backup file exceeds the 15 MB limit.");
   }
   const byteLen =
     typeof TextEncoder !== "undefined"
       ? new TextEncoder().encode(rawJson).byteLength
       : rawJson.length;
   if (byteLen > MAX_BACKUP_BYTES) {
-    throw new LocalStoreError(413, "PAYLOAD_TOO_LARGE", "Backup file exceeds the 10 MB limit.");
+    throw new LocalStoreError(413, "PAYLOAD_TOO_LARGE", "Backup file exceeds the 15 MB limit.");
   }
   let parsed: unknown;
   try {
@@ -1332,7 +1355,7 @@ export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBacku
   if (
     !isPlainRecord(parsed) ||
     parsed.format !== "canto-workspace-backup" ||
-    parsed.schema_version !== 1 ||
+    (parsed.schema_version !== 1 && parsed.schema_version !== 2) ||
     !Array.isArray(parsed.applications) ||
     !Array.isArray(parsed.proof_items)
   ) {
@@ -1393,27 +1416,58 @@ export function parseAndValidateWorkspaceBackup(rawJson: string): WorkspaceBacku
     });
   }
 
+  const interview_debriefs: InterviewDebrief[] = [];
+  if (Array.isArray(parsed.interview_debriefs)) {
+    for (const rawDebrief of parsed.interview_debriefs.slice(0, MAX_LOCAL_DEBRIEFS)) {
+      if (!isPlainRecord(rawDebrief)) continue;
+      const appId = positiveIntOrNull(rawDebrief.application_id);
+      if (appId === null) continue;
+      interview_debriefs.push({
+        id: positiveIntOrNull(rawDebrief.id) ?? interview_debriefs.length + 1,
+        application_id: appId,
+        round_label: cleanStr(rawDebrief.round_label, 80).trim(),
+        interviewed_at: positiveNumOrNull(rawDebrief.interviewed_at),
+        interviewer_names: cleanStr(rawDebrief.interviewer_names, 200).trim(),
+        raw_thoughts: cleanStr(rawDebrief.raw_thoughts, 6000).trim(),
+        questions: normalizeDebriefQuestions(rawDebrief.questions),
+        landed_vault_ids: normalizeVaultIds(rawDebrief.landed_vault_ids),
+        flat_vault_ids: normalizeVaultIds(rawDebrief.flat_vault_ids),
+        next_step_note: cleanStr(rawDebrief.next_step_note, 600).trim(),
+        created_at: nonNegNum(rawDebrief.created_at, nowSec),
+        updated_at: nonNegNum(rawDebrief.updated_at, nowSec),
+      });
+    }
+  }
+
   return {
     format: "canto-workspace-backup",
-    schema_version: 1,
+    schema_version: parsed.schema_version,
     exported_at:
       typeof parsed.exported_at === "string"
         ? parsed.exported_at.slice(0, 64)
         : new Date().toISOString(),
     applications,
     proof_items,
+    interview_debriefs,
   };
 }
 
 export async function exportLocalWorkspaceBackup(): Promise<WorkspaceBackupEnvelope> {
   const state = await readState();
-  return buildWorkspaceBackupEnvelope(state.applications.map(toDetail), state.proof_items);
+  return buildWorkspaceBackupEnvelope(
+    state.applications.map(toDetail),
+    state.proof_items,
+    state.debriefs,
+  );
 }
 
 export async function importLocalWorkspaceBackup(
-  rawJson: string,
-): Promise<{ applications_added: number; proof_items_added: number }> {
-  const backup = parseAndValidateWorkspaceBackup(rawJson);
+  rawOrEnvelope: string | WorkspaceBackupEnvelope,
+): Promise<{ applications_added: number; proof_items_added: number; debriefs_added: number }> {
+  const backup =
+    typeof rawOrEnvelope === "string"
+      ? parseAndValidateWorkspaceBackup(rawOrEnvelope)
+      : parseAndValidateWorkspaceBackup(JSON.stringify(rawOrEnvelope));
   const hashedApps = await Promise.all(
     backup.applications.map(async (app) => ({
       app,
@@ -1425,8 +1479,10 @@ export async function importLocalWorkspaceBackup(
   return withWriteLock(async () => {
     const state = await readState();
     const appIdMap = new Map<number, number>();
+    const proofIdMap = new Map<number, number>();
     let applicationsAdded = 0;
     let proofItemsAdded = 0;
+    let debriefsAdded = 0;
 
     for (const { app, jdHash, resumeHash } of hashedApps) {
       const existing = state.applications.find(
@@ -1463,11 +1519,16 @@ export async function importLocalWorkspaceBackup(
       const existing = state.proof_items.find(
         (p) => p.title.trim() === item.title && p.story.trim() === item.story,
       );
-      if (existing) continue;
+      if (existing) {
+        proofIdMap.set(item.id, existing.id);
+        continue;
+      }
+      const newProofId = state.nextProofId++;
+      proofIdMap.set(item.id, newProofId);
       const mappedSource =
         item.source_app_id !== null ? (appIdMap.get(item.source_app_id) ?? null) : null;
       state.proof_items.push({
-        id: state.nextProofId++,
+        id: newProofId,
         title: item.title,
         story: item.story,
         skills: item.skills,
@@ -1479,10 +1540,75 @@ export async function importLocalWorkspaceBackup(
       proofItemsAdded += 1;
     }
 
+    const debriefKey = (
+      appId: number,
+      roundLabel: string,
+      interviewedAt: number | null,
+      rawThoughts: string,
+      questions: InterviewDebrief["questions"],
+    ) =>
+      `${appId}\0${roundLabel}\0${interviewedAt ?? ""}\0${rawThoughts}\0${JSON.stringify(questions)}`;
+
+    const seenDebriefs = new Set(
+      state.debriefs.map((d) =>
+        debriefKey(d.application_id, d.round_label, d.interviewed_at, d.raw_thoughts, d.questions),
+      ),
+    );
+
+    for (const d of backup.interview_debriefs) {
+      const mappedAppId = appIdMap.get(d.application_id);
+      if (mappedAppId === undefined) continue;
+      const key = debriefKey(
+        mappedAppId,
+        d.round_label,
+        d.interviewed_at,
+        d.raw_thoughts,
+        d.questions,
+      );
+      if (seenDebriefs.has(key)) continue;
+      seenDebriefs.add(key);
+      const remapIds = (ids: number[]) => {
+        const out: number[] = [];
+        const seen = new Set<number>();
+        for (const id of ids) {
+          const mapped = proofIdMap.get(id);
+          if (mapped !== undefined && !seen.has(mapped)) {
+            seen.add(mapped);
+            out.push(mapped);
+          }
+        }
+        return out;
+      };
+      state.debriefs.push({
+        id: state.nextDebriefId++,
+        application_id: mappedAppId,
+        round_label: d.round_label,
+        interviewed_at: d.interviewed_at,
+        interviewer_names: d.interviewer_names,
+        raw_thoughts: d.raw_thoughts,
+        questions: d.questions,
+        landed_vault_ids: remapIds(d.landed_vault_ids),
+        flat_vault_ids: remapIds(d.flat_vault_ids),
+        next_step_note: d.next_step_note,
+        created_at: d.created_at,
+        updated_at: d.updated_at,
+      });
+      debriefsAdded += 1;
+    }
+
+    if (state.debriefs.length > MAX_LOCAL_DEBRIEFS) {
+      state.debriefs.sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+      state.debriefs = state.debriefs.slice(0, MAX_LOCAL_DEBRIEFS);
+    }
+
     pruneOldestApplications(state);
     pruneProofItems(state);
     await activeDriver().write(state);
-    return { applications_added: applicationsAdded, proof_items_added: proofItemsAdded };
+    return {
+      applications_added: applicationsAdded,
+      proof_items_added: proofItemsAdded,
+      debriefs_added: debriefsAdded,
+    };
   });
 }
 

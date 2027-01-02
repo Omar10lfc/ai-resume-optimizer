@@ -118,6 +118,7 @@ from server.schemas import (
     UpdateApplicationRequest,
     VaultMatchRequest,
     VaultMatchResponse,
+    WorkspaceBackupImportSummaryResponse,
 )
 from server.workspace_store import default_workspace_store
 
@@ -503,8 +504,10 @@ def _parse_weak_spot_questions(raw_json: str) -> list[str]:
             code="VALIDATION_ERROR",
         )
     try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
+        def _reject_const(val: str) -> None:
+            raise ValueError(f"Invalid JSON constant: {val}")
+        parsed = json.loads(text, parse_constant=_reject_const)
+    except (json.JSONDecodeError, ValueError, RecursionError):
         raise APIHTTPException(
             HTTP_422_UNPROCESSABLE_CONTENT,
             "weak_spot_questions_json must be a JSON array of strings.",
@@ -518,12 +521,17 @@ def _parse_weak_spot_questions(raw_json: str) -> list[str]:
         )
     out: list[str] = []
     for item in parsed:
-        if isinstance(item, str):
-            cleaned = item.strip()[:240]
-            if cleaned:
-                out.append(cleaned)
-                if len(out) >= 5:
-                    break
+        if not isinstance(item, str):
+            raise APIHTTPException(
+                HTTP_422_UNPROCESSABLE_CONTENT,
+                "weak_spot_questions_json must be a JSON array of strings.",
+                code="VALIDATION_ERROR",
+            )
+        cleaned = item.strip()[:240]
+        if cleaned:
+            out.append(cleaned)
+            if len(out) >= 5:
+                break
     return out
 
 
@@ -1960,6 +1968,10 @@ def create_app() -> FastAPI:
         """List post-interview debriefs for a chapter newest-first."""
         store = default_workspace_store()
         _require_profile_enabled(store)
+        if store.get_application(app_id) is None:
+            raise APIHTTPException(
+                HTTP_404_NOT_FOUND, "Unknown application.", code="UNKNOWN_APPLICATION"
+            )
         return {"debriefs": store.list_debriefs(app_id)}
 
     @app.post(
@@ -2056,6 +2068,76 @@ def create_app() -> FastAPI:
                 q=q,
             )
         }
+
+    @app.get("/api/v1/backup/export")
+    def export_workspace_backup() -> dict:
+        """Export local SQLite workspace backup envelope (schema v2)."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        return store.export_workspace_backup()
+
+    @app.post(
+        "/api/v1/backup/import",
+        response_model=WorkspaceBackupImportSummaryResponse,
+    )
+    async def import_workspace_backup(request: Request) -> dict:
+        """Atomically import a validated Canto backup JSON envelope (max 15 MB)."""
+        store = default_workspace_store()
+        _require_profile_enabled(store)
+        max_bytes = 15 * 1024 * 1024
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > max_bytes:
+                    raise APIHTTPException(
+                        413,
+                        "Backup file exceeds the 15 MB limit.",
+                        code="PAYLOAD_TOO_LARGE",
+                    )
+            except ValueError:
+                pass
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > max_bytes:
+                raise APIHTTPException(
+                    413,
+                    "Backup file exceeds the 15 MB limit.",
+                    code="PAYLOAD_TOO_LARGE",
+                )
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+        if not raw_body.strip():
+            raise APIHTTPException(
+                HTTP_400_BAD_REQUEST,
+                "Backup file is empty.",
+                code="INVALID_INPUT",
+            )
+        try:
+            def _reject_const(val: str) -> None:
+                raise ValueError(f"Invalid JSON constant: {val}")
+            parsed = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_const)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+            raise APIHTTPException(
+                HTTP_400_BAD_REQUEST,
+                "Backup file is not valid JSON.",
+                code="INVALID_INPUT",
+            ) from None
+        if not isinstance(parsed, dict):
+            raise APIHTTPException(
+                HTTP_400_BAD_REQUEST,
+                "Unsupported Canto backup format or version.",
+                code="INVALID_INPUT",
+            )
+        try:
+            return store.import_workspace_backup(parsed)
+        except ValueError as exc:
+            raise APIHTTPException(
+                HTTP_400_BAD_REQUEST,
+                str(exc),
+                code="INVALID_INPUT",
+            ) from None
 
     @app.delete("/api/v1/data", response_model=DeleteAllDataResponse)
     def delete_all_data() -> dict:

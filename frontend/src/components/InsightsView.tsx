@@ -364,13 +364,18 @@ export const InsightsView: FC<InsightsViewProps> = ({
                 </div>
                 {data.question_breakdown.length > 0 ? (
                   <BreakdownBars
-                    rows={data.question_breakdown.map((item) => ({
-                      key: item.category,
-                      label: item.label,
-                      count: item.total,
-                      note: item.stumped_count > 0 ? `${formatInt(item.stumped_count)} stumped` : undefined,
-                      colorVar: item.stumped_count > 0 ? "var(--gold)" : "var(--info)",
-                    }))}
+                    rows={data.question_breakdown.map((item) => {
+                      const parts: string[] = [];
+                      if (item.stumped_count > 0) parts.push(`${formatInt(item.stumped_count)} stumped`);
+                      if (item.recovered_count > 0) parts.push(`${formatInt(item.recovered_count)} prepped`);
+                      return {
+                        key: item.category,
+                        label: item.label,
+                        count: item.total,
+                        note: parts.length > 0 ? parts.join(" · ") : undefined,
+                        colorVar: item.stumped_count > 0 ? "var(--gold)" : "var(--info)",
+                      };
+                    })}
                     ariaLabel="Interview questions by category"
                   />
                 ) : (
