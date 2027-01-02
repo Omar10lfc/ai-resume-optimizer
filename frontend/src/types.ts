@@ -480,7 +480,7 @@ export interface FunnelDiagnostic {
   headline: string;
   explanation: string;
   next_action_label: string;
-  next_action_target: "craft" | "journey" | "vault";
+  next_action_target: "craft" | "triage" | "question_bank" | "vault" | "journey";
 }
 
 export interface InsightsDeltas {
@@ -630,6 +630,7 @@ export interface JourneyInsights {
   field_gaps: FieldGapInsight[];
   overdue_followups?: OverdueFollowup[];
   funnel?: FunnelConversion;
+  diagnostic?: FunnelDiagnostic;
 }
 
 export interface BulletTalkingPoint {

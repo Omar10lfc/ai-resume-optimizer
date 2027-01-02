@@ -23,6 +23,7 @@ export interface InsightsViewProps {
   onNavigateSpace: (space: WorkspaceSpace) => void;
   onOpenReviewPacket?: (range: InsightsRange) => void;
   onOpenQuestionBank?: () => void;
+  onOpenSettings?: () => void;
   refreshToken?: number;
   initialData?: InsightsAnalyticsResponse | null;
 }
@@ -39,6 +40,7 @@ export const InsightsView: FC<InsightsViewProps> = ({
   onNavigateSpace,
   onOpenReviewPacket,
   onOpenQuestionBank,
+  onOpenSettings,
   refreshToken = 0,
   initialData = null,
 }) => {
@@ -315,7 +317,18 @@ export const InsightsView: FC<InsightsViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => onNavigateSpace(data.diagnostic.next_action_target)}
+                onClick={() => {
+                  const target = data.diagnostic.next_action_target;
+                  if (target === "question_bank") {
+                    if (onOpenQuestionBank) onOpenQuestionBank();
+                    else onNavigateSpace("journey");
+                  } else if (target === "triage") {
+                    if (onOpenSettings) onOpenSettings();
+                    else onNavigateSpace("craft");
+                  } else {
+                    onNavigateSpace(target);
+                  }
+                }}
                 className="btn btn-secondary btn-sm min-h-9 shrink-0 self-start sm:self-center"
               >
                 <span>{data.diagnostic.next_action_label}</span>

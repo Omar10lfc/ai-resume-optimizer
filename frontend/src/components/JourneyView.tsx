@@ -51,6 +51,7 @@ import {
   formatConversionPct,
   restoreOverdueFollowup,
 } from "../lib/journeyFollowup";
+import { computeFunnelDiagnostic } from "../lib/funnelDiagnostics";
 import type {
   ApplicationDetail,
   ApplicationSummary,
@@ -58,6 +59,7 @@ import type {
   JourneyInsights,
   OverdueFollowup,
   StageCounts,
+  WorkspaceSpace,
 } from "../types";
 import { InlineAlert } from "./InlineAlert";
 import { InterviewPocketModal } from "./InterviewPocketModal";
@@ -73,6 +75,8 @@ const QuestionBankDrawer = lazy(() =>
 export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
   onAddProofForSkill: (skill: string) => void;
+  onNavigateSpace?: (space: WorkspaceSpace) => void;
+  onOpenSettings?: () => void;
   onNotify?: (tone: "info" | "success" | "warn" | "danger", message: string) => void;
   onJourneyChanged?: () => void;
   refreshToken?: number;
@@ -377,6 +381,8 @@ export const FollowupDraftModal: FC<FollowupDraftModalProps> = ({ item, onClose 
 export const JourneyView: FC<JourneyViewProps> = ({
   onCraftSavedChapter,
   onAddProofForSkill,
+  onNavigateSpace,
+  onOpenSettings,
   onNotify,
   onJourneyChanged,
   refreshToken = 0,
@@ -385,6 +391,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
   storageMode = "local_sqlite",
 }) => {
   const baseId = useId();
+  const chaptersHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const [filter, setFilter] = useState<JourneyFilter>("all");
   const [hasSwitchedFilter, setHasSwitchedFilter] = useState(false);
@@ -953,6 +960,43 @@ export const JourneyView: FC<JourneyViewProps> = ({
   const funnel = insights
     ? insights.funnel ?? computeFunnelFromStageCounts(insights.stage_counts)
     : null;
+  const diagnostic =
+    insights?.diagnostic ??
+    (funnel
+      ? computeFunnelDiagnostic({
+          tailored: funnel.tailored,
+          applied: funnel.applied,
+          interviewing: funnel.interviewing,
+          offer: funnel.offer,
+        })
+      : null);
+  const isBottleneck =
+    diagnostic !== null &&
+    diagnostic.stage !== "insufficient_data" &&
+    diagnostic.stage !== "healthy";
+  const handleDiagnosticAction = () => {
+    if (!diagnostic) return;
+    if (diagnostic.next_action_target === "question_bank") {
+      setQuestionBankOpen(true);
+    } else if (diagnostic.next_action_target === "triage") {
+      if (onOpenSettings) onOpenSettings();
+      else onNavigateSpace?.("craft");
+    } else if (diagnostic.next_action_target === "craft") {
+      onNavigateSpace?.("craft");
+    } else if (diagnostic.next_action_target === "vault") {
+      onNavigateSpace?.("vault");
+    } else {
+      const reduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      chaptersHeadingRef.current?.scrollIntoView({
+        behavior: reduced ? "auto" : "smooth",
+        block: "start",
+      });
+      chaptersHeadingRef.current?.focus();
+    }
+  };
   const maxRoleCount = Math.max(
     1,
     ...fieldGaps.map((g) =>
@@ -1085,7 +1129,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
 
         {/* 3. Your chapters tracker */}
         <section className="space-y-4" aria-labelledby={`${baseId}-chapters`}>
-          <h2 id={`${baseId}-chapters`} className="font-serif text-[18px] font-semibold text-ink">
+          <h2 id={`${baseId}-chapters`} ref={chaptersHeadingRef} tabIndex={-1} className="font-serif text-[18px] font-semibold text-ink">
             Your chapters
           </h2>
 
@@ -1538,6 +1582,32 @@ export const JourneyView: FC<JourneyViewProps> = ({
                 </li>
               ))}
             </ul>
+            {diagnostic && (
+              <div
+                className={`rounded-md2 border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isBottleneck
+                    ? "border-warn/30 bg-warn-tint"
+                    : "border-line bg-inset"
+                }`}
+              >
+                <div className="space-y-1 max-w-[65ch]">
+                  <p className="text-[14px] font-semibold text-ink">
+                    {diagnostic.headline}
+                  </p>
+                  <p className="text-[13px] text-ink-2 leading-relaxed">
+                    {diagnostic.explanation}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDiagnosticAction}
+                  className="btn btn-secondary btn-sm min-h-9 shrink-0 self-start sm:self-center"
+                >
+                  <span>{diagnostic.next_action_label}</span>
+                  <ArrowRight weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </section>
         )}
 

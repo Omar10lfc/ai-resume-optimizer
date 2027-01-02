@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import sqlite3
 import threading
@@ -461,6 +462,7 @@ def _empty_journey_insights() -> dict:
         "offer": 0,
         "archived": 0,
     }
+    funnel = _compute_funnel(stage_counts)
     return {
         "weekly_effort": {
             "crafted_7d": 0,
@@ -471,7 +473,13 @@ def _empty_journey_insights() -> dict:
         "stage_counts": stage_counts,
         "field_gaps": [],
         "overdue_followups": [],
-        "funnel": _compute_funnel(stage_counts),
+        "funnel": funnel,
+        "diagnostic": _compute_funnel_diagnostic(
+            tailored=funnel["tailored"],
+            applied=funnel["applied"],
+            interviewing=funnel["interviewing"],
+            offer=funnel["offer"],
+        ),
     }
 
 
@@ -1467,6 +1475,22 @@ class WorkspaceStore:
                 proof_rows = conn.execute(
                     "SELECT title, story, skills_json FROM proof_items"
                 ).fetchall()
+                has_debriefs = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interview_debriefs'"
+                    ).fetchone()
+                    is not None
+                )
+                debrief_rows = (
+                    conn.execute(
+                        """SELECT d.application_id, d.round_label, d.questions_json, a.status
+                           FROM interview_debriefs d
+                           JOIN applications a ON a.id = d.application_id
+                           WHERE a.status NOT IN ('archived', 'rejected')"""
+                    ).fetchall()
+                    if has_debriefs
+                    else []
+                )
             finally:
                 conn.close()
 
@@ -1490,6 +1514,24 @@ class WorkspaceStore:
                 for r in overdue_rows
             ]
             insights["funnel"] = _compute_funnel(insights["stage_counts"])
+            offer_app_ids = {
+                int(r["application_id"])
+                for r in debrief_rows
+                if str(r["status"] or "") == "offer"
+            }
+            screen_apps, advanced_from_screen_apps, stumped_count = _summarize_debrief_rounds(
+                [dict(r) for r in debrief_rows],
+                offer_app_ids=offer_app_ids,
+            )
+            insights["diagnostic"] = _compute_funnel_diagnostic(
+                tailored=insights["funnel"]["tailored"],
+                applied=insights["funnel"]["applied"],
+                interviewing=insights["funnel"]["interviewing"],
+                offer=insights["funnel"]["offer"],
+                screen_apps=screen_apps,
+                advanced_from_screen_apps=advanced_from_screen_apps,
+                stumped_count=stumped_count,
+            )
 
             gap_counts: dict[str, int] = {}
             gap_roles: dict[str, list[str]] = {}
@@ -1579,7 +1621,12 @@ class WorkspaceStore:
                     is not None
                 )
                 debrief_rows = (
-                    conn.execute("SELECT created_at, questions_json FROM interview_debriefs").fetchall()
+                    conn.execute(
+                        """SELECT d.application_id, d.round_label, d.created_at, d.questions_json
+                           FROM interview_debriefs d
+                           JOIN applications a ON a.id = d.application_id
+                           WHERE a.status NOT IN ('archived', 'rejected')"""
+                    ).fetchall()
                     if has_debriefs
                     else []
                 )
@@ -2840,13 +2887,89 @@ def _metric_delta(
     return {"diff": diff, "pct": pct}
 
 
+_RECRUITER_SCREEN_OVERRIDE_RE = re.compile(
+    r"\b(?:recruiter\s+tech(?:nical)?\s+screen|tech(?:nical)?\s+recruiter(?:\s+phone)?\s+screen|"
+    r"non-technical\s+screen|final\s+recruiter\s+call|product\s+design\s+recruiter\s+intro)\b",
+    re.IGNORECASE,
+)
+_ONSITE_ROUND_RE = re.compile(
+    r"\b(?:technical|tech|onsite|on-site|system\s+design|design|coding|live|pair|"
+    r"case|panel|final|loop|architecture|take-home|take\s+home|bar\s+raiser|executive)\b",
+    re.IGNORECASE,
+)
+_SCREEN_ROUND_RE = re.compile(
+    r"\b(?:screen|recruiter|phone|intro|hiring\s+manager|hm)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_onsite_round(label: str) -> bool:
+    text = label or ""
+    if _RECRUITER_SCREEN_OVERRIDE_RE.search(text):
+        return False
+    return bool(_ONSITE_ROUND_RE.search(text))
+
+
+def _is_screen_round(label: str) -> bool:
+    text = label or ""
+    if _RECRUITER_SCREEN_OVERRIDE_RE.search(text):
+        return True
+    return bool(_SCREEN_ROUND_RE.search(text)) and not _is_onsite_round(text)
+
+
+def _clamp_non_neg_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if not math.isfinite(value):
+        return 0
+    return max(0, int(value))
+
+
+def _summarize_debrief_rounds(
+    debriefs: list[dict],
+    offer_app_ids: set[int] | None = None,
+) -> tuple[int, int, int]:
+    """Return ``(screen_apps, advanced_from_screen_apps, stumped_count)``."""
+    offers = offer_app_ids or set()
+    screen_app_ids: set[int] = set()
+    onsite_app_ids: set[int] = set()
+    stumped_count = 0
+    for d in debriefs:
+        app_id = d.get("application_id")
+        round_label = str(d.get("round_label") or "")
+        if isinstance(app_id, int) and not isinstance(app_id, bool) and app_id > 0:
+            if _is_onsite_round(round_label):
+                onsite_app_ids.add(app_id)
+            elif _is_screen_round(round_label):
+                screen_app_ids.add(app_id)
+        raw_questions = d.get("questions_json")
+        questions = raw_questions if isinstance(raw_questions, list) else _decode_json(raw_questions)
+        if isinstance(questions, list):
+            for q in questions:
+                if isinstance(q, dict) and q.get("stumped_me"):
+                    stumped_count += 1
+    advanced = len(screen_app_ids & (onsite_app_ids | offers))
+    return len(screen_app_ids), advanced, stumped_count
+
+
 def _compute_funnel_diagnostic(
     *,
     tailored: int,
     applied: int,
     interviewing: int,
     offer: int,
+    screen_apps: int = 0,
+    advanced_from_screen_apps: int = 0,
+    stumped_count: int = 0,
 ) -> dict[str, str]:
+    tailored = _clamp_non_neg_int(tailored)
+    applied = _clamp_non_neg_int(applied)
+    interviewing = _clamp_non_neg_int(interviewing)
+    offer = _clamp_non_neg_int(offer)
+    screen_apps = _clamp_non_neg_int(screen_apps)
+    advanced_from_screen_apps = min(screen_apps, _clamp_non_neg_int(advanced_from_screen_apps))
+    stumped_count = _clamp_non_neg_int(stumped_count)
+
     if applied < 5:
         return {
             "stage": "insufficient_data",
@@ -2855,9 +2978,7 @@ def _compute_funnel_diagnostic(
             "next_action_label": "Tailor a chapter",
             "next_action_target": "craft",
         }
-    applied_to_interviewing = interviewing / applied if applied > 0 else 0.0
-    interviewing_to_offer = offer / interviewing if interviewing > 0 else 0.0
-    if applied_to_interviewing < 0.12:
+    if interviewing * 100 < applied * 12:
         return {
             "stage": "targeting_or_resume",
             "headline": "Applications are stalling before screens",
@@ -2865,7 +2986,33 @@ def _compute_funnel_diagnostic(
             "next_action_label": "Refine next resume in Craft",
             "next_action_target": "craft",
         }
-    if interviewing >= 4 and interviewing_to_offer < 0.20:
+    if screen_apps >= 3 and advanced_from_screen_apps * 100 < screen_apps * 35:
+        if stumped_count > 0:
+            noun = "question" if stumped_count == 1 else "questions"
+            return {
+                "stage": "screen_to_onsite",
+                "headline": "Screens are stalling before later rounds",
+                "explanation": f"Fewer than 35% of logged screens moved to a technical or onsite round. Sharpen your 60-second pitch, check knockout criteria or comp mismatch, and review {stumped_count} stumped {noun}.",
+                "next_action_label": "Review weak spots in Question Bank",
+                "next_action_target": "question_bank",
+            }
+        return {
+            "stage": "screen_to_onsite",
+            "headline": "Screens are stalling before later rounds",
+            "explanation": "Fewer than 35% of logged screens moved to a technical or onsite round. Sharpen your 60-second pitch and check for knockout criteria or comp mismatch.",
+            "next_action_label": "Review triage preferences",
+            "next_action_target": "triage",
+        }
+    if interviewing >= 4 and offer * 100 < interviewing * 20:
+        if stumped_count > 0:
+            noun = "question" if stumped_count == 1 else "questions"
+            return {
+                "stage": "onsite_to_offer",
+                "headline": "Interviews are stalling before offers",
+                "explanation": f"Under 20% of interviewing chapters converted to offers. Strengthen quantified story depth and revisit {stumped_count} stumped {noun} from your debriefs.",
+                "next_action_label": "Practice weak spots in Question Bank",
+                "next_action_target": "question_bank",
+            }
         return {
             "stage": "onsite_to_offer",
             "headline": "Interviews are stalling before offers",
@@ -3034,12 +3181,14 @@ def _compute_insights_analytics(
             prev_brags += 1
 
     cur_debriefs = 0
+    in_range_debriefs: list[dict] = []
     cat_stats: dict[str, dict[str, int]] = {}
     for d in debriefs:
         ts = _positive_float(d.get("created_at"))
         if not in_cur(ts):
             continue
         cur_debriefs += 1
+        in_range_debriefs.append(d)
         questions = _decode_json(d.get("questions_json"))
         if isinstance(questions, list):
             for q in questions:
@@ -3094,6 +3243,16 @@ def _compute_insights_analytics(
     cur_median_ats = _median_or_none(cur_ats_vals)
     prev_median_ats = _median_or_none(prev_ats_vals)
 
+    offer_app_ids = {
+        int(a["id"])
+        for a in apps
+        if str(a.get("status") or "") == "offer" and isinstance(a.get("id"), int)
+    }
+    screen_apps, advanced_from_screen_apps, stumped_count = _summarize_debrief_rounds(
+        in_range_debriefs,
+        offer_app_ids=offer_app_ids,
+    )
+
     return {
         "range": range_key,
         "bucket": bucket,
@@ -3123,6 +3282,9 @@ def _compute_insights_analytics(
             applied=funnel["applied"],
             interviewing=funnel["interviewing"],
             offer=funnel["offer"],
+            screen_apps=screen_apps,
+            advanced_from_screen_apps=advanced_from_screen_apps,
+            stumped_count=stumped_count,
         ),
         "question_breakdown": question_breakdown,
         "vault_by_lens": vault_by_lens,

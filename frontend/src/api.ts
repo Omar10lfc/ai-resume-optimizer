@@ -1062,6 +1062,34 @@ export async function updateApplication(
   );
 }
 
+const VALID_DIAGNOSTIC_STAGES = new Set([
+  "insufficient_data",
+  "targeting_or_resume",
+  "screen_to_onsite",
+  "onsite_to_offer",
+  "healthy",
+]);
+const VALID_DIAGNOSTIC_TARGETS = new Set([
+  "craft",
+  "triage",
+  "question_bank",
+  "vault",
+  "journey",
+]);
+
+function isFunnelDiagnostic(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.stage === "string" &&
+    VALID_DIAGNOSTIC_STAGES.has(value.stage) &&
+    typeof value.headline === "string" &&
+    typeof value.explanation === "string" &&
+    typeof value.next_action_label === "string" &&
+    typeof value.next_action_target === "string" &&
+    VALID_DIAGNOSTIC_TARGETS.has(value.next_action_target)
+  );
+}
+
 /** Fetch weekly effort, stage distribution, and recurring field gaps for Journey. */
 export async function fetchJourneyInsights(): Promise<JourneyInsights> {
   const { baseUrl } = await getRequestConfig();
@@ -1075,7 +1103,8 @@ export async function fetchJourneyInsights(): Promise<JourneyInsights> {
     !isRecord(data.stage_counts) ||
     !Array.isArray(data.field_gaps) ||
     (data.overdue_followups !== undefined && !Array.isArray(data.overdue_followups)) ||
-    (data.funnel !== undefined && !isRecord(data.funnel))
+    (data.funnel !== undefined && !isRecord(data.funnel)) ||
+    (data.diagnostic !== undefined && data.diagnostic !== null && !isFunnelDiagnostic(data.diagnostic))
   ) {
     throw new ApiError(status, "INVALID_RESPONSE", "Unexpected journey insights response.");
   }
@@ -1101,7 +1130,7 @@ export async function fetchInsightsAnalytics(params?: {
     !Array.isArray(data.activity_series) ||
     !Array.isArray(data.score_trend) ||
     !Array.isArray(data.funnel_steps) ||
-    !isRecord(data.diagnostic) ||
+    !isFunnelDiagnostic(data.diagnostic) ||
     !Array.isArray(data.question_breakdown) ||
     !isRecord(data.vault_by_lens)
   ) {

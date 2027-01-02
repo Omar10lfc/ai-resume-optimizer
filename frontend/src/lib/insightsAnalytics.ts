@@ -1,6 +1,9 @@
+import {
+  computeFunnelDiagnostic,
+  summarizeDebriefRounds,
+} from "./funnelDiagnostics.ts";
 import type {
   ActivityBucketPoint,
-  FunnelDiagnostic,
   FunnelStep,
   InsightsAnalyticsResponse,
   InsightsBucket,
@@ -10,6 +13,8 @@ import type {
   ScoreTrendPoint,
   VaultByLensCounts,
 } from "../types.ts";
+
+export { computeFunnelDiagnostic };
 
 export const INSIGHTS_RANGES: ReadonlyArray<{ id: InsightsRange; label: string }> = [
   { id: "30d", label: "30d" },
@@ -85,6 +90,8 @@ export interface InsightsSourceDebriefQuestion {
 }
 
 export interface InsightsSourceDebrief {
+  application_id?: number | null;
+  round_label?: string | null;
   created_at?: number | null;
   questions?: InsightsSourceDebriefQuestion[];
 }
@@ -233,57 +240,6 @@ function metricDelta(
   }
   const pct = round1(((current - previous) / Math.abs(previous)) * 100);
   return { diff, pct };
-}
-
-export function computeFunnelDiagnostic(counts: {
-  tailored: number;
-  applied: number;
-  interviewing: number;
-  offer: number;
-}): FunnelDiagnostic {
-  const applied = Math.max(0, counts.applied);
-  const interviewing = Math.max(0, counts.interviewing);
-  const offer = Math.max(0, counts.offer);
-  if (applied < 5) {
-    return {
-      stage: "insufficient_data",
-      headline: "Gathering signal",
-      explanation:
-        "Log at least 5 applied chapters to see reliable conversion bottlenecks and tailored next steps.",
-      next_action_label: "Tailor a chapter",
-      next_action_target: "craft",
-    };
-  }
-  const appliedToInterviewing = applied > 0 ? interviewing / applied : 0;
-  const interviewingToOffer = interviewing > 0 ? offer / interviewing : 0;
-  if (appliedToInterviewing < 0.12) {
-    return {
-      stage: "targeting_or_resume",
-      headline: "Applications are stalling before screens",
-      explanation:
-        "Fewer than 12% of applied chapters reached interviews. Tighten role targeting, review gap triage, and tailor bullet impact closely to each posting.",
-      next_action_label: "Refine next resume in Craft",
-      next_action_target: "craft",
-    };
-  }
-  if (interviewing >= 4 && interviewingToOffer < 0.2) {
-    return {
-      stage: "onsite_to_offer",
-      headline: "Interviews are stalling before offers",
-      explanation:
-        "Under 20% of interviewing chapters converted to offers. Strengthen quantified story depth and capture weak spots right after each interview.",
-      next_action_label: "Strengthen stories in Vault",
-      next_action_target: "vault",
-    };
-  }
-  return {
-    stage: "healthy",
-    headline: "Conversion looks healthy",
-    explanation:
-      "Your application-to-interview and interview progression rates are tracking well. Keep capturing fresh wins and tailoring high-fit roles.",
-    next_action_label: "Review chapters in Journey",
-    next_action_target: "journey",
-  };
 }
 
 export function computeInsightsAnalytics(
@@ -460,11 +416,13 @@ export function computeInsightsAnalytics(
   }
 
   let curDebriefs = 0;
+  const inRangeDebriefs: InsightsSourceDebrief[] = [];
   const catStats = new Map<string, { total: number; stumped: number; recovered: number }>();
   for (const d of debriefs) {
     const ts = positiveNum(d.created_at);
     if (!inCur(ts)) continue;
     curDebriefs += 1;
+    inRangeDebriefs.push(d);
     for (const q of d.questions ?? []) {
       const rawCat = String(q.category || "other").trim().toLowerCase();
       const cat = Object.hasOwn(QUESTION_CATEGORY_LABELS, rawCat) ? rawCat : "other";
@@ -526,6 +484,14 @@ export function computeInsightsAnalytics(
   const curMedianAts = medianOrNull(curAtsVals);
   const prevMedianAts = medianOrNull(prevAtsVals);
 
+  const offerAppIds = new Set<number>();
+  for (const a of state.applications) {
+    if (String(a.status || "") === "offer" && typeof a.id === "number") {
+      offerAppIds.add(a.id);
+    }
+  }
+  const roundSummary = summarizeDebriefRounds(inRangeDebriefs, offerAppIds);
+
   return {
     range: safeRange,
     bucket: safeBucket,
@@ -550,7 +516,15 @@ export function computeInsightsAnalytics(
     activity_series: buckets.map((b) => activityMap.get(b.key)!),
     score_trend: scoreTrend,
     funnel_steps: funnelSteps,
-    diagnostic: computeFunnelDiagnostic({ tailored, applied, interviewing, offer }),
+    diagnostic: computeFunnelDiagnostic({
+      tailored,
+      applied,
+      interviewing,
+      offer,
+      screenApps: roundSummary.screenApps,
+      advancedFromScreenApps: roundSummary.advancedFromScreenApps,
+      stumpedCount: roundSummary.stumpedCount,
+    }),
     question_breakdown: questionBreakdown,
     vault_by_lens: vaultByLens,
   };

@@ -422,6 +422,7 @@ class JourneyInsightsResponse(BaseModel):
     field_gaps: list[FieldGapInsightResponse] = Field(default_factory=list)
     overdue_followups: list[OverdueFollowupResponse] = Field(default_factory=list)
     funnel: FunnelConversionResponse = Field(default_factory=FunnelConversionResponse)
+    diagnostic: FunnelDiagnosticResponse | None = None
 
 
 def _validate_trimmed_text(value: str, field_name: str, *, max_length: int) -> str:
@@ -800,7 +801,7 @@ class FunnelDiagnosticResponse(BaseModel):
     headline: str
     explanation: str
     next_action_label: str
-    next_action_target: Literal["craft", "journey", "vault"]
+    next_action_target: Literal["craft", "triage", "question_bank", "vault", "journey"]
 
 
 class QuestionBreakdownItemResponse(BaseModel):

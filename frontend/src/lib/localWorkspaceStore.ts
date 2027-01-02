@@ -1,6 +1,7 @@
 import { isExtension } from "./storage.ts";
 import { sha256Hex } from "./licenseCache.ts";
 import { MAX_PROJECT_TAG_LEN, validateEvidenceUrl } from "./bragTimeline.ts";
+import { computeFunnelDiagnostic, summarizeDebriefRounds } from "./funnelDiagnostics.ts";
 import { computeInsightsAnalytics } from "./insightsAnalytics.ts";
 import type {
   ApplicationDetail,
@@ -869,6 +870,18 @@ export async function getLocalJourneyInsights(): Promise<JourneyInsights> {
       ),
     }));
 
+  const funnel = computeFunnel(stageCounts);
+  const activeAppIds = new Set<number>();
+  const offerAppIds = new Set<number>();
+  for (const app of state.applications) {
+    if (app.status !== "archived" && app.status !== "rejected") {
+      activeAppIds.add(app.id);
+      if (app.status === "offer") offerAppIds.add(app.id);
+    }
+  }
+  const activeDebriefs = state.debriefs.filter((d) => activeAppIds.has(d.application_id));
+  const roundSummary = summarizeDebriefRounds(activeDebriefs, offerAppIds);
+
   return {
     weekly_effort: {
       crafted_7d: crafted7d,
@@ -879,7 +892,16 @@ export async function getLocalJourneyInsights(): Promise<JourneyInsights> {
     stage_counts: stageCounts,
     field_gaps: fieldGaps,
     overdue_followups: overdue.slice(0, MAX_OVERDUE_FOLLOWUPS),
-    funnel: computeFunnel(stageCounts),
+    funnel,
+    diagnostic: computeFunnelDiagnostic({
+      tailored: funnel.tailored,
+      applied: funnel.applied,
+      interviewing: funnel.interviewing,
+      offer: funnel.offer,
+      screenApps: roundSummary.screenApps,
+      advancedFromScreenApps: roundSummary.advancedFromScreenApps,
+      stumpedCount: roundSummary.stumpedCount,
+    }),
   };
 }
 
@@ -888,6 +910,12 @@ export async function getLocalInsightsAnalytics(
   bucket: InsightsBucket = "month",
 ): Promise<InsightsAnalyticsResponse> {
   const state = await readState();
+  const activeAppIds = new Set<number>();
+  for (const app of state.applications) {
+    if (app.status !== "archived" && app.status !== "rejected") {
+      activeAppIds.add(app.id);
+    }
+  }
   return computeInsightsAnalytics(
     {
       applications: state.applications.map((app) => ({
@@ -895,14 +923,18 @@ export async function getLocalInsightsAnalytics(
         effective_applied_at: effectiveAppliedAt(app),
       })),
       proof_items: state.proof_items,
-      debriefs: state.debriefs.map((d) => ({
-        created_at: d.created_at,
-        questions: d.questions.map((q) => ({
-          category: q.category,
-          stumped_me: q.stumped_me,
-          better_next_time: q.better_next_time,
+      debriefs: state.debriefs
+        .filter((d) => activeAppIds.has(d.application_id))
+        .map((d) => ({
+          application_id: d.application_id,
+          round_label: d.round_label,
+          created_at: d.created_at,
+          questions: d.questions.map((q) => ({
+            category: q.category,
+            stumped_me: q.stumped_me,
+            better_next_time: q.better_next_time,
+          })),
         })),
-      })),
     },
     range,
     bucket,

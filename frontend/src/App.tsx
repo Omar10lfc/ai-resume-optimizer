@@ -1532,6 +1532,8 @@ export function App() {
               <JourneyView
                 onCraftSavedChapter={handleCraftSavedChapter}
                 onAddProofForSkill={handleAddProofForSkill}
+                onNavigateSpace={handleSelectSpace}
+                onOpenSettings={() => setIsSettingsOpen(true)}
                 onNotify={push}
                 onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}
                 refreshToken={journeyRefreshToken}
@@ -1559,6 +1561,7 @@ export function App() {
             <Suspense fallback={<SpaceSkeleton label="Loading career insights" />}>
               <InsightsView
                 onNavigateSpace={handleSelectSpace}
+                onOpenSettings={() => setIsSettingsOpen(true)}
                 onOpenQuestionBank={() => {
                   userActedRef.current = true;
                   setActiveSpace("journey");
