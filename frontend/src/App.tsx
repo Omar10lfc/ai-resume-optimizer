@@ -242,6 +242,15 @@ export function App() {
 
   const [result, setResult] = useState<OptimizationResult | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<"triage" | null>(null);
+  const openSettings = (section?: "triage") => {
+    setSettingsFocusSection(section ?? null);
+    setIsSettingsOpen(true);
+  };
+  const closeSettings = () => {
+    setIsSettingsOpen(false);
+    setSettingsFocusSection(null);
+  };
   const [showForm, setShowForm] = useState(true);
 
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -1192,7 +1201,7 @@ export function App() {
         activeSpace={activeSpace}
         onSelectSpace={handleSelectSpace}
         onReset={activeSpace === "craft" ? handleReset : undefined}
-        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenSettings={() => openSettings()}
         isProcessing={isProcessing}
         journeyCount={journeyCount}
         vaultCount={vaultCount}
@@ -1203,7 +1212,7 @@ export function App() {
         {showCareerLogReminder && (
           <aside
             aria-label="Career Log reminder"
-            className="mb-5 px-4 py-3 rounded-md2 bg-accent-tint border border-accent/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in"
+            className="mb-5 px-4 py-3 rounded-md2 bg-accent-tint border border-accent/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in motion-reduce:animate-none"
           >
             <div className="min-w-0 space-y-0.5">
               <p className="text-[13px] font-semibold text-ink">
@@ -1257,7 +1266,7 @@ export function App() {
             <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
               <button
                 type="button"
-                onClick={() => setIsSettingsOpen(true)}
+                onClick={() => openSettings()}
                 className="btn btn-secondary btn-sm min-h-9"
               >
                 Open settings
@@ -1291,7 +1300,7 @@ export function App() {
                   error={errorInfo}
                   onRetry={whichStepFailed !== null ? handleRetry : undefined}
                   onStartOver={handleReset}
-                  onOpenSettings={() => setIsSettingsOpen(true)}
+                  onOpenSettings={() => openSettings()}
                   onDismiss={() => setErrorInfo(null)}
                 />
               )}
@@ -1535,7 +1544,7 @@ export function App() {
                 onCraftSavedChapter={handleCraftSavedChapter}
                 onAddProofForSkill={handleAddProofForSkill}
                 onNavigateSpace={handleSelectSpace}
-                onOpenSettings={() => setIsSettingsOpen(true)}
+                onOpenSettings={openSettings}
                 onNotify={push}
                 onJourneyChanged={() => setJourneyRefreshToken((n) => n + 1)}
                 refreshToken={journeyRefreshToken}
@@ -1565,7 +1574,7 @@ export function App() {
             <Suspense fallback={<SpaceSkeleton label="Loading career insights" />}>
               <InsightsView
                 onNavigateSpace={handleSelectSpace}
-                onOpenSettings={() => setIsSettingsOpen(true)}
+                onOpenSettings={openSettings}
                 onOpenReviewPacket={(range) => {
                   userActedRef.current = true;
                   setReviewPacketRange(range);
@@ -1626,7 +1635,8 @@ export function App() {
         <Suspense fallback={null}>
           <SettingsModal
             isOpen
-            onClose={() => setIsSettingsOpen(false)}
+            focusSection={settingsFocusSection}
+            onClose={closeSettings}
             storageMode={storageMode}
             onWorkspaceImported={() => setJourneyRefreshToken((n) => n + 1)}
             onSettingsSaved={handleSettingsSaved}

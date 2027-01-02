@@ -294,7 +294,9 @@ def test_journey_insights_endpoint(isolated_env):
         "field_gaps",
         "overdue_followups",
         "funnel",
+        "diagnostic",
     }
+    assert body["diagnostic"]["stage"] == "insufficient_data"
     assert body["weekly_effort"] == {
         "crafted_7d": 4,
         "applied_7d": 0,

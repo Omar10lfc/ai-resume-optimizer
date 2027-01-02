@@ -76,7 +76,7 @@ export interface JourneyViewProps {
   onCraftSavedChapter: (app: ApplicationDetail) => void;
   onAddProofForSkill: (skill: string) => void;
   onNavigateSpace?: (space: WorkspaceSpace) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: "triage") => void;
   onNotify?: (tone: "info" | "success" | "warn" | "danger", message: string) => void;
   onJourneyChanged?: () => void;
   refreshToken?: number;
@@ -979,7 +979,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
     if (diagnostic.next_action_target === "question_bank") {
       setQuestionBankOpen(true);
     } else if (diagnostic.next_action_target === "triage") {
-      if (onOpenSettings) onOpenSettings();
+      if (onOpenSettings) onOpenSettings("triage");
       else onNavigateSpace?.("craft");
     } else if (diagnostic.next_action_target === "craft") {
       onNavigateSpace?.("craft");
@@ -1601,7 +1601,7 @@ export const JourneyView: FC<JourneyViewProps> = ({
                 <button
                   type="button"
                   onClick={handleDiagnosticAction}
-                  className="btn btn-secondary btn-sm min-h-9 shrink-0 self-start sm:self-center"
+                  className="btn btn-secondary min-h-10 shrink-0 self-start sm:self-center"
                 >
                   <span>{diagnostic.next_action_label}</span>
                   <ArrowRight weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

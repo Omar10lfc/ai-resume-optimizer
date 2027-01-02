@@ -222,29 +222,31 @@ export const ActivityBarChart: FC<ActivityBarChartProps> = ({ data }) => {
         </svg>
       </div>
 
-      <table className="sr-only">
-        <caption>Activity volume by period</caption>
-        <thead>
-          <tr>
-            <th scope="col">Period</th>
-            <th scope="col">Tailored</th>
-            <th scope="col">Applied</th>
-            <th scope="col">Interviewing</th>
-            <th scope="col">Vault entries</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((point) => (
-            <tr key={`sr-act-${point.key}`}>
-              <th scope="row">{point.label}</th>
-              <td>{point.tailored}</td>
-              <td>{point.applied}</td>
-              <td>{point.interviewing}</td>
-              <td>{point.brag_entries}</td>
+      <div className="sr-only">
+        <table>
+          <caption>Activity volume by period</caption>
+          <thead>
+            <tr>
+              <th scope="col">Period</th>
+              <th scope="col">Tailored</th>
+              <th scope="col">Applied</th>
+              <th scope="col">Interviewing</th>
+              <th scope="col">Vault entries</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {data.map((point) => (
+              <tr key={`sr-act-${point.key}`}>
+                <th scope="row">{point.label}</th>
+                <td>{point.tailored}</td>
+                <td>{point.applied}</td>
+                <td>{point.interviewing}</td>
+                <td>{point.brag_entries}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 };
@@ -475,27 +477,29 @@ export const ScoreTrendChart: FC<ScoreTrendChartProps> = ({ data }) => {
         </svg>
       </div>
 
-      <table className="sr-only">
-        <caption>Average ATS and composite fit scores by period</caption>
-        <thead>
-          <tr>
-            <th scope="col">Period</th>
-            <th scope="col">Runs</th>
-            <th scope="col">Average ATS</th>
-            <th scope="col">Average fit</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((point) => (
-            <tr key={`sr-score-${point.key}`}>
-              <th scope="row">{point.label}</th>
-              <td>{point.run_count}</td>
-              <td>{formatPctLabel(point.avg_ats)}</td>
-              <td>{formatPctLabel(point.avg_score)}</td>
+      <div className="sr-only">
+        <table>
+          <caption>Average ATS and composite fit scores by period</caption>
+          <thead>
+            <tr>
+              <th scope="col">Period</th>
+              <th scope="col">Runs</th>
+              <th scope="col">Average ATS</th>
+              <th scope="col">Average fit</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {data.map((point) => (
+              <tr key={`sr-score-${point.key}`}>
+                <th scope="row">{point.label}</th>
+                <td>{point.run_count}</td>
+                <td>{formatPctLabel(point.avg_ats)}</td>
+                <td>{formatPctLabel(point.avg_score)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 };

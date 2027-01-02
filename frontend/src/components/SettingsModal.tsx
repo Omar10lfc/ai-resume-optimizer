@@ -81,6 +81,8 @@ export interface SettingsModalProps {
   onServerDataDeleted?: () => void;
   onWorkspaceImported?: () => void;
   storageMode?: BackendStorageMode;
+  initialTab?: SettingsTab;
+  focusSection?: "triage" | null;
 }
 
 export const SettingsModal: FC<SettingsModalProps> = ({
@@ -91,6 +93,8 @@ export const SettingsModal: FC<SettingsModalProps> = ({
   onServerDataDeleted,
   onWorkspaceImported,
   storageMode = "local_sqlite",
+  initialTab,
+  focusSection = null,
 }) => {
   if (!isOpen) return null;
   return (
@@ -101,6 +105,8 @@ export const SettingsModal: FC<SettingsModalProps> = ({
       onServerDataDeleted={onServerDataDeleted}
       onWorkspaceImported={onWorkspaceImported}
       storageMode={storageMode}
+      initialTab={initialTab}
+      focusSection={focusSection}
     />
   );
 };
@@ -111,7 +117,7 @@ const SETTINGS_TABS = [
   { id: "data", label: "Data" },
 ] as const;
 
-type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
+export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
 const SettingsDialog: FC<{
   onClose: () => void;
@@ -120,6 +126,8 @@ const SettingsDialog: FC<{
   onServerDataDeleted?: () => void;
   onWorkspaceImported?: () => void;
   storageMode: BackendStorageMode;
+  initialTab?: SettingsTab;
+  focusSection?: "triage" | null;
 }> = ({
   onClose,
   onSettingsSaved,
@@ -127,6 +135,8 @@ const SettingsDialog: FC<{
   onServerDataDeleted,
   onWorkspaceImported,
   storageMode,
+  initialTab,
+  focusSection = null,
 }) => {
   const [settings, setSettings] = useState<ExtensionSettings>({
     backendUrl: "",
@@ -174,7 +184,9 @@ const SettingsDialog: FC<{
   const [cantoBusy, setCantoBusy] = useState(false);
   const [cantoMessage, setCantoMessage] = useState<string | null>(null);
   const [cantoError, setCantoError] = useState<string | null>(null);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
+    focusSection === "triage" ? "preferences" : (initialTab ?? "connection"),
+  );
   const [reminderState, setReminderState] = useState<CareerLogReminderState>({
     cadence: "off",
     lastPromptedAt: null,
@@ -192,6 +204,8 @@ const SettingsDialog: FC<{
   const cantoWarnId = `${baseId}-canto-warn`;
   const cantoErrorId = `${baseId}-canto-error`;
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const triageSectionRef = useRef<HTMLFieldSetElement>(null);
+  const triageFirstInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const cantoInputRef = useRef<HTMLInputElement>(null);
   const cantoPassRef = useRef<HTMLInputElement>(null);
@@ -252,6 +266,21 @@ const SettingsDialog: FC<{
   useEffect(() => {
     if (cantoPendingEnvelope !== null) cantoConfirmRestoreRef.current?.focus();
   }, [cantoPendingEnvelope]);
+
+  useEffect(() => {
+    if (focusSection !== "triage") return;
+    const raf = window.requestAnimationFrame(() => {
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      triageSectionRef.current?.scrollIntoView({
+        behavior: reduced ? "auto" : "smooth",
+        block: "start",
+      });
+      triageFirstInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [focusSection]);
 
   const requestClose = onClose;
 
@@ -659,7 +688,7 @@ const SettingsDialog: FC<{
         if (!next) requestClose();
       }}
       ariaLabelledBy="settings-title"
-      initialFocus={firstInputRef}
+      initialFocus={focusSection === "triage" ? triageFirstInputRef : firstInputRef}
       backdropClassName="backdrop-blur-sm"
       popupClassName="w-[min(100vw-1.5rem,28rem)] max-w-md p-0 max-h-[90dvh] flex flex-col overflow-hidden"
     >
@@ -1070,13 +1099,14 @@ const SettingsDialog: FC<{
               </div>
             </div>
 
-            <fieldset className="pt-3 border-t border-line space-y-3">
+            <fieldset ref={triageSectionRef} className="pt-3 border-t border-line space-y-3 scroll-mt-4">
               <legend className="field-label">Job fit preferences</legend>
               <div>
                 <label htmlFor="settings-auth-countries" className="field-label">
                   Authorized work countries
                 </label>
                 <input
+                  ref={triageFirstInputRef}
                   id="settings-auth-countries"
                   type="text"
                   aria-describedby="settings-auth-countries-hint"

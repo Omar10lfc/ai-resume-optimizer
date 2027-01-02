@@ -64,6 +64,10 @@ export function validateEvidenceUrl(
       return { ok: false, error: "Evidence link must not contain spaces or control characters." };
     }
   }
+  if (!/^https:\/\//i.test(trimmed)) {
+    return { ok: false, error: "Evidence link must start with https:// and include a host." };
+  }
+  const authority = trimmed.slice("https://".length).split(/[/?#]/, 1)[0] ?? "";
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -73,7 +77,7 @@ export function validateEvidenceUrl(
   if (parsed.protocol !== "https:" || !parsed.hostname) {
     return { ok: false, error: "Evidence link must start with https:// and include a host." };
   }
-  if (parsed.username || parsed.password) {
+  if (parsed.username || parsed.password || authority.includes("@")) {
     return { ok: false, error: "Evidence link must not include embedded credentials." };
   }
   return { ok: true, url: trimmed };

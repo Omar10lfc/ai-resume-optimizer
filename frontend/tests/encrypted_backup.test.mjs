@@ -379,7 +379,7 @@ test("backup validator preserves SQLite caps (25 runs/app, 250+ proof items) whi
     await clearLocalWorkspace();
     const res = await importLocalWorkspaceBackup(raw);
     assert.equal(res.applications_added, 1);
-    assert.equal(res.proof_items_added, 250);
+    assert.equal(res.proof_items_added, MAX_LOCAL_PROOF_ITEMS);
 
     const exported = await exportLocalWorkspaceBackup();
     assert.equal(exported.applications[0].runs.length, MAX_RUNS_PER_APP);

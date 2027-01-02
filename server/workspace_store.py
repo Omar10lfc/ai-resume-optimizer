@@ -1485,8 +1485,7 @@ class WorkspaceStore:
                     conn.execute(
                         """SELECT d.application_id, d.round_label, d.questions_json, a.status
                            FROM interview_debriefs d
-                           JOIN applications a ON a.id = d.application_id
-                           WHERE a.status NOT IN ('archived', 'rejected')"""
+                           JOIN applications a ON a.id = d.application_id"""
                     ).fetchall()
                     if has_debriefs
                     else []
@@ -1624,8 +1623,7 @@ class WorkspaceStore:
                     conn.execute(
                         """SELECT d.application_id, d.round_label, d.created_at, d.questions_json
                            FROM interview_debriefs d
-                           JOIN applications a ON a.id = d.application_id
-                           WHERE a.status NOT IN ('archived', 'rejected')"""
+                           JOIN applications a ON a.id = d.application_id"""
                     ).fetchall()
                     if has_debriefs
                     else []
@@ -2978,7 +2976,7 @@ def _compute_funnel_diagnostic(
             "next_action_label": "Tailor a chapter",
             "next_action_target": "craft",
         }
-    if interviewing * 100 < applied * 12:
+    if max(interviewing, screen_apps) * 100 < applied * 12:
         return {
             "stage": "targeting_or_resume",
             "headline": "Applications are stalling before screens",

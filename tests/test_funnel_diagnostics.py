@@ -175,3 +175,52 @@ def test_journey_insights_endpoint_includes_debrief_aware_diagnostic(tmp_path: P
         assert a_diag["stage"] == "screen_to_onsite"
         assert a_diag["next_action_target"] == "question_bank"
         _assert_clean_copy(a_diag)
+
+
+def test_rejected_and_archived_screens_count_in_screen_to_onsite_diagnostic(tmp_path: Path):
+    store = _make_store(tmp_path)
+    # 5 applied active chapters + 3 rejected/archived chapters with recruiter screens only
+    for i in range(5):
+        aid, _ = store.record_application_attempt(
+            f"Active Applied {i}\nJD {i}",
+            "Resume",
+            f"sess-act-{i}",
+            {"score": 80, "ats_percentage": 75},
+        )
+        store.update_application(aid, status="applied")
+
+    for i, terminal_status in enumerate(("rejected", "rejected", "archived")):
+        aid, _ = store.record_application_attempt(
+            f"Closed Screen {i}\nJD {i}",
+            "Resume",
+            f"sess-closed-{i}",
+            {"score": 78, "ats_percentage": 72},
+        )
+        store.create_debrief(aid, round_label="Recruiter screen")
+        store.update_application(aid, status=terminal_status)
+
+    with use_workspace_store(store):
+        client = TestClient(server_app.create_app())
+        j_body = client.get("/api/v1/journey/insights").json()
+        # Funnel stays active-only while diagnostic counts rejected/archived screens
+        assert j_body["funnel"]["interviewing"] == 0
+        assert j_body["diagnostic"]["stage"] == "screen_to_onsite"
+        assert j_body["diagnostic"]["next_action_target"] == "triage"
+        _assert_clean_copy(j_body["diagnostic"])
+
+        a_body = client.get("/api/v1/insights/analytics?range=1y&bucket=month").json()
+        assert a_body["diagnostic"]["stage"] == "screen_to_onsite"
+        assert a_body["diagnostic"]["next_action_target"] == "triage"
+        _assert_clean_copy(a_body["diagnostic"])
+
+    # 30 applied + 3 rejected screens (3/30 = 10% < 12%) still flags targeting_or_resume
+    low_rate = _compute_funnel_diagnostic(
+        tailored=30,
+        applied=30,
+        interviewing=0,
+        offer=0,
+        screen_apps=3,
+        advanced_from_screen_apps=0,
+    )
+    assert low_rate["stage"] == "targeting_or_resume"
+    _assert_clean_copy(low_rate)

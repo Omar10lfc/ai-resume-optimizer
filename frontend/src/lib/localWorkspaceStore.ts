@@ -871,16 +871,14 @@ export async function getLocalJourneyInsights(): Promise<JourneyInsights> {
     }));
 
   const funnel = computeFunnel(stageCounts);
-  const activeAppIds = new Set<number>();
+  const existingAppIds = new Set<number>();
   const offerAppIds = new Set<number>();
   for (const app of state.applications) {
-    if (app.status !== "archived" && app.status !== "rejected") {
-      activeAppIds.add(app.id);
-      if (app.status === "offer") offerAppIds.add(app.id);
-    }
+    existingAppIds.add(app.id);
+    if (app.status === "offer") offerAppIds.add(app.id);
   }
-  const activeDebriefs = state.debriefs.filter((d) => activeAppIds.has(d.application_id));
-  const roundSummary = summarizeDebriefRounds(activeDebriefs, offerAppIds);
+  const allDebriefs = state.debriefs.filter((d) => existingAppIds.has(d.application_id));
+  const roundSummary = summarizeDebriefRounds(allDebriefs, offerAppIds);
 
   return {
     weekly_effort: {
@@ -910,12 +908,7 @@ export async function getLocalInsightsAnalytics(
   bucket: InsightsBucket = "month",
 ): Promise<InsightsAnalyticsResponse> {
   const state = await readState();
-  const activeAppIds = new Set<number>();
-  for (const app of state.applications) {
-    if (app.status !== "archived" && app.status !== "rejected") {
-      activeAppIds.add(app.id);
-    }
-  }
+  const existingAppIds = new Set<number>(state.applications.map((app) => app.id));
   return computeInsightsAnalytics(
     {
       applications: state.applications.map((app) => ({
@@ -924,7 +917,7 @@ export async function getLocalInsightsAnalytics(
       })),
       proof_items: state.proof_items,
       debriefs: state.debriefs
-        .filter((d) => activeAppIds.has(d.application_id))
+        .filter((d) => existingAppIds.has(d.application_id))
         .map((d) => ({
           application_id: d.application_id,
           round_label: d.round_label,
@@ -1558,9 +1551,9 @@ export async function importLocalWorkspaceBackup(
     const state = await readState();
     const appIdMap = new Map<number, number>();
     const proofIdMap = new Map<number, number>();
-    let applicationsAdded = 0;
-    let proofItemsAdded = 0;
-    let debriefsAdded = 0;
+    const addedAppIds = new Set<number>();
+    const addedProofIds = new Set<number>();
+    const addedDebriefIds = new Set<number>();
 
     for (const { app, jdHash, resumeHash } of hashedApps) {
       const existing = state.applications.find(
@@ -1590,7 +1583,7 @@ export async function importLocalWorkspaceBackup(
         artifact_paths: app.artifact_paths,
         runs,
       });
-      applicationsAdded += 1;
+      addedAppIds.add(newAppId);
     }
 
     for (const item of backup.proof_items) {
@@ -1618,7 +1611,7 @@ export async function importLocalWorkspaceBackup(
         created_at: item.created_at,
         updated_at: item.updated_at,
       });
-      proofItemsAdded += 1;
+      addedProofIds.add(newProofId);
     }
 
     const debriefKey = (
@@ -1660,8 +1653,9 @@ export async function importLocalWorkspaceBackup(
         }
         return out;
       };
+      const newDebriefId = state.nextDebriefId++;
       state.debriefs.push({
-        id: state.nextDebriefId++,
+        id: newDebriefId,
         application_id: mappedAppId,
         round_label: d.round_label,
         interviewed_at: d.interviewed_at,
@@ -1674,7 +1668,7 @@ export async function importLocalWorkspaceBackup(
         created_at: d.created_at,
         updated_at: d.updated_at,
       });
-      debriefsAdded += 1;
+      addedDebriefIds.add(newDebriefId);
     }
 
     if (state.debriefs.length > MAX_LOCAL_DEBRIEFS) {
@@ -1686,9 +1680,9 @@ export async function importLocalWorkspaceBackup(
     pruneProofItems(state);
     await activeDriver().write(state);
     return {
-      applications_added: applicationsAdded,
-      proof_items_added: proofItemsAdded,
-      debriefs_added: debriefsAdded,
+      applications_added: state.applications.filter((a) => addedAppIds.has(a.id)).length,
+      proof_items_added: state.proof_items.filter((p) => addedProofIds.has(p.id)).length,
+      debriefs_added: state.debriefs.filter((d) => addedDebriefIds.has(d.id)).length,
     };
   });
 }

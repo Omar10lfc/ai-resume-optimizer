@@ -415,6 +415,13 @@ def test_journey_insights_aggregates_non_archived_including_rejected(tmp_path):
             "applied_to_interviewing": None,
             "interviewing_to_offer": None,
         },
+        "diagnostic": {
+            "stage": "insufficient_data",
+            "headline": "Gathering signal",
+            "explanation": "Log at least 5 applied chapters to see reliable conversion bottlenecks and tailored next steps.",
+            "next_action_label": "Tailor a chapter",
+            "next_action_target": "craft",
+        },
     }
 
     store = _make_store(tmp_path)

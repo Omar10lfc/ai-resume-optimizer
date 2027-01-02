@@ -166,6 +166,57 @@ test("getLocalJourneyInsights returns debrief-aware diagnostic matching Python p
   }
 });
 
+test("rejected and archived screens count toward screen_to_onsite without inflating active funnel", async () => {
+  setLocalWorkspaceDriverForTests(makeMemoryDriver());
+  try {
+    await clearLocalWorkspace();
+    for (let i = 0; i < 5; i += 1) {
+      const rec = await recordLocalApplicationAttempt(
+        `Active Role ${i}\nJD ${i}`,
+        "Resume",
+        `sess-act-${i}`,
+        { score: 80, ats_percentage: 75 },
+      );
+      await updateLocalApplication(rec.app_id, { status: "applied" });
+    }
+    for (const [i, status] of ["rejected", "rejected", "archived"].entries()) {
+      const rec = await recordLocalApplicationAttempt(
+        `Closed Screen ${i}\nJD ${i}`,
+        "Resume",
+        `sess-closed-${i}`,
+        { score: 78, ats_percentage: 72 },
+      );
+      await createLocalDebrief(rec.app_id, { round_label: "Recruiter screen" });
+      await updateLocalApplication(rec.app_id, { status });
+    }
+
+    const insights = await getLocalJourneyInsights();
+    assert.equal(insights.funnel.interviewing, 0);
+    assert.equal(insights.diagnostic.stage, "screen_to_onsite");
+    assert.equal(insights.diagnostic.next_action_target, "triage");
+    assertCleanCopy(insights.diagnostic);
+
+    const analytics = await getLocalInsightsAnalytics("1y", "month");
+    assert.equal(analytics.diagnostic.stage, "screen_to_onsite");
+    assert.equal(analytics.diagnostic.next_action_target, "triage");
+    assertCleanCopy(analytics.diagnostic);
+  } finally {
+    setLocalWorkspaceDriverForTests(null);
+  }
+
+  // 30 applied + 3 rejected screens (10% < 12%) still flags targeting_or_resume
+  const lowRate = computeFunnelDiagnostic({
+    tailored: 30,
+    applied: 30,
+    interviewing: 0,
+    offer: 0,
+    screenApps: 3,
+    advancedFromScreenApps: 0,
+  });
+  assert.equal(lowRate.stage, "targeting_or_resume");
+  assertCleanCopy(lowRate);
+});
+
 test("JourneyView SSR renders funnel diagnostic callout and action button", async () => {
   const vite = await createServer({
     root: path.resolve("."),

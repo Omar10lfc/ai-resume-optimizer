@@ -23,7 +23,7 @@ export interface InsightsViewProps {
   onNavigateSpace: (space: WorkspaceSpace) => void;
   onOpenReviewPacket?: (range: InsightsRange) => void;
   onOpenQuestionBank?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: "triage") => void;
   refreshToken?: number;
   initialData?: InsightsAnalyticsResponse | null;
 }
@@ -323,13 +323,13 @@ export const InsightsView: FC<InsightsViewProps> = ({
                     if (onOpenQuestionBank) onOpenQuestionBank();
                     else onNavigateSpace("journey");
                   } else if (target === "triage") {
-                    if (onOpenSettings) onOpenSettings();
+                    if (onOpenSettings) onOpenSettings("triage");
                     else onNavigateSpace("craft");
                   } else {
                     onNavigateSpace(target);
                   }
                 }}
-                className="btn btn-secondary btn-sm min-h-9 shrink-0 self-start sm:self-center"
+                className="btn btn-secondary min-h-10 shrink-0 self-start sm:self-center"
               >
                 <span>{data.diagnostic.next_action_label}</span>
                 <ArrowRight weight="bold" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

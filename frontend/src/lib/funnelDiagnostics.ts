@@ -102,7 +102,7 @@ export function computeFunnelDiagnostic(input: FunnelDiagnosticInput): FunnelDia
       next_action_target: "craft",
     };
   }
-  if (interviewing * 100 < applied * 12) {
+  if (Math.max(interviewing, screenApps) * 100 < applied * 12) {
     return {
       stage: "targeting_or_resume",
       headline: "Applications are stalling before screens",
